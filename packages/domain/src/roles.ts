@@ -31,12 +31,14 @@ export type Capability =
   | 'venues.manage'
   | 'reference.manage'
   | 'members.manage'
-  | 'costs.view';
+  | 'costs.view'
+  /** Maintain the catalog, supplier rates, recipes and mixes; propose, adopt and agree client rates. */
+  | 'rates.manage';
 
 const MATRIX: Record<Role, Capability[]> = {
   steering_committee: ['program.read', 'program.manage', 'costs.view'],
-  program_director: ['program.read', 'program.manage', 'venues.manage', 'reference.manage', 'members.manage', 'costs.view'],
-  finance_lead: ['program.read', 'costs.view'],
+  program_director: ['program.read', 'program.manage', 'venues.manage', 'reference.manage', 'members.manage', 'costs.view', 'rates.manage'],
+  finance_lead: ['program.read', 'costs.view', 'rates.manage'],
   area_manager: ['program.read', 'costs.view'],
   venue_cluster_manager: ['program.read'],
   installation_manager: ['program.read'],

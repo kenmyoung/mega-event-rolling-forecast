@@ -28,3 +28,12 @@ describe('venue scoping', () => {
     expect(isVenueScoped(p(['program_director']))).toBe(false);
   });
 });
+
+describe('rate management', () => {
+  it('is limited to the program director and finance lead', () => {
+    expect(can(p(['finance_lead']), 'rates.manage')).toBe(true);
+    expect(can(p(['program_director']), 'rates.manage')).toBe(true);
+    expect(can(p(['area_manager']), 'rates.manage')).toBe(false);
+    expect(can(p(['venue_cluster_manager']), 'rates.manage')).toBe(false);
+  });
+});

@@ -10,7 +10,7 @@ The app is generic. Each event is a *program*, configured entirely through data:
 |---|---|
 | `packages/engine` | Calculation engine (requirements §5). Matches the v3 reference workbook on every line, item and dashboard figure. |
 | `packages/domain` | Roles, permissions and input schemas shared by API and web. |
-| `apps/api` | Milestone 1: PostgreSQL schema, developer sign-in, roles, audit trail, programs, venues, reference lists. |
+| `apps/api` | Milestone 1: PostgreSQL schema, developer sign-in, roles, audit trail, programs, venues, reference lists. Milestone 2a: catalog, versioned client rates (propose, adopt, mark Agreed), supplier rates, recipes, mixes, fallback margins, costs resolved live by the engine. |
 | `apps/web` | Not started. The interaction prototype is the design reference. |
 
 ## Local development

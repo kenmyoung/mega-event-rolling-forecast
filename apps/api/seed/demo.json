@@ -1,14 +1,47 @@
 {
   "_note": "Fictional demo data for local development. Not tied to any real event.",
   "users": [
-    { "key": "admin", "email": "admin@example.com", "displayName": "Alex Admin", "isSystemAdmin": true },
-    { "key": "director", "email": "director@example.com", "displayName": "Dana Director" },
-    { "key": "steering", "email": "steering@example.com", "displayName": "Sam Steering" },
-    { "key": "finance", "email": "finance@example.com", "displayName": "Fran Finance" },
-    { "key": "production", "email": "production@example.com", "displayName": "Pat Production" },
-    { "key": "cluster", "email": "cluster@example.com", "displayName": "Casey Cluster" },
-    { "key": "install", "email": "install@example.com", "displayName": "Ira Install" },
-    { "key": "exec", "email": "exec@example.com", "displayName": "Eli Executive" }
+    {
+      "key": "admin",
+      "email": "admin@example.com",
+      "displayName": "Alex Admin",
+      "isSystemAdmin": true
+    },
+    {
+      "key": "director",
+      "email": "director@example.com",
+      "displayName": "Dana Director"
+    },
+    {
+      "key": "steering",
+      "email": "steering@example.com",
+      "displayName": "Sam Steering"
+    },
+    {
+      "key": "finance",
+      "email": "finance@example.com",
+      "displayName": "Fran Finance"
+    },
+    {
+      "key": "production",
+      "email": "production@example.com",
+      "displayName": "Pat Production"
+    },
+    {
+      "key": "cluster",
+      "email": "cluster@example.com",
+      "displayName": "Casey Cluster"
+    },
+    {
+      "key": "install",
+      "email": "install@example.com",
+      "displayName": "Ira Install"
+    },
+    {
+      "key": "exec",
+      "email": "exec@example.com",
+      "displayName": "Eli Executive"
+    }
   ],
   "program": {
     "code": "DEMO",
@@ -22,53 +55,423 @@
     "managementReservePct": 0.03,
     "executivesSeeCosts": false,
     "bands": {
-      "quantity": {
-        "Allowance": { "low": -0.3, "high": 0.25 },
-        "Design estimate": { "low": -0.15, "high": 0.15 },
-        "Approved": { "low": -0.05, "high": 0.05 },
-        "Actual": { "low": 0, "high": 0 }
-      },
-      "clientRate": {
-        "Proposed": { "low": -0.1, "high": 0 },
-        "Submitted": { "low": -0.05, "high": 0 },
-        "Agreed": { "low": 0, "high": 0 }
-      },
-      "supplierRate": {
-        "Fallback": { "low": -0.1, "high": 0.25 },
-        "Quoted": { "low": -0.05, "high": 0.1 },
-        "Signed": { "low": 0, "high": 0.02 }
-      },
-      "lumpSum": {
-        "Invoiced": { "low": 0, "high": 0 },
-        "Fixed contract": { "low": -0.02, "high": 0.02 },
-        "Budget approved": { "low": -0.1, "high": 0.05 },
-        "Assumption": { "low": -0.25, "high": 0.1 },
-        "PO issued": { "low": -0.02, "high": 0.05 },
-        "Target margin": { "low": -0.15, "high": 0.3 }
-      }
+      "quantity": [
+        {
+          "tier": "Allowance",
+          "low": -0.3,
+          "high": 0.25
+        },
+        {
+          "tier": "Design estimate",
+          "low": -0.15,
+          "high": 0.15
+        },
+        {
+          "tier": "Approved",
+          "low": -0.05,
+          "high": 0.05
+        },
+        {
+          "tier": "Actual",
+          "low": 0,
+          "high": 0
+        }
+      ],
+      "clientRate": [
+        {
+          "tier": "Proposed",
+          "low": -0.1,
+          "high": 0
+        },
+        {
+          "tier": "Submitted",
+          "low": -0.05,
+          "high": 0
+        },
+        {
+          "tier": "Agreed",
+          "low": 0,
+          "high": 0
+        }
+      ],
+      "supplierRate": [
+        {
+          "tier": "Fallback",
+          "low": -0.1,
+          "high": 0.25
+        },
+        {
+          "tier": "Quoted",
+          "low": -0.05,
+          "high": 0.1
+        },
+        {
+          "tier": "Signed",
+          "low": 0,
+          "high": 0.02
+        }
+      ],
+      "lumpSum": [
+        {
+          "tier": "Invoiced",
+          "low": 0,
+          "high": 0
+        },
+        {
+          "tier": "Fixed contract",
+          "low": -0.02,
+          "high": 0.02
+        },
+        {
+          "tier": "Budget approved",
+          "low": -0.1,
+          "high": 0.05
+        },
+        {
+          "tier": "Assumption",
+          "low": -0.25,
+          "high": 0.1
+        },
+        {
+          "tier": "PO issued",
+          "low": -0.02,
+          "high": 0.05
+        },
+        {
+          "tier": "Target margin",
+          "low": -0.15,
+          "high": 0.3
+        }
+      ]
     }
   },
   "members": [
-    { "user": "director", "role": "program_director" },
-    { "user": "steering", "role": "steering_committee" },
-    { "user": "finance", "role": "finance_lead" },
-    { "user": "production", "role": "area_manager" },
-    { "user": "cluster", "role": "venue_cluster_manager" },
-    { "user": "install", "role": "installation_manager" },
-    { "user": "exec", "role": "executive_viewer" }
+    {
+      "user": "director",
+      "role": "program_director"
+    },
+    {
+      "user": "steering",
+      "role": "steering_committee"
+    },
+    {
+      "user": "finance",
+      "role": "finance_lead"
+    },
+    {
+      "user": "production",
+      "role": "area_manager"
+    },
+    {
+      "user": "cluster",
+      "role": "venue_cluster_manager"
+    },
+    {
+      "user": "install",
+      "role": "installation_manager"
+    },
+    {
+      "user": "exec",
+      "role": "executive_viewer"
+    }
   ],
   "venues": [
-    { "code": "ALL", "name": "All venues", "cluster": "", "isShared": true },
-    { "code": "NAR", "name": "North Arena", "cluster": "North", "clusterManager": "cluster", "installationManager": "install",
-      "phaseDates": { "exclusiveUseStart": "2030-05-01", "installStart": "2030-05-04", "competitionStart": "2030-06-10", "transitionStart": "2030-06-25", "derigStart": "2030-07-01", "derigEnd": "2030-07-10" } },
-    { "code": "HST", "name": "Harbour Stadium", "cluster": "Coast", "clusterManager": "cluster" },
-    { "code": "RVP", "name": "Riverside Park", "cluster": "Central" }
+    {
+      "code": "ALL",
+      "name": "All venues",
+      "cluster": "",
+      "isShared": true
+    },
+    {
+      "code": "NAR",
+      "name": "North Arena",
+      "cluster": "North",
+      "clusterManager": "cluster",
+      "installationManager": "install",
+      "phaseDates": {
+        "exclusiveUseStart": "2030-05-01",
+        "installStart": "2030-05-04",
+        "competitionStart": "2030-06-10",
+        "transitionStart": "2030-06-25",
+        "derigStart": "2030-07-01",
+        "derigEnd": "2030-07-10"
+      }
+    },
+    {
+      "code": "HST",
+      "name": "Harbour Stadium",
+      "cluster": "Coast",
+      "clusterManager": "cluster"
+    },
+    {
+      "code": "RVP",
+      "name": "Riverside Park",
+      "cluster": "Central"
+    }
   ],
   "reference": {
-    "workstream": ["Look", "Wayfinding", "Signage", "Kit of Parts", "Shared"],
-    "category": ["Production", "Installation", "Logistics", "Programme Mgmt"],
-    "subcategory": ["General", "Crewing", "Machinery", "Consumables"],
-    "unit": ["m²", "lin m", "each", "man-day", "machine-day"],
-    "labor_phase": ["Install", "Maintenance", "Derig", "Travel / standby"]
+    "workstream": [
+      "Look",
+      "Wayfinding",
+      "Signage",
+      "Kit of Parts",
+      "Shared"
+    ],
+    "category": [
+      "Production",
+      "Installation",
+      "Logistics",
+      "Programme Mgmt"
+    ],
+    "subcategory": [
+      "General",
+      "Crewing",
+      "Machinery",
+      "Consumables"
+    ],
+    "unit": [
+      "m²",
+      "lin m",
+      "each",
+      "man-day",
+      "machine-day"
+    ],
+    "labor_phase": [
+      "Install",
+      "Maintenance",
+      "Derig",
+      "Travel / standby"
+    ]
+  },
+  "rates": {
+    "assumptions": [
+      {
+        "id": "M-PRINT",
+        "version": 1,
+        "status": "Active",
+        "value": 0.45,
+        "driverType": "Margin %",
+        "description": "Fallback margin, print production",
+        "unit": "%"
+      },
+      {
+        "id": "M-LABOR",
+        "version": 1,
+        "status": "Active",
+        "value": 0.35,
+        "driverType": "Margin %",
+        "description": "Fallback margin, labor",
+        "unit": "%"
+      },
+      {
+        "id": "M-EQUIP",
+        "version": 1,
+        "status": "Active",
+        "value": 0.3,
+        "driverType": "Margin %",
+        "description": "Fallback margin, equipment",
+        "unit": "%"
+      }
+    ],
+    "catalog": [
+      {
+        "code": "PRN-001",
+        "discipline": "Print",
+        "description": "Rigid panel, 3 mm",
+        "unit": "m²",
+        "side": "Sell",
+        "minHireDays": 0,
+        "fallbackMarginId": "M-PRINT"
+      },
+      {
+        "code": "PRN-002",
+        "discipline": "Print",
+        "description": "Fabric banner, hemmed",
+        "unit": "m²",
+        "side": "Sell",
+        "minHireDays": 0,
+        "fallbackMarginId": "M-PRINT"
+      },
+      {
+        "code": "PRN-003",
+        "discipline": "Print",
+        "description": "Self-adhesive vinyl",
+        "unit": "m²",
+        "side": "Sell",
+        "minHireDays": 0,
+        "fallbackMarginId": "M-PRINT"
+      },
+      {
+        "code": "PRN-004",
+        "discipline": "Print",
+        "description": "Mesh wrap with eyelets",
+        "unit": "m²",
+        "side": "Sell",
+        "minHireDays": 0,
+        "fallbackMarginId": "M-PRINT"
+      },
+      {
+        "code": "CMP-001",
+        "discipline": "Print",
+        "description": "Mesh substrate (component)",
+        "unit": "m²",
+        "side": "Cost",
+        "minHireDays": 0,
+        "fallbackMarginId": ""
+      },
+      {
+        "code": "LAB-INST",
+        "discipline": "Labor",
+        "description": "Installer",
+        "unit": "man-day",
+        "side": "Sell",
+        "minHireDays": 0,
+        "fallbackMarginId": "M-LABOR"
+      },
+      {
+        "code": "LAB-SUP",
+        "discipline": "Labor",
+        "description": "Supervisor",
+        "unit": "man-day",
+        "side": "Sell",
+        "minHireDays": 0,
+        "fallbackMarginId": "M-LABOR"
+      },
+      {
+        "code": "EQP-LIFT",
+        "discipline": "Equipment",
+        "description": "Scissor lift",
+        "unit": "machine-day",
+        "side": "Sell",
+        "minHireDays": 5,
+        "fallbackMarginId": "M-EQUIP"
+      }
+    ],
+    "clientRates": [
+      {
+        "itemCode": "PRN-001",
+        "version": 1,
+        "lifecycle": "Active",
+        "agreement": "Agreed",
+        "rate": 82
+      },
+      {
+        "itemCode": "PRN-002",
+        "version": 1,
+        "lifecycle": "Active",
+        "agreement": "Agreed",
+        "rate": 36
+      },
+      {
+        "itemCode": "PRN-003",
+        "version": 1,
+        "lifecycle": "Active",
+        "agreement": "Submitted",
+        "rate": 28
+      },
+      {
+        "itemCode": "PRN-004",
+        "version": 1,
+        "lifecycle": "Active",
+        "agreement": "Proposed",
+        "rate": 24
+      },
+      {
+        "itemCode": "LAB-INST",
+        "version": 1,
+        "lifecycle": "Active",
+        "agreement": "Agreed",
+        "rate": 620
+      },
+      {
+        "itemCode": "LAB-SUP",
+        "version": 1,
+        "lifecycle": "Active",
+        "agreement": "Submitted",
+        "rate": 780
+      },
+      {
+        "itemCode": "EQP-LIFT",
+        "version": 1,
+        "lifecycle": "Active",
+        "agreement": "Agreed",
+        "rate": 310
+      }
+    ],
+    "supplierRates": [
+      {
+        "supplier": "Northwind Print",
+        "itemCode": "PRN-001",
+        "status": "Signed",
+        "rate": 40,
+        "share": 0.6
+      },
+      {
+        "supplier": "Harbour Graphics",
+        "itemCode": "PRN-001",
+        "status": "Quoted",
+        "rate": 44,
+        "share": 0.4
+      },
+      {
+        "supplier": "Northwind Print",
+        "itemCode": "PRN-002",
+        "status": "Signed",
+        "rate": 19,
+        "share": 1
+      },
+      {
+        "supplier": "Harbour Graphics",
+        "itemCode": "CMP-001",
+        "status": "Quoted",
+        "rate": 9.5,
+        "share": 1
+      },
+      {
+        "supplier": "Crewline",
+        "itemCode": "LAB-INST",
+        "status": "Signed",
+        "rate": 410,
+        "share": 1
+      },
+      {
+        "supplier": "Liftco",
+        "itemCode": "EQP-LIFT",
+        "status": "Quoted",
+        "rate": 190,
+        "share": 1
+      }
+    ],
+    "recipes": [
+      {
+        "clientItem": "PRN-004",
+        "component": "CMP-001",
+        "factor": 1.1
+      }
+    ],
+    "mixes": [
+      {
+        "code": "MIX-STD",
+        "description": "Standard print mix",
+        "unit": "m²"
+      }
+    ],
+    "mixComponents": [
+      {
+        "mixCode": "MIX-STD",
+        "itemCode": "PRN-001",
+        "share": 0.5
+      },
+      {
+        "mixCode": "MIX-STD",
+        "itemCode": "PRN-002",
+        "share": 0.3
+      },
+      {
+        "mixCode": "MIX-STD",
+        "itemCode": "PRN-003",
+        "share": 0.2
+      }
+    ]
   }
 }

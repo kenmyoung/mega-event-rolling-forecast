@@ -1,9 +1,10 @@
 // Loads fictional demo data for local development: users for every role, one
-// program, venues and reference lists. Safe to run twice.
+// program, venues, reference lists and rate cards. Safe to run twice.
 
 import { readFileSync } from 'node:fs';
 import { eq } from 'drizzle-orm';
 import { config } from '../config.js';
+import { loadRateData } from '../rates/book.js';
 import { createDb, type Db } from './client.js';
 import { programMembers, programs, referenceItems, users, venues } from './schema.js';
 
@@ -43,6 +44,7 @@ export async function seedDemo(db: Db, file = new URL('../../seed/demo.json', im
     let i = 0;
     for (const value of values) await db.insert(referenceItems).values({ programId: program!.id, list, value, sortOrder: i++ });
   }
+  if (data.rates) await loadRateData(db, program!.id, ids.admin ?? null, data.rates, 'Demo rate cards');
   return { skipped: false, programId: program!.id };
 }
 

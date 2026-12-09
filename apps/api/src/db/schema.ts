@@ -55,7 +55,7 @@ export const programs = pgTable(
     contingencyBudget: numeric('contingency_budget', { precision: 18, scale: 2 }).notNull().default('0'),
     managementReservePct: numeric('management_reserve_pct', { precision: 9, scale: 6 }).notNull().default('0'),
     executivesSeeCosts: boolean('executives_see_costs').notNull().default(false),
-    /** Confidence bands per tier (PRG-04), in the engine's Bands shape. */
+    /** Confidence bands per tier (PRG-04): ordered lists of { tier, low, high }. */
     bands: jsonb('bands').notNull(),
     ...audited(),
   },
@@ -123,4 +123,153 @@ export const auditEvents = pgTable(
     after: jsonb('after'),
   },
   (t) => [index('audit_entity').on(t.entity, t.entityId), index('audit_program_at').on(t.programId, t.at)],
+);
+
+// ---- Catalog and rate cards ----
+// Business version numbers are `version_no`; `version` is the optimistic-lock counter.
+
+/** A group of rate changes made together (a proposal, an adoption, an agreement, an import). Append-only. */
+export const rateChanges = pgTable(
+  'rate_changes',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    programId: uuid('program_id').notNull().references(() => programs.id),
+    kind: text('kind').notNull(), // propose | adopt | agreement | load
+    note: text('note').notNull().default(''),
+    itemCount: integer('item_count').notNull(),
+    detail: jsonb('detail').notNull().default({}),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    createdBy: uuid('created_by').references(() => users.id),
+  },
+  (t) => [index('rate_changes_program').on(t.programId, t.createdAt)],
+);
+
+export const assumptions = pgTable(
+  'assumptions',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    programId: uuid('program_id').notNull().references(() => programs.id),
+    key: text('key').notNull(),
+    versionNo: integer('version_no').notNull(),
+    status: text('status').notNull(), // Active | Proposed | Superseded
+    value: numeric('value').notNull(),
+    driverType: text('driver_type').notNull().default(''),
+    description: text('description').notNull().default(''),
+    unit: text('unit').notNull().default(''),
+    confidence: text('confidence').notNull().default(''),
+    owner: text('owner').notNull().default(''),
+    ...audited(),
+  },
+  (t) => [
+    uniqueIndex('assumptions_version').on(t.programId, t.key, t.versionNo),
+    uniqueIndex('assumptions_one_active').on(t.programId, t.key).where(sql`${t.status} = 'Active' and ${t.deletedAt} is null`),
+    uniqueIndex('assumptions_one_proposed').on(t.programId, t.key).where(sql`${t.status} = 'Proposed' and ${t.deletedAt} is null`),
+  ],
+);
+
+export const catalogItems = pgTable(
+  'catalog_items',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    programId: uuid('program_id').notNull().references(() => programs.id),
+    code: text('code').notNull(),
+    discipline: text('discipline').notNull().default(''),
+    description: text('description').notNull().default(''),
+    unit: text('unit').notNull(),
+    side: text('side').notNull().default('Sell'), // Sell | Cost | Both
+    minHireDays: integer('min_hire_days').notNull().default(0),
+    fallbackMarginKey: text('fallback_margin_key').notNull().default(''),
+    variant: text('variant').notNull().default(''),
+    parentCode: text('parent_code').notNull().default(''),
+    ...audited(),
+  },
+  (t) => [uniqueIndex('catalog_code_live').on(t.programId, t.code).where(sql`${t.deletedAt} is null`)],
+);
+
+/** Client rate versions. At most one Active and one Proposed per item (RCT-02). */
+export const clientRates = pgTable(
+  'client_rates',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    programId: uuid('program_id').notNull().references(() => programs.id),
+    itemId: uuid('item_id').notNull().references(() => catalogItems.id),
+    versionNo: integer('version_no').notNull(),
+    lifecycle: text('lifecycle').notNull(), // Active | Proposed | Superseded
+    agreement: text('agreement').notNull(), // Proposed | Submitted | Agreed
+    rate: numeric('rate').notNull(),
+    changeId: uuid('change_id').references(() => rateChanges.id),
+    ...audited(),
+  },
+  (t) => [
+    uniqueIndex('client_rates_version').on(t.itemId, t.versionNo),
+    uniqueIndex('client_rates_one_active').on(t.itemId).where(sql`${t.lifecycle} = 'Active' and ${t.deletedAt} is null`),
+    uniqueIndex('client_rates_one_proposed').on(t.itemId).where(sql`${t.lifecycle} = 'Proposed' and ${t.deletedAt} is null`),
+    index('client_rates_program').on(t.programId),
+  ],
+);
+
+export const suppliers = pgTable(
+  'suppliers',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    programId: uuid('program_id').notNull().references(() => programs.id),
+    name: text('name').notNull(),
+    ...audited(),
+  },
+  (t) => [uniqueIndex('suppliers_name_live').on(t.programId, t.name).where(sql`${t.deletedAt} is null`)],
+);
+
+export const supplierRates = pgTable(
+  'supplier_rates',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    programId: uuid('program_id').notNull().references(() => programs.id),
+    supplierId: uuid('supplier_id').notNull().references(() => suppliers.id),
+    itemId: uuid('item_id').notNull().references(() => catalogItems.id),
+    status: text('status').notNull(), // Quoted | Signed | Expired
+    rate: numeric('rate').notNull(),
+    /** Volume share, 0 to 1. */
+    share: numeric('share').notNull(),
+    reference: text('reference').notNull().default(''),
+    ...audited(),
+  },
+  (t) => [index('supplier_rates_item').on(t.itemId), index('supplier_rates_program').on(t.programId)],
+);
+
+/** Component recipes for client items (RCT-05). */
+export const recipes = pgTable(
+  'recipes',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    programId: uuid('program_id').notNull().references(() => programs.id),
+    clientItemId: uuid('client_item_id').notNull().references(() => catalogItems.id),
+    componentItemId: uuid('component_item_id').notNull().references(() => catalogItems.id),
+    factor: numeric('factor').notNull(),
+    ...audited(),
+  },
+  (t) => [uniqueIndex('recipes_pair_live').on(t.clientItemId, t.componentItemId).where(sql`${t.deletedAt} is null`)],
+);
+
+export const mixProfiles = pgTable(
+  'mix_profiles',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    programId: uuid('program_id').notNull().references(() => programs.id),
+    code: text('code').notNull(),
+    description: text('description').notNull().default(''),
+    unit: text('unit').notNull().default(''),
+    ...audited(),
+  },
+  (t) => [uniqueIndex('mix_code_live').on(t.programId, t.code).where(sql`${t.deletedAt} is null`)],
+);
+
+export const mixComponents = pgTable(
+  'mix_components',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    mixId: uuid('mix_id').notNull().references(() => mixProfiles.id),
+    itemId: uuid('item_id').notNull().references(() => catalogItems.id),
+    share: numeric('share').notNull(),
+  },
+  (t) => [uniqueIndex('mix_components_pair').on(t.mixId, t.itemId)],
 );

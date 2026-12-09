@@ -7,6 +7,7 @@ import type { Db } from './db/client.js';
 import { auditEvents, programMembers, programs } from './db/schema.js';
 import { forbidden, registerErrorHandler } from './http.js';
 import { programRoutes } from './routes/programs.js';
+import { rateRoutes } from './routes/rates.js';
 import { venueRoutes } from './routes/venues.js';
 
 export interface AppOptions {
@@ -39,6 +40,7 @@ export async function buildApp(opts: AppOptions) {
 
   programRoutes(app, db);
   venueRoutes(app, db);
+  rateRoutes(app, db);
 
   // Audit trail for a program, newest first. Program managers and admins only.
   app.get('/programs/:programId/audit', async (req) => {
