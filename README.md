@@ -9,16 +9,46 @@ The app is generic. Each event is a *program*, configured entirely through data:
 | Part | State |
 |---|---|
 | `packages/engine` | Calculation engine (requirements §5). Matches the v3 reference workbook on every line, item and dashboard figure. |
+| `packages/domain` | Roles, permissions and input schemas shared by API and web. |
+| `apps/api` | Milestone 1: PostgreSQL schema, developer sign-in, roles, audit trail, programs, venues, reference lists. |
 | `apps/web` | Not started. The interaction prototype is the design reference. |
-| API, database, auth | Not started. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). |
 
-## Getting started
+## Local development
+
+Everything runs on your own machine; no cloud account is needed until the app is deployed.
+
+**You need:** Node 22, pnpm (`corepack enable`), and Docker Desktop (running).
 
 ```bash
 pnpm install
-pnpm test        # engine parity, invariant and performance tests
-pnpm typecheck
+pnpm setup       # starts PostgreSQL in Docker, creates the tables, loads demo data
+pnpm dev         # API on http://127.0.0.1:3001
 ```
+
+Try it:
+
+```bash
+curl http://127.0.0.1:3001/health
+curl http://127.0.0.1:3001/auth/dev-users      # demo users, one per role
+```
+
+Sign in by posting a user's id to `/auth/dev-login`. The session is a cookie, so use `curl -c cookies -b cookies …` or the web app (coming next).
+
+**Demo data** (`apps/api/seed/demo.json`) is fictional: one program, four venues, and a user for every role, so you can see what each role is allowed to see.
+
+**Sign-in.** `AUTH_MODE=dev` (the default) lets you pick any demo user. It's for local use only, and the API refuses to start with it when `NODE_ENV=production`. Microsoft 365 sign-in (`AUTH_MODE=entra`) needs a free app registration in your Entra ID tenant and arrives in a later milestone. Sessions and permissions work the same in both modes.
+
+Settings live in `apps/api/.env` (copy `.env.example`). The defaults match `docker-compose.yml`, so you don't need to change anything to start.
+
+| Command | What it does |
+|---|---|
+| `pnpm test` | Engine parity tests, domain tests and API tests (API tests use an in-memory Postgres, no Docker needed) |
+| `pnpm typecheck` | Type-checks every package |
+| `pnpm db:up` / `pnpm db:down` | Start / stop the local database |
+| `pnpm db:migrate` | Apply database migrations |
+| `pnpm db:seed` | Load the demo data (safe to repeat) |
+
+To start from a clean database: `docker compose down -v && pnpm setup`.
 
 ## Repository layout
 
@@ -30,6 +60,8 @@ packages/engine/       pure TypeScript calculation engine, no I/O
   src/program.ts       §6 KPIs, ladders, grids, breakdowns, phasing, bridge, health
 test-data/reference/   reference cases: input.json + the workbook's expected.json
 tools/reference/       scripts that build reference cases from a workbook
+packages/domain/       roles, capabilities, zod input schemas
+apps/api/              Fastify API, Drizzle schema + migrations, demo seed
 docs/                  architecture plan and calculation notes
 ```
 

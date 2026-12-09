@@ -3,6 +3,12 @@
   "private": true,
   "description": "Rolling forecast and planning system for multi-venue event programs",
   "scripts": {
+    "db:up": "docker compose up -d --wait",
+    "db:down": "docker compose down",
+    "db:migrate": "pnpm --filter @rolling-forecast/api db:migrate",
+    "db:seed": "pnpm --filter @rolling-forecast/api db:seed",
+    "setup": "pnpm db:up && pnpm db:migrate && pnpm db:seed",
+    "dev": "pnpm --filter @rolling-forecast/api dev",
     "test": "pnpm -r test",
     "typecheck": "pnpm -r typecheck"
   },

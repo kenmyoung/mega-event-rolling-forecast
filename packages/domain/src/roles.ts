@@ -1,0 +1,68 @@
+// Roles and what each may do (requirements §1, NFR-01, NFR-02).
+// Role names are generic; which people hold them is per-program data.
+
+export const ROLES = [
+  'steering_committee',
+  'program_director',
+  'finance_lead',
+  'area_manager',
+  'venue_cluster_manager',
+  'installation_manager',
+  'executive_viewer',
+] as const;
+export type Role = (typeof ROLES)[number];
+
+export const ROLE_LABELS: Record<Role, string> = {
+  steering_committee: 'Steering Committee',
+  program_director: 'Program Director',
+  finance_lead: 'Finance / Commercial lead',
+  area_manager: 'Production / Install / Logistics manager',
+  venue_cluster_manager: 'Venue Cluster Manager',
+  installation_manager: 'Installation Manager',
+  executive_viewer: 'Executive viewer',
+};
+
+/** Roles that work at client rates only and are limited to assigned venues. */
+export const VENUE_ROLES: ReadonlySet<Role> = new Set(['venue_cluster_manager', 'installation_manager']);
+
+export type Capability =
+  | 'program.read'
+  | 'program.manage'
+  | 'venues.manage'
+  | 'reference.manage'
+  | 'members.manage'
+  | 'costs.view';
+
+const MATRIX: Record<Role, Capability[]> = {
+  steering_committee: ['program.read', 'program.manage', 'costs.view'],
+  program_director: ['program.read', 'program.manage', 'venues.manage', 'reference.manage', 'members.manage', 'costs.view'],
+  finance_lead: ['program.read', 'costs.view'],
+  area_manager: ['program.read', 'costs.view'],
+  venue_cluster_manager: ['program.read'],
+  installation_manager: ['program.read'],
+  executive_viewer: ['program.read'],
+};
+
+export interface Principal {
+  userId: string;
+  isSystemAdmin: boolean;
+  /** The user's roles in the program being accessed. */
+  roles: Role[];
+  /** Program setting: whether executive viewers see internal costs. */
+  executivesSeeCosts?: boolean;
+}
+
+export function can(p: Principal, cap: Capability): boolean {
+  if (p.isSystemAdmin) return true;
+  if (cap === 'costs.view' && p.executivesSeeCosts && p.roles.includes('executive_viewer')) return true;
+  return p.roles.some((r) => MATRIX[r].includes(cap));
+}
+
+/**
+ * True when every role the user holds is a venue role, so reads must be limited
+ * to their assigned venues. Holding any program-wide role lifts the limit.
+ */
+export function isVenueScoped(p: Principal): boolean {
+  if (p.isSystemAdmin || p.roles.length === 0) return false;
+  return p.roles.every((r) => VENUE_ROLES.has(r));
+}
