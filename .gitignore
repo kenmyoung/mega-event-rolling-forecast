@@ -1,0 +1,8 @@
+node_modules/
+dist/
+coverage/
+*.log
+.DS_Store
+# Source workbooks are commercially sensitive: keep them out of git.
+*.xlsx
+*.xlsm
