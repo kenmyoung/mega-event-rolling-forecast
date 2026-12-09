@@ -1,0 +1,95 @@
+# Architecture and delivery plan
+
+Status: proposal for review. Decisions marked **(decide)** need sign-off before the work that depends on them starts.
+
+## Principles
+
+1. **Generic product, per-program data.** Every event-specific value (venues, workstreams, categories, phases, tier bands, margins, rate cards, approval thresholds) is program configuration. Copying a program (PRG-05) copies configuration and catalog, never code.
+2. **One calculation engine, everywhere.** `packages/engine` is pure TypeScript with no I/O. The API uses it for the live forecast, preview mode and snapshots; the web app can use the same code for instant what-if feedback. It is proven against the v3 workbook (CAL-00) and must stay green.
+3. **Nothing is overwritten.** Commercial records are append-only versions with who / when; soft delete with reason (NFR-03, NFR-04).
+4. **Security at the API, not the screen.** Venue roles never receive supplier rates, costs or margins in any response (NFR-01).
+
+## System shape
+
+```
+apps/web  (React + TypeScript, Vite)
+   │  HTTPS, JSON
+apps/api  (Node + TypeScript, Fastify)
+   ├── packages/engine     calculation (done)
+   ├── packages/domain     schemas, validation, permissions (zod)
+   ├── importers           Excel mapping → preview → load log → commit
+   └── PostgreSQL          append-only versioned tables + audit log
+Identity: Microsoft Entra ID (M365 single sign-on, OIDC)
+```
+
+### Data
+
+- PostgreSQL, one schema, every row scoped by `program_id` (NFR-12).
+- Versioned entities (assumptions, client rates, venue plans) keep every version; a partial unique index enforces one Active and at most one Proposed per key (ASM-02).
+- `audit_event` table records actor, entity, old and new value for every write (NFR-03).
+- Snapshots store the frozen engine *inputs* plus the full engine *output* as JSON. That makes any two snapshots comparable at line level and enables the price / volume bridge later (SNP-03).
+- Amounts are stored as `numeric(18,2)`, rates as `numeric(18,4)` (NFR-08). The engine computes in double precision, like the workbook; rounding happens only at storage and display.
+- ORM: Drizzle (typed SQL, simple migrations). **(decide)**
+
+### Calculation flow
+
+1. Load the program's current inputs (Active versions) into a `ProgramInput`.
+2. `calculateProgram(input)` returns lines, rows, KPIs, ladders, grids, breakdowns, phasing and health.
+3. Preview mode is the same call with `assumptionSet: 'preview'`.
+4. Results are cached per program per input version, and invalidated on any write.
+
+The engine recalculates a full-size program (150 lines, 1,500 items, 20,000 rows) in about 80 ms, far inside the 5-second target (NFR-05), so no incremental engine is needed.
+
+### Permissions
+
+Roles from the requirements: Steering Committee, Program Director, Finance / Commercial lead, Production / Install / Logistics managers, Venue Cluster Manager, Installation Manager, Executive viewer, System admin.
+
+- Role checks live in `packages/domain` and run on every API route.
+- Responses are built from role-specific serializers. A venue-role serializer has no cost, supplier or margin fields, so they cannot leak by accident. Tests assert this for every venue-facing endpoint.
+- Venue-level scoping: planners can only read and write their assigned venues (NFR-02).
+- Who may adopt Proposed versions and mark rate cards Agreed is configuration (open question in §9.3 of the requirements).
+
+### Web app
+
+- React + TypeScript + Vite, TanStack Query for server state, TanStack Router.
+- Grids: Glide Data Grid or AG Grid Community for large editable tables and the venue day-by-day grid. **(decide)**
+- Charts follow the prototype's visual language: one blue firmness scale (darker = firmer), amber reserved for preview mode, orange for risk / downside.
+- Desktop-first; read-only dashboard usable on tablet (NFR-07).
+
+### Integrations
+
+- Excel import (rate cards, venue plans, POs, invoices) with mapping, preview, validation and load log before commit (INT-01). Library: ExcelJS.
+- Excel / PDF export of any grid or report; client-facing exports drop internal costs (RPT-12).
+- Finance / ERP connector later (INT-03); file import first.
+
+### Hosting
+
+US-hosted, encrypted in transit and at rest, daily backups with 30-day point-in-time restore (NFR-09, NFR-10). Azure fits the Microsoft 365 identity choice (App Service or Container Apps + Azure Database for PostgreSQL). **(decide)**
+
+## Delivery plan
+
+Each milestone ends with something running on real program data.
+
+| # | Milestone | Requirements | Exit check |
+|---|---|---|---|
+| 0 | **Calculation engine** (done) | §5, CAL-00, NFR-05, NFR-11 | Parity with v3 on all lines, items and dashboard figures |
+| 1 | Foundations: repo CI, database schema, Entra sign-in, roles, audit log, program + venues + reference lists | PRG-01–04, NFR-01–04, INT-04 | A user signs in and sees only their program and venues |
+| 2 | Catalog and rate cards: catalog, versioned client rates, Excel import with load log, supplier rates, fallback margins | RCT-01–05, RCT-07, INT-01 | The v3 rate cards load through the importer with the same load log |
+| 3 | Assumptions: versioning, preview, adopt | ASM-01–04, RPT-10 | Preview and adopt work end to end, as in the prototype |
+| 4 | Forecast lines and quantities for one venue | FCL-01–05 | One venue's print, labor and equipment rows priced live |
+| 5 | Commitments and POs by file import | CMT-01–04 | Forecast matches the workbook for the same data |
+| 6 | Cockpit: KPIs, ladders, grids, breakdowns, model health | RPT-01–05, RPT-09 | The prototype's cockpit, on live data |
+| 7 | Snapshots and bridge | SNP-01–02, RPT-06 | Month-on-month bridge reconciles to GP EAC |
+
+Later: risk and contingency workflow with approval thresholds, venue planning UI and roll-up, schedule-based phasing, price / volume bridge, finance connector.
+
+## Open questions that block early milestones
+
+From §9.3 of the requirements, these affect milestones 1–5:
+
+1. Do client rates vary by region or venue? (affects the client-rate schema in milestone 2)
+2. Which finance / ERP system issues POs, and what export does it offer? (milestone 5 import format)
+3. Who may adopt Proposed versions and mark rate cards Agreed? (milestone 3 permissions)
+4. Which rate applies where the two cards differ for the same code? (milestone 2 load rules)
+
+Calculation questions found while building the engine are in [CALCULATIONS.md](CALCULATIONS.md).
