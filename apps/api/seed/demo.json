@@ -1,0 +1,74 @@
+{
+  "_note": "Fictional demo data for local development. Not tied to any real event.",
+  "users": [
+    { "key": "admin", "email": "admin@example.com", "displayName": "Alex Admin", "isSystemAdmin": true },
+    { "key": "director", "email": "director@example.com", "displayName": "Dana Director" },
+    { "key": "steering", "email": "steering@example.com", "displayName": "Sam Steering" },
+    { "key": "finance", "email": "finance@example.com", "displayName": "Fran Finance" },
+    { "key": "production", "email": "production@example.com", "displayName": "Pat Production" },
+    { "key": "cluster", "email": "cluster@example.com", "displayName": "Casey Cluster" },
+    { "key": "install", "email": "install@example.com", "displayName": "Ira Install" },
+    { "key": "exec", "email": "exec@example.com", "displayName": "Eli Executive" }
+  ],
+  "program": {
+    "code": "DEMO",
+    "name": "Demo Games 2030",
+    "client": "Demo Organising Committee",
+    "currency": "USD",
+    "asOfDate": "2029-03-31",
+    "phasingStart": "2029-01",
+    "phasingMonths": 24,
+    "contingencyBudget": 500000,
+    "managementReservePct": 0.03,
+    "executivesSeeCosts": false,
+    "bands": {
+      "quantity": {
+        "Allowance": { "low": -0.3, "high": 0.25 },
+        "Design estimate": { "low": -0.15, "high": 0.15 },
+        "Approved": { "low": -0.05, "high": 0.05 },
+        "Actual": { "low": 0, "high": 0 }
+      },
+      "clientRate": {
+        "Proposed": { "low": -0.1, "high": 0 },
+        "Submitted": { "low": -0.05, "high": 0 },
+        "Agreed": { "low": 0, "high": 0 }
+      },
+      "supplierRate": {
+        "Fallback": { "low": -0.1, "high": 0.25 },
+        "Quoted": { "low": -0.05, "high": 0.1 },
+        "Signed": { "low": 0, "high": 0.02 }
+      },
+      "lumpSum": {
+        "Invoiced": { "low": 0, "high": 0 },
+        "Fixed contract": { "low": -0.02, "high": 0.02 },
+        "Budget approved": { "low": -0.1, "high": 0.05 },
+        "Assumption": { "low": -0.25, "high": 0.1 },
+        "PO issued": { "low": -0.02, "high": 0.05 },
+        "Target margin": { "low": -0.15, "high": 0.3 }
+      }
+    }
+  },
+  "members": [
+    { "user": "director", "role": "program_director" },
+    { "user": "steering", "role": "steering_committee" },
+    { "user": "finance", "role": "finance_lead" },
+    { "user": "production", "role": "area_manager" },
+    { "user": "cluster", "role": "venue_cluster_manager" },
+    { "user": "install", "role": "installation_manager" },
+    { "user": "exec", "role": "executive_viewer" }
+  ],
+  "venues": [
+    { "code": "ALL", "name": "All venues", "cluster": "", "isShared": true },
+    { "code": "NAR", "name": "North Arena", "cluster": "North", "clusterManager": "cluster", "installationManager": "install",
+      "phaseDates": { "exclusiveUseStart": "2030-05-01", "installStart": "2030-05-04", "competitionStart": "2030-06-10", "transitionStart": "2030-06-25", "derigStart": "2030-07-01", "derigEnd": "2030-07-10" } },
+    { "code": "HST", "name": "Harbour Stadium", "cluster": "Coast", "clusterManager": "cluster" },
+    { "code": "RVP", "name": "Riverside Park", "cluster": "Central" }
+  ],
+  "reference": {
+    "workstream": ["Look", "Wayfinding", "Signage", "Kit of Parts", "Shared"],
+    "category": ["Production", "Installation", "Logistics", "Programme Mgmt"],
+    "subcategory": ["General", "Crewing", "Machinery", "Consumables"],
+    "unit": ["m²", "lin m", "each", "man-day", "machine-day"],
+    "labor_phase": ["Install", "Maintenance", "Derig", "Travel / standby"]
+  }
+}

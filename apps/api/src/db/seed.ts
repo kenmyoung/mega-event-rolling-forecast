@@ -1,0 +1,54 @@
+// Loads fictional demo data for local development: users for every role, one
+// program, venues and reference lists. Safe to run twice.
+
+import { readFileSync } from 'node:fs';
+import { eq } from 'drizzle-orm';
+import { config } from '../config.js';
+import { createDb, type Db } from './client.js';
+import { programMembers, programs, referenceItems, users, venues } from './schema.js';
+
+export async function seedDemo(db: Db, file = new URL('../../seed/demo.json', import.meta.url)) {
+  const data = JSON.parse(readFileSync(file, 'utf8'));
+  const existing = await db.select().from(programs).where(eq(programs.code, data.program.code));
+  if (existing.length) return { skipped: true };
+
+  const ids: Record<string, string> = {};
+  for (const u of data.users) {
+    const [row] = await db
+      .insert(users)
+      .values({ email: u.email, displayName: u.displayName, isSystemAdmin: !!u.isSystemAdmin })
+      .onConflictDoUpdate({ target: users.email, set: { displayName: u.displayName } })
+      .returning();
+    ids[u.key] = row!.id;
+  }
+  const p = data.program;
+  const [program] = await db
+    .insert(programs)
+    .values({ ...p, phasingStart: `${p.phasingStart}-01`, contingencyBudget: String(p.contingencyBudget), managementReservePct: String(p.managementReservePct), createdBy: ids.admin })
+    .returning();
+  for (const m of data.members) await db.insert(programMembers).values({ programId: program!.id, userId: ids[m.user]!, role: m.role });
+  for (const v of data.venues) {
+    await db.insert(venues).values({
+      programId: program!.id,
+      code: v.code,
+      name: v.name,
+      cluster: v.cluster ?? '',
+      isShared: !!v.isShared,
+      clusterManagerId: v.clusterManager ? ids[v.clusterManager] : null,
+      installationManagerId: v.installationManager ? ids[v.installationManager] : null,
+      phaseDates: v.phaseDates ?? {},
+    });
+  }
+  for (const [list, values] of Object.entries(data.reference as Record<string, string[]>)) {
+    let i = 0;
+    for (const value of values) await db.insert(referenceItems).values({ programId: program!.id, list, value, sortOrder: i++ });
+  }
+  return { skipped: false, programId: program!.id };
+}
+
+if (import.meta.url === `file://${process.argv[1]}`) {
+  const { db, close } = createDb(config.databaseUrl);
+  const r = await seedDemo(db);
+  console.log(r.skipped ? 'Demo data already present.' : 'Demo data loaded.');
+  await close();
+}

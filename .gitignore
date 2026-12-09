@@ -6,3 +6,4 @@ coverage/
 # Source workbooks are commercially sensitive: keep them out of git.
 *.xlsx
 *.xlsm
+.env

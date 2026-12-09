@@ -29,7 +29,7 @@ Identity: Microsoft Entra ID (M365 single sign-on, OIDC)
 - `audit_event` table records actor, entity, old and new value for every write (NFR-03).
 - Snapshots store the frozen engine *inputs* plus the full engine *output* as JSON. That makes any two snapshots comparable at line level and enables the price / volume bridge later (SNP-03).
 - Amounts are stored as `numeric(18,2)`, rates as `numeric(18,4)` (NFR-08). The engine computes in double precision, like the workbook; rounding happens only at storage and display.
-- ORM: Drizzle (typed SQL, simple migrations). **(decide)**
+- ORM: Drizzle (typed SQL, simple migrations). Tests run on PGlite (in-memory Postgres), so they need no database server.
 
 ### Calculation flow
 
@@ -64,7 +64,9 @@ Roles from the requirements: Steering Committee, Program Director, Finance / Com
 
 ### Hosting
 
-US-hosted, encrypted in transit and at rest, daily backups with 30-day point-in-time restore (NFR-09, NFR-10). Azure fits the Microsoft 365 identity choice (App Service or Container Apps + Azure Database for PostgreSQL). **(decide)**
+US-hosted, encrypted in transit and at rest, daily backups with 30-day point-in-time restore (NFR-09, NFR-10). **Decided: Azure** (App Service or Container Apps + Azure Database for PostgreSQL), because it fits the Microsoft 365 identity choice.
+
+**Decided: local-first development.** Until a hosted environment is needed, everything runs locally: PostgreSQL in Docker, the API and web app via `pnpm dev`, and a developer sign-in (`AUTH_MODE=dev`) that is refused in production. Moving to Azure later changes configuration (connection string, Entra app registration), not code.
 
 ## Delivery plan
 
@@ -73,7 +75,7 @@ Each milestone ends with something running on real program data.
 | # | Milestone | Requirements | Exit check |
 |---|---|---|---|
 | 0 | **Calculation engine** (done) | §5, CAL-00, NFR-05, NFR-11 | Parity with v3 on all lines, items and dashboard figures |
-| 1 | Foundations: repo CI, database schema, Entra sign-in, roles, audit log, program + venues + reference lists | PRG-01–04, NFR-01–04, INT-04 | A user signs in and sees only their program and venues |
+| 1 | **Foundations** (in review): repo CI, database schema, Entra sign-in, roles, audit log, program + venues + reference lists | PRG-01–04, NFR-01–04, INT-04 | A user signs in and sees only their program and venues |
 | 2 | Catalog and rate cards: catalog, versioned client rates, Excel import with load log, supplier rates, fallback margins | RCT-01–05, RCT-07, INT-01 | The v3 rate cards load through the importer with the same load log |
 | 3 | Assumptions: versioning, preview, adopt | ASM-01–04, RPT-10 | Preview and adopt work end to end, as in the prototype |
 | 4 | Forecast lines and quantities for one venue | FCL-01–05 | One venue's print, labor and equipment rows priced live |

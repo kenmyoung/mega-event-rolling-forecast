@@ -1,0 +1,30 @@
+import { describe, expect, it } from 'vitest';
+import { can, isVenueScoped, type Principal } from '../src/index.js';
+
+const p = (roles: Principal['roles'], extra: Partial<Principal> = {}): Principal => ({ userId: 'u', isSystemAdmin: false, roles, ...extra });
+
+describe('capabilities', () => {
+  it('hides internal costs from venue roles', () => {
+    expect(can(p(['venue_cluster_manager']), 'costs.view')).toBe(false);
+    expect(can(p(['installation_manager']), 'costs.view')).toBe(false);
+    expect(can(p(['finance_lead']), 'costs.view')).toBe(true);
+  });
+  it('lets executives see costs only when the program allows it', () => {
+    expect(can(p(['executive_viewer']), 'costs.view')).toBe(false);
+    expect(can(p(['executive_viewer'], { executivesSeeCosts: true }), 'costs.view')).toBe(true);
+  });
+  it('gives system admins everything', () => {
+    expect(can(p([], { isSystemAdmin: true }), 'program.manage')).toBe(true);
+  });
+  it('denies non-members', () => {
+    expect(can(p([]), 'program.read')).toBe(false);
+  });
+});
+
+describe('venue scoping', () => {
+  it('applies only when every role is a venue role', () => {
+    expect(isVenueScoped(p(['venue_cluster_manager']))).toBe(true);
+    expect(isVenueScoped(p(['venue_cluster_manager', 'finance_lead']))).toBe(false);
+    expect(isVenueScoped(p(['program_director']))).toBe(false);
+  });
+});
