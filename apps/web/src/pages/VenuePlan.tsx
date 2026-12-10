@@ -8,7 +8,7 @@ import { useMemo, useState } from 'react';
 import { api, type PlanRow, type VenuePlan } from '../api';
 import { useProgram } from '../components/Shell';
 import { ErrorBox, Kpi, Skeletons } from '../components/ui';
-import { date, money, number } from '../format';
+import { date, money, number, rateStatusLabel } from '../format';
 import { FORECAST_KEYS, useVenuePlan } from '../queries';
 import { QtyInput } from '../components/QtyInput';
 import { venuePlanRoute } from '../router';
@@ -310,7 +310,7 @@ function QtyRow({ row, plan, programId, cur }: { row: PlanRow; plan: VenuePlan; 
       </td>
       <td className="r num">
         {money(row.clientRate, cur)}
-        <div className="hint">{row.clientStatus}</div>
+        <div className="hint">{rateStatusLabel(row.clientStatus, '')}</div>
       </td>
       <td className="r num">{money(row.revenue, cur)}</td>
     </tr>

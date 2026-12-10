@@ -10,7 +10,7 @@ import { ErrorBox, Kpi, Skeletons } from '../components/ui';
 import { AddRowForm, DeleteWithReason, LineForm } from '../components/LineEditing';
 import { QtyInput } from '../components/QtyInput';
 import { cellColors, cellFirmness } from '../firmness-grid';
-import { money, monthRange, number, pct } from '../format';
+import { money, monthRange, number, pct, rateStatusLabel } from '../format';
 import { useLine } from '../queries';
 import { lineRoute } from '../router';
 
@@ -173,7 +173,7 @@ export function LineDetailPage() {
                 <span />
                 {statuses.map((s) => (
                   <span key={s.tier} className="h">
-                    Rate: {s.tier}
+                    Rate: {rateStatusLabel(s.tier)}
                   </span>
                 ))}
                 {[...tiers].reverse().map((t) => {
@@ -275,7 +275,7 @@ export function LineDetailPage() {
                         <td className="r">{money(r.clientRate, cur, { compact: false })}</td>
                         <td>
                           <span style={{ fontSize: 12, color: 'var(--ink-3)' }}>
-                            {r.tier} · {r.clientStatus || 'No rate'}
+                            {r.tier} · {rateStatusLabel(r.clientStatus)}
                           </span>
                         </td>
                         <td className="r" style={{ fontWeight: 600 }}>
@@ -354,7 +354,7 @@ function Trace({ r, currency, seesCosts, bands }: { r: LineRow; currency: string
             </strong>
             <br />
             <span className="muted">
-              {r.code} on the client rate card · {r.clientStatus || 'no rate yet'} (band {band(rBand)})
+              {r.code} on the client rate card · {rateStatusLabel(r.clientStatus, 'no rate yet')} (band {band(rBand)})
             </span>
           </div>
         </li>
