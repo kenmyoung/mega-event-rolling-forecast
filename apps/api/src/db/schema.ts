@@ -273,3 +273,28 @@ export const mixComponents = pgTable(
   },
   (t) => [uniqueIndex('mix_components_pair').on(t.mixId, t.itemId)],
 );
+
+/** An uploaded file moving through upload → preview → commit (INT-01). */
+export const imports = pgTable(
+  'imports',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    programId: uuid('program_id').notNull().references(() => programs.id),
+    kind: text('kind').notNull(), // rate_card
+    fileName: text('file_name').notNull(),
+    sha256: text('sha256').notNull(),
+    status: text('status').notNull(), // uploaded | previewed | committed | discarded
+    /** The workbook's values, as read at upload. */
+    sheets: jsonb('sheets').notNull(),
+    mapping: jsonb('mapping'),
+    /** The previewed plan, including its load log. */
+    plan: jsonb('plan'),
+    changeId: uuid('change_id').references(() => rateChanges.id),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    createdBy: uuid('created_by').references(() => users.id),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedBy: uuid('updated_by').references(() => users.id),
+    version: integer('version').notNull().default(1),
+  },
+  (t) => [index('imports_program').on(t.programId, t.createdAt)],
+);

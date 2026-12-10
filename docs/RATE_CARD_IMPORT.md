@@ -1,0 +1,60 @@
+# Rate-card import
+
+Client and supplier rate cards arrive as Excel workbooks laid out by whoever issued them. The importer
+reads them through a **mapping** (which sheet, which row holds the headings, which column is what), shows a
+**preview with a load log**, and writes nothing until someone **commits**.
+
+## Flow
+
+| Step | Endpoint | What happens |
+|---|---|---|
+| Upload | `POST /programs/:id/imports/rate-card?fileName=…` (body: the .xlsx) | Reads every sheet's values. Returns headings, sample rows and a suggested header row per sheet, plus the last committed mapping if the sheets match. |
+| Add a file | `POST /programs/:id/imports/:importId/files?fileName=…` | For cards that must be checked against each other (the same code priced on two cards). |
+| Preview | `POST /programs/:id/imports/:importId/preview` (body: mapping) | Plans the import against the current catalog and rates. Returns the summary, the load log and every change. |
+| Commit | `POST /programs/:id/imports/:importId/commit` `{ version }` | Re-plans against current data. If anything changed since the preview it refuses (409); if the log has errors it refuses (422). Otherwise writes one recorded `import` change, audited. |
+| Discard | `POST /programs/:id/imports/:importId/discard` | |
+
+Needs `rates.manage`.
+
+## What a commit writes
+
+- **New items** for codes not in the catalog, with the mapping's defaults (discipline, unit, side, fallback margin), overridable by code-pattern rules and per price column.
+- **Client rates**: an item with no Active rate gets an Active version with the mapping's agreement status (e.g. Submitted). A different price for an item that has one becomes a **Proposed** version, so nothing changes in the forecast until it is adopted. Equal prices are left alone.
+- **Supplier rates** (supplier sheets): a new row per changed price; the supplier's previous rows for that item are marked Expired.
+
+## Mapping options
+
+Per file: `agreement`, `onDuplicate` (`suffix` loads a repeated code with different values as `CODE-B`, `first` keeps the first), `roundTo` (decimal places), `note`.
+
+Per sheet:
+
+- `sheet`, `file` (when several files hold a sheet of that name), `label` (shown in the log), `headerRow`, `kind` (`client` or `supplier`; supplier sheets need `supplier` and `supplierStatus`).
+- `columns`: `code`, `description` (one or more columns, joined with " – "), `unit`, `discipline`, `share` (supplier volume share), `tier` (quantity band, used in the log).
+- `rates`: one or more price columns. Each extra column is a linked variant item, coded with its `suffix` (e.g. `-RENT`) and named by `variant`. Options: `unit`, `fallbackMarginKey`, `onlyIfDifferent` (skip where equal to the row's main price), `orColumn` (use another column where this one is empty).
+- `codePattern`: only matching text in the code column counts as an item; anything else is a heading.
+- `exclude`: matching codes are skipped and noted.
+- `rules`: `{ match, discipline?, unit?, side?, fallbackMarginKey? }` for new items whose code matches.
+- `zeroMeansNotOffered` (default true).
+
+## Reading rules
+
+- Formulas give their cached values; merged cells count once (top-left).
+- Prices may be numbers or text such as `$1,320.00`.
+- Empty, `N/A`, `-` and `none` mean "does not apply" and are skipped silently. Any other text (`No Bid`, `TBC`, a date) is a **no bid**: logged, not loaded.
+- Rows with no code under a coded row are **volume tiers** of that item. The first priced tier is loaded and the tiers are listed in the log, since a rate is one price per item today.
+
+## Load log entries
+
+| Type | Level | Meaning |
+|---|---|---|
+| `no_bid` | warning | Price cell holds text, not a price. Not loaded. |
+| `duplicate_code` | warning | Same code twice on a sheet with different values. Loaded with a suffix, or skipped. |
+| `duplicate_identical` | info | Same code twice with the same values. Loaded once. |
+| `conflict` | warning | Two client sheets price a code differently. The earlier sheet in the mapping wins. |
+| `same_on_cards` | info | Two client sheets agree. Loaded once. |
+| `tiers` | info | Volume tiers found. First tier loaded. |
+| `excluded` | info | Skipped by the `exclude` pattern. |
+| `unknown_item` | warning | Supplier price for a code not in the catalog. |
+| `cost_item` | error | Client price for a cost-only component. |
+| `invalid` | error | Negative price. |
+| `missing_sheet` | error | Mapped sheet not in the uploaded files. |

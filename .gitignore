@@ -7,3 +7,4 @@ coverage/
 *.xlsx
 *.xlsm
 .env
+*.local.ts
