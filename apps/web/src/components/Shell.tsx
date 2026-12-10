@@ -1,10 +1,10 @@
 // The frame around every program page: navigation, who you are, and the
 // preview banner. Preview is a URL flag, so every page reads the same one.
 
-import { useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, Navigate, Outlet, useNavigate, useRouterState } from '@tanstack/react-router';
 import { ROLE_LABELS, type Role } from '@rolling-forecast/domain';
-import { api, ApiError } from '../api';
+import { api, ApiError, type AssumptionRow } from '../api';
 import { useMe, usePrograms } from '../queries';
 import { programRoute } from '../router';
 import { ErrorBox } from './ui';
@@ -24,6 +24,8 @@ export function Shell() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const path = useRouterState({ select: (s) => s.location.pathname });
+  const openProposals = useQuery({ queryKey: ['assumptions', programId], queryFn: () => api<AssumptionRow[]>(`/programs/${programId}/assumptions`), enabled: can('costs.view') });
+  const proposals = openProposals.data?.filter((a) => a.proposed).length ?? 0;
 
   if (me.error instanceof ApiError && me.error.status === 401) return <Navigate to="/sign-in" />;
   if (programs.isSuccess && !program) return <Navigate to="/" />;
@@ -36,8 +38,9 @@ export function Shell() {
   const nav = [
     { to: '/p/$programId/cockpit' as const, label: 'Cockpit', show: can('costs.view'), active: path.endsWith('/cockpit') },
     { to: '/p/$programId/lines' as const, label: 'Forecast lines', show: true, active: path.includes('/lines') },
+    { to: '/p/$programId/assumptions' as const, label: 'Assumptions', show: can('costs.view'), active: path.endsWith('/assumptions'), badge: proposals },
   ];
-  const soon = can('costs.view') ? ['Assumptions', 'Venue plans', 'Risk & contingency', 'Snapshots', 'Rate cards'] : ['Venue plans'];
+  const soon = can('costs.view') ? ['Venue plans', 'Risk & contingency', 'Snapshots', 'Rate cards'] : ['Venue plans'];
 
   async function signOut() {
     await api('/auth/logout', { method: 'POST' }).catch(() => undefined);
@@ -62,6 +65,7 @@ export function Shell() {
           .map((n) => (
             <Link key={n.to} to={n.to} params={{ programId }} search={preview ? { preview: true } : {}} aria-current={n.active ? 'page' : undefined}>
               {n.label}
+              {'badge' in n && n.badge ? <span className="badge" aria-label={`${n.badge} open proposals`}>{n.badge}</span> : null}
             </Link>
           ))}
         {soon.map((s) => (
@@ -92,6 +96,11 @@ export function Shell() {
           <div className="preview-banner" role="status">
             <strong>Preview mode</strong>
             <span>Every number includes the proposed changes that have not been adopted. The adopted forecast is untouched.</span>
+            {can('costs.view') && !path.endsWith('/assumptions') && (
+              <Link to="/p/$programId/assumptions" params={{ programId }} search={{ preview: true }}>
+                Review and adopt
+              </Link>
+            )}
             <button type="button" onClick={() => navigate({ to: '.', search: (s: Record<string, unknown>) => ({ ...s, preview: undefined }) })}>
               Exit preview
             </button>

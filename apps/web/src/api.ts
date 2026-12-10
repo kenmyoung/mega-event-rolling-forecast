@@ -178,3 +178,48 @@ export interface LineRow {
 export interface LineDetail extends Line {
   rows: LineRow[];
 }
+
+export interface AssumptionVersion {
+  id: string;
+  versionNo: number;
+  status: string;
+  value: number;
+  driverType: string;
+  description: string;
+  unit: string;
+  confidence: string;
+  owner: string;
+  updatedAt: string;
+  updatedBy: string | null;
+  updatedByName?: string;
+}
+
+export interface AssumptionRow {
+  key: string;
+  active: AssumptionVersion | null;
+  proposed: AssumptionVersion | null;
+  change: number | null;
+}
+
+export interface ImpactFigures {
+  revenueEac: number;
+  grossProfit: number;
+  gpPct: number;
+  downsideGrossProfit: number;
+  downsideGpPct: number;
+}
+
+export interface AssumptionImpact {
+  selected: string[];
+  active: ImpactFigures;
+  preview: ImpactFigures;
+  delta: ImpactFigures;
+  perKey: Record<string, ImpactFigures>;
+  usedBy: Record<string, { revenueLines: number; marginLines: number; fallbackItems: number }>;
+}
+
+export interface AssumptionHistory extends AssumptionVersion {
+  discarded: boolean;
+  discardReason: string | null;
+  createdAt: string;
+}

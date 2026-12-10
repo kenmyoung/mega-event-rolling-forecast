@@ -3,6 +3,7 @@
 
 import { createRootRoute, createRoute, createRouter, Navigate, Outlet } from '@tanstack/react-router';
 import { Shell } from './components/Shell';
+import { AssumptionsPage } from './pages/Assumptions';
 import { CockpitPage } from './pages/Cockpit';
 import { LineDetailPage } from './pages/LineDetail';
 import { LinesPage } from './pages/Lines';
@@ -52,9 +53,11 @@ export const linesRoute = createRoute({
   component: LinesPage,
 });
 
+export const assumptionsRoute = createRoute({ getParentRoute: () => programRoute, path: '/assumptions', component: AssumptionsPage });
+
 export const lineRoute = createRoute({ getParentRoute: () => programRoute, path: '/lines/$lineId', component: LineDetailPage });
 
-const routeTree = rootRoute.addChildren([signInRoute, indexRoute, programRoute.addChildren([programIndexRoute, cockpitRoute, linesRoute, lineRoute])]);
+const routeTree = rootRoute.addChildren([signInRoute, indexRoute, programRoute.addChildren([programIndexRoute, cockpitRoute, linesRoute, lineRoute, assumptionsRoute])]);
 
 export const router = createRouter({ routeTree, defaultPreload: 'intent' });
 export { programRoute };

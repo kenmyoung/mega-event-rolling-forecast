@@ -280,10 +280,11 @@ function BreakdownTable({
 
 function Attention({ c, programId, preview, proposals, currency, base }: { c: Cockpit; programId: string; preview: boolean; proposals: number; currency: string; base?: Cockpit }) {
   const a = c.attention;
-  const items: { tone: 'risk' | 'warn'; text: React.ReactNode; to?: 'lines' }[] = [];
+  const items: { tone: 'risk' | 'warn'; text: React.ReactNode; to?: 'lines' | 'assumptions' }[] = [];
   if (proposals > 0) {
     items.push({
       tone: 'risk',
+      to: 'assumptions',
       text: (
         <>
           <strong>
@@ -317,7 +318,7 @@ function Attention({ c, programId, preview, proposals, currency, base }: { c: Co
       ) : (
         items.map((it, i) =>
           it.to ? (
-            <Link key={i} className="attention" to="/p/$programId/lines" params={{ programId }} search={preview ? { preview: true } : {}}>
+            <Link key={i} className="attention" to={it.to === 'assumptions' ? '/p/$programId/assumptions' : '/p/$programId/lines'} params={{ programId }} search={preview ? { preview: true } : {}}>
               <span className={`dot${it.tone === 'warn' ? ' warn' : ''}`} aria-hidden="true" />
               <span>{it.text}</span>
             </Link>
