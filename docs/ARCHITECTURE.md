@@ -91,7 +91,7 @@ From §9.3 of the requirements, these affect milestones 1–5:
 
 1. Do client rates vary by region or venue? (affects the client-rate schema in milestone 2; for now one client rate per item per program)
 2. Which finance / ERP system issues POs, and what export does it offer? (milestone 5 import format; **2026-12-10**: no export yet and the final format comes later, so the importer is driven by a column mapping and needs no code change when it arrives)
-3. Who may adopt Proposed versions and mark rate cards Agreed? (**answered for assumptions, 2026-12-10**: `assumptions.propose` = Program Director, Finance lead, area managers; `assumptions.adopt` = Program Director, Finance lead, Steering Committee. Rate cards: `rates.manage` = Program Director, Finance lead)
+3. Who may adopt Proposed versions and mark rate cards Agreed? (**answered for assumptions, 2026-12-10**: `assumptions.propose` = Program Director, Finance lead, area managers; `assumptions.adopt` = Program Director, Finance lead, Steering Committee. Rate cards: `rates.manage` = Program Director, Finance lead. Commitments, POs and invoices (**confirmed 2026-12-10**): `commitments.manage` = Program Director, Finance lead)
 4. Which rate applies where the two cards differ for the same code? (milestone 2 load rules)
 
 Calculation questions found while building the engine are in [CALCULATIONS.md](CALCULATIONS.md).
