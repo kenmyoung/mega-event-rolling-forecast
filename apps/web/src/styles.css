@@ -360,3 +360,4 @@ tr.detail-row > td { background: #fafaf7; padding: 16px 20px; }
 .checks { display: flex; flex-direction: column; gap: 8px; }
 .check-row { display: flex; gap: 10px; align-items: flex-start; font-size: 14px; }
 .check-row input { margin-top: 3px; }
+.nav-foot .version { font-size: 11px; color: var(--muted); }

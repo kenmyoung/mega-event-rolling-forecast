@@ -1,0 +1,33 @@
+# Changelog
+
+Each release has a version number (shown at the bottom of the app's menu and
+by `/health`) and a short note of what changed. How releases are made, and how
+to update without losing data, is in [docs/RELEASES.md](docs/RELEASES.md).
+
+Versions follow `MAJOR.MINOR.PATCH`. Before 1.0, MINOR goes up for new screens
+or behaviour and PATCH for fixes.
+
+## Unreleased
+
+## 0.1.0 (2026-12-10)
+
+The first numbered release: everything built so far.
+
+**Safe updates**
+- Updating keeps your data. `pnpm dev` backs up the database before it applies a database update, and stops without changing anything if the backup fails.
+- `pnpm backup [label]` and `pnpm restore [file]`. A restore backs up the current state first and runs as one step, so a failed restore changes nothing.
+- An upgrade test loads each release's database and checks that later updates keep every row.
+
+**Screens**
+- Cockpit: KPIs, firmness ladder, breakdowns, GP bridge since the last snapshot.
+- Forecast lines and line detail, with editing of lines and quantity rows.
+- Assumptions: propose, preview, adopt and reject.
+- Venue plans: draft → submitted → signed off, which firms up quantity tiers. Includes a crew timeline.
+- Snapshots: on demand and at month end, with comparisons at program, venue or line level.
+- Risk and contingency: risk register, drawdowns, and approval above a limit.
+- Imports: rate cards and PO, invoice and commitment files, with mapping, a load log and a preview before commit.
+- Program settings: name, as-of date, contingency budget, management reserve, drawdown approval limit.
+
+**Underneath**
+- A calculation engine that matches the v3 workbook on every reference line.
+- Roles and permissions, an append-only audit log, and version checks on every edit.

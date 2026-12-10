@@ -18,6 +18,7 @@ import { riskRoutes } from './routes/risks.js';
 import { rateRoutes } from './routes/rates.js';
 import { venueRoutes } from './routes/venues.js';
 import { userRoutes } from './routes/users.js';
+import { VERSION } from './version.js';
 
 export interface AppOptions {
   db: Db;
@@ -37,7 +38,7 @@ export async function buildApp(opts: AppOptions) {
 
   const { db } = opts;
 
-  app.get('/health', async () => ({ ok: true }));
+  app.get('/health', async () => ({ ok: true, version: VERSION }));
 
   app.get('/me', async (req) => {
     const user = requireUser(req);

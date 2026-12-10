@@ -94,6 +94,9 @@ export function Shell() {
           <button type="button" className="link-button" onClick={signOut}>
             Sign out
           </button>
+          <span className="version" title="Release number">
+            Version {__APP_VERSION__}
+          </span>
         </div>
       </nav>
       <main className="main">
