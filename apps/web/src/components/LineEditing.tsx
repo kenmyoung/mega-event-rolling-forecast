@@ -1,0 +1,348 @@
+// Forms for changing forecast lines and their quantity rows: the line form
+// (new and edit), the add-row form, and a delete confirmation that asks why.
+// Choices come from the program's own data: venues, reference lists, the
+// catalog and assumptions. Nothing here is specific to one program.
+
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { cloneElement, useId, useState, type FormEvent, type ReactElement } from 'react';
+import { api, type AssumptionRow, type LineDetail } from '../api';
+import { money } from '../format';
+import { FORECAST_KEYS, useCatalog, useMixes, useReference, useVenues } from '../queries';
+import { ErrorBox } from './ui';
+
+const invalidateForecast = (qc: ReturnType<typeof useQueryClient>) => Promise.all(FORECAST_KEYS.map((k) => qc.invalidateQueries({ queryKey: [k] })));
+
+function Field({ label, children, hint, wide }: { label: string; children: ReactElement<{ id?: string }>; hint?: string; wide?: boolean }) {
+  const id = useId();
+  return (
+    <div className={`form-field${wide ? ' wide' : ''}`}>
+      <label htmlFor={id}>{label}</label>
+      {cloneElement(children, { id })}
+      {hint && <span className="hint">{hint}</span>}
+    </div>
+  );
+}
+
+/** A select when the program has a list for this field, otherwise free text. */
+function ListInput({ id, value, onChange, options, required, placeholder }: { id?: string; value: string; onChange: (v: string) => void; options: string[]; required?: boolean; placeholder?: string }) {
+  if (!options.length) return <input id={id} value={value} onChange={(e) => onChange(e.target.value)} required={required} placeholder={placeholder} />;
+  const all = value && !options.includes(value) ? [value, ...options] : options;
+  return (
+    <select id={id} value={value} onChange={(e) => onChange(e.target.value)} required={required}>
+      {!required && <option value="">None</option>}
+      {required && !value && (
+        <option value="" disabled>
+          Choose…
+        </option>
+      )}
+      {all.map((o) => (
+        <option key={o} value={o}>
+          {o}
+        </option>
+      ))}
+    </select>
+  );
+}
+
+// ------------------------------------------------------------------ line form
+
+export interface LineFormValues {
+  code: string;
+  venueId: string;
+  workstream: string;
+  category: string;
+  subcategory: string;
+  owner: string;
+  startMonth: string;
+  endMonth: string;
+  model: string;
+  revenueAssumptionKey: string;
+  marginAssumptionKey: string;
+  note: string;
+}
+
+const EMPTY: LineFormValues = { code: '', venueId: '', workstream: '', category: '', subcategory: '', owner: '', startMonth: '', endMonth: '', model: 'Rate card', revenueAssumptionKey: '', marginAssumptionKey: '', note: '' };
+
+export function LineForm({ programId, line, seesCosts, defaults, onDone, onCancel }: { programId: string; line?: LineDetail; seesCosts: boolean; defaults?: Partial<LineFormValues>; onDone: (id: string) => void; onCancel: () => void }) {
+  const qc = useQueryClient();
+  const venues = useVenues(programId);
+  const reference = useReference(programId);
+  const assumptions = useQuery({ enabled: seesCosts, queryKey: ['assumptions', programId], queryFn: () => api<AssumptionRow[]>(`/programs/${programId}/assumptions`) });
+  const [v, setV] = useState<LineFormValues>(() =>
+    line
+      ? {
+          code: line.code, venueId: line.venueId, workstream: line.workstream, category: line.category, subcategory: line.subcategory, owner: line.owner,
+          startMonth: line.startMonth ?? '', endMonth: line.endMonth ?? '', model: line.model, note: line.note,
+          revenueAssumptionKey: line.revenueAssumptionKey ?? '', marginAssumptionKey: line.marginAssumptionKey ?? '',
+        }
+      : { ...EMPTY, ...defaults },
+  );
+  const set = (patch: Partial<LineFormValues>) => setV((x) => ({ ...x, ...patch }));
+  const list = (name: string) => (reference.data ?? []).filter((r) => r.list === name).map((r) => r.value);
+  const keys = (assumptions.data ?? []).map((a) => a.key);
+
+  const save = useMutation({
+    mutationFn: () => {
+      const body = {
+        venueId: v.venueId, workstream: v.workstream, category: v.category, subcategory: v.subcategory, owner: v.owner,
+        startMonth: v.startMonth || null, endMonth: v.endMonth || null, model: v.model, note: v.note,
+        ...(seesCosts ? { revenueAssumptionKey: v.revenueAssumptionKey, marginAssumptionKey: v.marginAssumptionKey } : {}),
+      };
+      return line
+        ? api<{ id: string }>(`/programs/${programId}/lines/${line.id}`, { method: 'PATCH', body: { ...body, version: line.version } })
+        : api<{ id: string }>(`/programs/${programId}/lines`, { method: 'POST', body: { ...body, code: v.code } });
+    },
+    onSuccess: async (res) => {
+      await invalidateForecast(qc);
+      onDone(res.id);
+    },
+  });
+
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    save.mutate();
+  };
+
+  return (
+    <form className="card" onSubmit={submit} aria-label={line ? 'Edit line' : 'New line'}>
+      <div className="card-head">
+        <h2>{line ? `Edit line ${line.code}` : 'New forecast line'}</h2>
+      </div>
+      <div className="form-grid">
+        {!line && (
+          <Field label="Line code" hint="Unique in this program">
+            <input value={v.code} onChange={(e) => set({ code: e.target.value })} required maxLength={64} autoFocus />
+          </Field>
+        )}
+        <Field label="Venue">
+          <select value={v.venueId} onChange={(e) => set({ venueId: e.target.value })} required>
+            <option value="" disabled>
+              Choose…
+            </option>
+            {(venues.data ?? []).map((x) => (
+              <option key={x.id} value={x.id}>
+                {x.name}
+              </option>
+            ))}
+          </select>
+        </Field>
+        <Field label="Workstream">
+          <ListInput value={v.workstream} onChange={(x) => set({ workstream: x })} options={list('workstream')} required />
+        </Field>
+        <Field label="Category">
+          <ListInput value={v.category} onChange={(x) => set({ category: x })} options={list('category')} required />
+        </Field>
+        <Field label="Subcategory">
+          <ListInput value={v.subcategory} onChange={(x) => set({ subcategory: x })} options={list('subcategory')} />
+        </Field>
+        <Field label="Owner">
+          <input value={v.owner} onChange={(e) => set({ owner: e.target.value })} maxLength={100} />
+        </Field>
+        <Field label="Commercial model">
+          <select value={v.model} onChange={(e) => set({ model: e.target.value })}>
+            <option>Rate card</option>
+            <option>Fixed</option>
+          </select>
+        </Field>
+        <Field label="Start month">
+          <input type="month" value={v.startMonth} onChange={(e) => set({ startMonth: e.target.value })} />
+        </Field>
+        <Field label="End month">
+          <input type="month" value={v.endMonth} min={v.startMonth || undefined} onChange={(e) => set({ endMonth: e.target.value })} />
+        </Field>
+        {seesCosts && (
+          <>
+            <Field label="Revenue assumption" hint="Used while the line has no quantities">
+              <ListInput value={v.revenueAssumptionKey} onChange={(x) => set({ revenueAssumptionKey: x })} options={keys} />
+            </Field>
+            <Field label="Margin assumption">
+              <ListInput value={v.marginAssumptionKey} onChange={(x) => set({ marginAssumptionKey: x })} options={keys} />
+            </Field>
+          </>
+        )}
+        <Field label="Note" wide>
+          <input value={v.note} onChange={(e) => set({ note: e.target.value })} maxLength={1000} />
+        </Field>
+      </div>
+      {save.error ? <ErrorBox error={save.error} /> : null}
+      <div className="actions">
+        <button type="submit" className="btn primary" disabled={save.isPending}>
+          {save.isPending ? 'Saving…' : line ? 'Save changes' : 'Create line'}
+        </button>
+        <button type="button" className="btn" onClick={onCancel}>
+          Cancel
+        </button>
+      </div>
+    </form>
+  );
+}
+
+// -------------------------------------------------------------------- add row
+
+type Discipline = 'labor' | 'equipment' | 'print';
+const DISCIPLINES: { key: Discipline; label: string }[] = [
+  { key: 'labor', label: 'Labor' },
+  { key: 'equipment', label: 'Equipment' },
+  { key: 'print', label: 'Print' },
+];
+
+/** Catalog items whose discipline name matches the row type come first. */
+function rank(itemDiscipline: string, d: Discipline) {
+  const name = itemDiscipline.toLowerCase();
+  return name.startsWith(d.slice(0, 4)) ? 0 : 1;
+}
+
+export function AddRowForm({ programId, lineId, tiers, currency, onDone }: { programId: string; lineId: string; tiers: string[]; currency: string; onDone: () => void }) {
+  const qc = useQueryClient();
+  const catalog = useCatalog(programId);
+  const mixes = useMixes(programId);
+  const reference = useReference(programId);
+  const phases = (reference.data ?? []).filter((r) => r.list === 'labor_phase').map((r) => r.value);
+  const [d, setD] = useState<Discipline>('labor');
+  const [code, setCode] = useState('');
+  const [a, setA] = useState('1');
+  const [b, setB] = useState('1');
+  const [tier, setTier] = useState(tiers[0] ?? '');
+  const [phase, setPhase] = useState('');
+  const [billable, setBillable] = useState(true);
+
+  const items = [...(catalog.data ?? [])].filter((i) => i.side !== 'Cost').sort((x, y) => rank(x.discipline, d) - rank(y.discipline, d) || x.code.localeCompare(y.code));
+  const picked = items.find((i) => i.code === code);
+
+  const save = useMutation({
+    mutationFn: () => {
+      const n = (s: string) => Number(s);
+      const body =
+        d === 'print'
+          ? { discipline: d, code, quantity: n(a), tier }
+          : d === 'labor'
+            ? { discipline: d, code, crew: n(a), days: n(b), tier, phase, billable }
+            : { discipline: d, code, units: n(a), days: n(b), tier };
+      return api(`/programs/${programId}/lines/${lineId}/rows`, { method: 'POST', body });
+    },
+    onSuccess: async () => {
+      await invalidateForecast(qc);
+      onDone();
+    },
+  });
+
+  return (
+    <form
+      className="add-row"
+      aria-label="Add a quantity row"
+      onSubmit={(e) => {
+        e.preventDefault();
+        save.mutate();
+      }}
+    >
+      <div className="form-grid">
+        <Field label="Type">
+          <select value={d} onChange={(e) => setD(e.target.value as Discipline)}>
+            {DISCIPLINES.map((x) => (
+              <option key={x.key} value={x.key}>
+                {x.label}
+              </option>
+            ))}
+          </select>
+        </Field>
+        <Field label="Item" wide hint={picked ? `${money(picked.clientRate, currency, { compact: false })} per ${picked.unit || 'unit'} at client rates` : undefined}>
+          <select value={code} onChange={(e) => setCode(e.target.value)} required>
+            <option value="" disabled>
+              Choose from the catalog…
+            </option>
+            {d === 'print' && (mixes.data ?? []).length > 0 && (
+              <optgroup label="Mix profiles">
+                {(mixes.data ?? []).map((m) => (
+                  <option key={m.code} value={m.code}>
+                    {m.code} · {m.description}
+                  </option>
+                ))}
+              </optgroup>
+            )}
+            <optgroup label="Catalog">
+              {items.map((i) => (
+                <option key={i.code} value={i.code}>
+                  {i.code} · {i.description}
+                  {i.discipline ? ` (${i.discipline})` : ''}
+                </option>
+              ))}
+            </optgroup>
+          </select>
+        </Field>
+        <Field label={d === 'labor' ? 'Crew' : d === 'equipment' ? 'Units' : 'Quantity'}>
+          <input inputMode="decimal" value={a} onChange={(e) => setA(e.target.value)} required pattern="[0-9]*\.?[0-9]*" />
+        </Field>
+        {d !== 'print' && (
+          <Field label="Days">
+            <input inputMode="decimal" value={b} onChange={(e) => setB(e.target.value)} required pattern="[0-9]*\.?[0-9]*" />
+          </Field>
+        )}
+        {d === 'labor' && (
+          <Field label="Phase">
+            <ListInput value={phase} onChange={setPhase} options={phases} />
+          </Field>
+        )}
+        <Field label="Quantity tier">
+          <select value={tier} onChange={(e) => setTier(e.target.value)}>
+            {tiers.map((t) => (
+              <option key={t}>{t}</option>
+            ))}
+          </select>
+        </Field>
+        {d === 'labor' && (
+          <label className="form-check">
+            <input type="checkbox" checked={billable} onChange={(e) => setBillable(e.target.checked)} /> Billable to the client
+          </label>
+        )}
+      </div>
+      {save.error ? <ErrorBox error={save.error} /> : null}
+      <div className="actions">
+        <button type="submit" className="btn primary small" disabled={save.isPending || !code}>
+          {save.isPending ? 'Adding…' : 'Add row'}
+        </button>
+        <button type="button" className="btn small" onClick={onDone}>
+          Cancel
+        </button>
+      </div>
+    </form>
+  );
+}
+
+// --------------------------------------------------------------------- delete
+
+/** Asks for a reason, then soft-deletes (nothing commercial is ever hard-deleted). */
+export function DeleteWithReason({ what, path, version, onDone, onCancel }: { what: string; path: string; version: number; onDone: () => void | Promise<unknown>; onCancel: () => void }) {
+  const qc = useQueryClient();
+  const [reason, setReason] = useState('');
+  const del = useMutation({
+    mutationFn: () => api(path, { method: 'DELETE', body: { reason, version } }),
+    // Leave the page first: a deleted line's own query would otherwise refetch into a 404.
+    onSuccess: async () => {
+      await onDone();
+      await invalidateForecast(qc);
+    },
+  });
+  return (
+    <form
+      className="confirm-delete"
+      onSubmit={(e) => {
+        e.preventDefault();
+        del.mutate();
+      }}
+    >
+      <label className="form-field wide">
+        <span>Why remove {what}? It stays in the audit trail.</span>
+        <input value={reason} onChange={(e) => setReason(e.target.value)} minLength={3} maxLength={500} required autoFocus placeholder="For example: entered twice" />
+      </label>
+      {del.error ? <ErrorBox error={del.error} /> : null}
+      <div className="actions">
+        <button type="submit" className="btn small danger" disabled={del.isPending || reason.trim().length < 3}>
+          {del.isPending ? 'Removing…' : `Remove ${what}`}
+        </button>
+        <button type="button" className="btn small" onClick={onCancel}>
+          Cancel
+        </button>
+      </div>
+    </form>
+  );
+}

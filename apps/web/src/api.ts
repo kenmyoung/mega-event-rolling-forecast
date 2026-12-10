@@ -176,7 +176,31 @@ export interface LineRow {
 }
 
 export interface LineDetail extends Line {
-  rows: LineRow[];
+  revenueAssumptionKey?: string;
+  marginAssumptionKey?: string;
+  planStatus: PlanStatus;
+  rows: (LineRow & { version: number })[];
+}
+
+export interface ReferenceItem {
+  id: string;
+  list: string;
+  value: string;
+}
+
+export interface CatalogItem {
+  code: string;
+  discipline: string;
+  description: string;
+  unit: string;
+  side: string;
+  clientRate: number;
+}
+
+export interface MixProfile {
+  code: string;
+  description: string;
+  unit: string;
 }
 
 export interface AssumptionVersion {

@@ -2,11 +2,13 @@
 // status) that filters the rows, and a trace showing where a row's number
 // comes from. Venue roles see client-side figures only.
 
-import { Link } from '@tanstack/react-router';
-import { useEffect, useMemo, useState } from 'react';
+import { Link, useNavigate } from '@tanstack/react-router';
+import { Fragment, useEffect, useMemo, useState } from 'react';
 import type { LineRow } from '../api';
 import { useProgram } from '../components/Shell';
 import { ErrorBox, Kpi, Skeletons } from '../components/ui';
+import { AddRowForm, DeleteWithReason, LineForm } from '../components/LineEditing';
+import { QtyInput } from '../components/QtyInput';
 import { cellColors, cellFirmness } from '../firmness-grid';
 import { money, monthRange, number, pct } from '../format';
 import { useLine } from '../queries';
@@ -41,13 +43,46 @@ export function LineDetailPage() {
   const unplaced = rows.filter((r) => !tiers.some((t) => t.tier === r.tier) || !statuses.some((s) => s.tier === r.clientStatus));
   const shown = cell ? rows.filter((r) => r.tier === cell.tier && r.clientStatus === cell.status) : rows;
   const selected = rows.find((r) => r.id === picked) ?? shown[0];
-  useEffect(() => setPicked(null), [lineId]);
+  const navigate = useNavigate();
+  const [mode, setMode] = useState<'view' | 'edit' | 'delete'>('view');
+  const [adding, setAdding] = useState(false);
+  const [removing, setRemoving] = useState<string | null>(null);
+  useEffect(() => {
+    setPicked(null);
+    setMode('view');
+    setAdding(false);
+  }, [lineId]);
 
   if (q.error) return <ErrorBox error={q.error} />;
   if (!line) return <Skeletons />;
 
   const title = [line.venue, line.workstream, line.category, line.subcategory].filter(Boolean).join(' · ');
   const back = preview ? { preview: true } : {};
+  const managesLine = can('lines.manage');
+  const locked = line.planStatus === 'signed_off';
+  const editsRows = can('quantities.edit') && !locked;
+  const rowsPath = `/programs/${programId}/lines/${line.id}/rows`;
+  const addRow = adding ? (
+    <AddRowForm programId={programId} lineId={line.id} tiers={tiers.map((t) => t.tier)} currency={cur} onDone={() => setAdding(false)} />
+  ) : null;
+  const rowTools = (
+    <>
+      {locked && (
+        <span className="hint">
+          The venue plan is signed off.{' '}
+          <Link to="/p/$programId/venues/$venueId" params={{ programId, venueId: line.venueId }}>
+            Start a new plan version
+          </Link>{' '}
+          to change quantities.
+        </span>
+      )}
+      {editsRows && !adding && (
+        <button type="button" className="btn small" onClick={() => setAdding(true)}>
+          Add row
+        </button>
+      )}
+    </>
+  );
 
   return (
     <>
@@ -72,8 +107,31 @@ export function LineDetailPage() {
           <span className="hint">
             Line {line.code} · {line.model} model{line.owner ? ` · Owner: ${line.owner}` : ''} · {monthRange(line.startMonth, line.endMonth)}
           </span>
+          {managesLine && mode === 'view' && (
+            <div className="actions">
+              <button type="button" className="btn small" onClick={() => setMode('edit')}>
+                Edit line
+              </button>
+              <button type="button" className="btn small" onClick={() => setMode('delete')}>
+                Delete line
+              </button>
+            </div>
+          )}
         </div>
       </div>
+
+      {mode === 'edit' && <LineForm programId={programId} line={line} seesCosts={seesCosts} onDone={() => setMode('view')} onCancel={() => setMode('view')} />}
+      {mode === 'delete' && (
+        <div className="card">
+          <DeleteWithReason
+            what={`line ${line.code} and its ${rows.length} ${rows.length === 1 ? 'row' : 'rows'}`}
+            path={`/programs/${programId}/lines/${line.id}`}
+            version={line.version}
+            onCancel={() => setMode('view')}
+            onDone={() => navigate({ to: '/p/$programId/lines', params: { programId }, search: back })}
+          />
+        </div>
+      )}
 
       <section aria-label="Line totals" className="grid-4">
         <Kpi label="Revenue EAC" value={money(line.revenueEac, cur)} note={`Basis: ${line.revenueBasis}`} />
@@ -93,7 +151,11 @@ export function LineDetailPage() {
 
       {rows.length === 0 ? (
         <div className="card">
-          <div className="empty">This line has no quantity rows. Its revenue comes from {line.revenueBasis.toLowerCase()}.</div>
+          <div className="card-head">
+            <h2>Quantity rows</h2>
+            {rowTools}
+          </div>
+          {addRow ?? <div className="empty">This line has no quantity rows. Its revenue comes from {line.revenueBasis.toLowerCase()}.</div>}
         </div>
       ) : (
         <section className="grid-3" style={{ gridTemplateColumns: 'repeat(5, minmax(0, 1fr))' }}>
@@ -150,15 +212,18 @@ export function LineDetailPage() {
             <div className="card flush">
               <div className="card-head">
                 <h2>Quantity rows</h2>
-                <span className="hint">
+                <span className="hint" style={{ marginRight: 'auto', marginLeft: 12 }}>
                   {shown.length} row{shown.length === 1 ? '' : 's'} · click a row to trace it
                 </span>
+                {rowTools}
               </div>
+              {addRow && <div style={{ padding: '0 20px 16px' }}>{addRow}</div>}
               <div className="table-wrap">
                 <table className="data" style={{ minWidth: 600 }}>
                   <thead>
                     <tr>
                       <th scope="col">Item</th>
+                      {editsRows && <th scope="col">Quantity</th>}
                       <th scope="col" className="r">
                         Billable qty
                       </th>
@@ -174,11 +239,17 @@ export function LineDetailPage() {
                           Cost
                         </th>
                       )}
+                      {editsRows && (
+                        <th scope="col">
+                          <span className="visually-hidden">Remove</span>
+                        </th>
+                      )}
                     </tr>
                   </thead>
                   <tbody>
                     {shown.map((r) => (
-                      <tr key={r.id} className={selected?.id === r.id ? 'selected' : undefined}>
+                      <Fragment key={r.id}>
+                      <tr className={selected?.id === r.id ? 'selected' : undefined}>
                         <td>
                           <button type="button" onClick={() => setPicked(r.id)} aria-pressed={selected?.id === r.id} style={{ background: 'none', border: 0, padding: 0, textAlign: 'left', color: 'var(--ink)', fontSize: 13, minHeight: 32 }}>
                             <strong style={{ fontWeight: 600 }}>{r.description || r.code}</strong>
@@ -188,6 +259,18 @@ export function LineDetailPage() {
                             </span>
                           </button>
                         </td>
+                        {editsRows && (
+                          <td>
+                            <div className="qty">
+                              {(r.discipline === 'print' ? (['quantity'] as const) : r.discipline === 'labor' ? (['crew', 'days'] as const) : (['units', 'days'] as const)).map((f, i) => (
+                                <span key={f} style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                                  {i > 0 && <span aria-hidden="true">×</span>}
+                                  <QtyInput row={{ ...r, lineId: line.id }} field={f} label={f === 'quantity' ? r.unit || 'qty' : f} step={1} programId={programId} disabled={false} compact />
+                                </span>
+                              ))}
+                            </div>
+                          </td>
+                        )}
                         <td className="r">{number(r.billableQuantity, 2)}</td>
                         <td className="r">{money(r.clientRate, cur, { compact: false })}</td>
                         <td>
@@ -199,7 +282,22 @@ export function LineDetailPage() {
                           {money(r.revenue, cur)}
                         </td>
                         {seesCosts && <td className="r">{money(r.cost ?? 0, cur)}</td>}
+                        {editsRows && (
+                          <td>
+                            <button type="button" className="icon-btn" aria-label={`Remove ${r.description || r.code}`} title="Remove row" onClick={() => setRemoving(r.id)}>
+                              ×
+                            </button>
+                          </td>
+                        )}
                       </tr>
+                      {removing === r.id && (
+                        <tr>
+                          <td colSpan={8}>
+                            <DeleteWithReason what="this row" path={`${rowsPath}/${r.id}`} version={r.version} onCancel={() => setRemoving(null)} onDone={() => setRemoving(null)} />
+                          </td>
+                        </tr>
+                      )}
+                      </Fragment>
                     ))}
                   </tbody>
                 </table>

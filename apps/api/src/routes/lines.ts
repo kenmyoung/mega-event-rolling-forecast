@@ -196,9 +196,11 @@ export function lineRoutes(app: FastifyInstance, db: Db) {
     const { stored, pricedRow, lineResult, venueName } = await priced(db, programId, set === 'preview' ? 'preview' : 'active');
     const rows = stored.rows.filter((r) => r.lineId === line.id);
     const described = await describeCodes(db, programId, [...new Set(rows.map((r) => r.code))]);
+    const planStatus = stored.venues.find((v) => v.id === line.venueId)?.planStatus ?? 'draft';
     return {
       ...lineFields(line, venueName.get(line.venueId) ?? ''),
       ...(seesCosts ? costFigures(line, lineResult.get(line.code)) : clientFigures(lineResult.get(line.code))),
+      planStatus,
       rows: rows.map((r) => ({ ...rowFields(r), description: described.get(r.code)?.description ?? '', unit: described.get(r.code)?.unit ?? '', ...(seesCosts ? costRow(pricedRow.get(r.id)) : clientRow(pricedRow.get(r.id))) })),
     };
   });
