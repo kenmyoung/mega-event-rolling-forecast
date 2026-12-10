@@ -4,6 +4,7 @@ import { Link } from '@tanstack/react-router';
 import { useState } from 'react';
 import type { Cockpit, FirmnessKey } from '../api';
 import { PhasingChart } from '../components/PhasingChart';
+import { BridgeChart } from '../components/BridgeChart';
 import { PreviewToggle, useProgram } from '../components/Shell';
 import { ErrorBox, Kpi, Skeletons } from '../components/ui';
 import { COST_FIRMNESS, FIRMNESS, firmnessShares, shares } from '../firmness';
@@ -47,6 +48,7 @@ export function CockpitPage() {
 }
 
 function CockpitBody({ c, base, currency, programId, preview, proposals }: { c: Cockpit; base?: Cockpit; currency: string; programId: string; preview: boolean; proposals: number }) {
+  const { can } = useProgram();
   const m = (v: number, sign = false) => money(v, currency, { sign });
   const k = c.kpis;
   const vs = (now: number, was: number | undefined, fmt: (v: number) => string) => (base && was !== undefined && Math.abs(now - was) > 0.5 ? `${fmt(now - was)} vs adopted` : null);
@@ -127,6 +129,8 @@ function CockpitBody({ c, base, currency, programId, preview, proposals }: { c: 
         </div>
         <CostFirmness c={c} currency={currency} />
       </section>
+
+      <BridgeCard c={c} programId={programId} currency={currency} canTake={can('snapshots.take')} />
 
       <section className="card flush">
         <div className="card-head">
@@ -358,5 +362,31 @@ function CostFirmness({ c, currency }: { c: Cockpit; currency: string }) {
       </div>
       <p className="small">Invoiced and open POs are committed. Signed and quoted supplier rates price the rest; fallback margin fills gaps with no supplier rate.</p>
     </div>
+  );
+}
+
+function BridgeCard({ c, programId, currency, canTake }: { c: Cockpit; programId: string; currency: string; canTake: boolean }) {
+  if (!c.bridge)
+    return (
+      <section className="card">
+        <div className="card-head">
+          <h2>Gross-profit bridge</h2>
+          <Link to="/p/$programId/snapshots" params={{ programId }}>
+            Snapshots
+          </Link>
+        </div>
+        <p className="small">No snapshot yet. The bridge shows how gross profit moved since the last snapshot; one is taken after each month end{canTake ? ', or you can take one now' : ''}.</p>
+      </section>
+    );
+  return (
+    <section className="card">
+      <div className="card-head">
+        <h2>Gross-profit bridge since {c.bridge.since.label}</h2>
+        <Link to="/p/$programId/snapshots" params={{ programId }} search={{ from: c.bridge.since.id }}>
+          Compare snapshots
+        </Link>
+      </div>
+      <BridgeChart bridge={c.bridge} from={c.bridge.since.label} to={c.set === 'preview' ? 'Now (preview)' : 'Now'} currency={currency} />
+    </section>
   );
 }

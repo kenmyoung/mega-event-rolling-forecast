@@ -2,7 +2,7 @@
 // are keyed by program and by Active / preview.
 
 import { useQuery } from '@tanstack/react-query';
-import { api, type Cockpit, type Line, type LineDetail, type Me, type CatalogItem, type MixProfile, type Program, type ReferenceItem, type Venue, type VenuePlan } from './api';
+import { api, type Cockpit, type Line, type LineDetail, type Me, type CatalogItem, type CompareLevel, type CompareResult, type Snapshot, type MixProfile, type Program, type ReferenceItem, type Venue, type VenuePlan } from './api';
 
 export const useMe = () => useQuery({ queryKey: ['me'], queryFn: () => api<Me>('/me'), retry: false });
 export const usePrograms = (enabled = true) => useQuery({ queryKey: ['programs'], queryFn: () => api<Program[]>('/programs'), enabled });
@@ -32,4 +32,14 @@ export const useMixes = (programId: string, enabled = true) =>
   useQuery({ enabled, queryKey: ['mixes', programId], queryFn: () => api<MixProfile[]>(`/programs/${programId}/mixes`), staleTime: 60_000 });
 
 /** Query keys whose data changes when lines or quantities change. */
-export const FORECAST_KEYS = ['venue-plan', 'venues', 'lines', 'line', 'cockpit'];
+export const FORECAST_KEYS = ['venue-plan', 'venues', 'lines', 'line', 'cockpit', 'compare'];
+
+export const useSnapshots = (programId: string, enabled = true) => useQuery({ enabled, queryKey: ['snapshots', programId], queryFn: () => api<Snapshot[]>(`/programs/${programId}/snapshots`) });
+
+export const useCompare = (programId: string, from: string | undefined, to: string, level: CompareLevel) =>
+  useQuery({
+    enabled: !!from && from !== to,
+    queryKey: ['compare', programId, from, to, level],
+    queryFn: () => api<CompareResult>(`/programs/${programId}/snapshots/compare?from=${from}&to=${to}&level=${level}`),
+    placeholderData: (prev) => prev,
+  });

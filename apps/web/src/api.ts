@@ -96,6 +96,7 @@ export interface Cockpit {
   costLadder: { actual: number; openPO: number; signed: number; quoted: number; fallback: number };
   venues: (Breakdown & { id: string; code: string; name: string; cluster: string; isShared: boolean })[];
   workstreams: (Breakdown & { name: string })[];
+  bridge: (import('./bridge').BridgeData & { since: { id: string; label: string; takenAt: string } }) | null;
   phasing: { months: string[]; revenue: number[]; cost: number[]; unphasedRevenue: number; unphasedCost: number };
   proposals: { assumptions: number; clientRates: number };
   attention: {
@@ -287,4 +288,35 @@ export interface VenuePlan {
   canChangeStatus: boolean;
   lines: { id: string; code: string; workstream: string; category: string; subcategory: string }[];
   rows: PlanRow[];
+}
+
+// ---- Snapshots ----
+
+export interface Snapshot {
+  id: string;
+  label: string;
+  kind: 'manual' | 'month_end';
+  period: string | null;
+  takenAt: string;
+  takenByName: string | null;
+  revenueEac: number;
+  costEac: number;
+  grossProfit: number;
+}
+
+export type CompareLevel = 'program' | 'venue' | 'workstream' | 'line';
+
+export interface CompareResult {
+  from: { id: string; label: string; takenAt: string | null };
+  to: { id: string; label: string; takenAt: string | null };
+  level: CompareLevel;
+  rows: {
+    key: string;
+    name?: string;
+    status: 'both' | 'added' | 'removed';
+    from: { revenue: number; cost: number; gp: number };
+    to: { revenue: number; cost: number; gp: number };
+    delta: { revenue: number; cost: number; gp: number };
+  }[];
+  bridge: import('./bridge').BridgeData;
 }

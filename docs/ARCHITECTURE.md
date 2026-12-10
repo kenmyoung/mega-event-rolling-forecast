@@ -81,7 +81,7 @@ Each milestone ends with something running on real program data.
 | 4 | **Forecast lines and quantities** (done) | FCL-01–05 | One venue's print, labor and equipment rows priced live |
 | 5 | **Commitments and POs by file import** (done; import described in FINANCE_IMPORT.md) | CMT-01–04 | Forecast matches the workbook for the same data |
 | 6 | **Cockpit: KPIs, ladders, grids, breakdowns, model health** (web app, cockpit, lines, line detail and assumptions; screens built as the prototype shows them, to be refined after the app works end to end) | RPT-01–05, RPT-09 | The prototype's cockpit, on live data |
-| 7 | Snapshots and bridge | SNP-01–02, RPT-06 | Month-on-month bridge reconciles to GP EAC |
+| 7 | **Snapshots and bridge** (done; see SNAPSHOTS.md) | SNP-01–02, RPT-06 | Month-on-month bridge reconciles to GP EAC |
 
 Later: risk and contingency workflow with approval thresholds, venue planning UI and roll-up, schedule-based phasing, price / volume bridge, finance connector.
 

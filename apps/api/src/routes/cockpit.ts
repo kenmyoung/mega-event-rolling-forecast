@@ -3,6 +3,7 @@
 // monthly phasing and what needs attention. Costs are shown, so it needs
 // costs.view; venue roles use their venue plans instead.
 
+import { latestSnapshot } from '../forecast/snapshots.js';
 import { and, eq, isNull, sql } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import { can } from '@rolling-forecast/domain';
@@ -66,6 +67,7 @@ export function cockpitRoutes(app: FastifyInstance, db: Db) {
       .map((name) => ({ name, ...totals(stored.lines.filter((l) => l.workstream === name).map((l) => byCode.get(l.code)).filter((l): l is LineResult => !!l)) }))
       .sort((a, b) => b.revenueEac - a.revenueEac);
 
+    const prior = await latestSnapshot(db, programId);
     const overInvoiced = committed.pos.filter((p) => p.status !== 'Cancelled' && (committed.invoiced.get(p.id) ?? 0) > Number(p.amount)).length;
     const flaggedLines = r.lines.filter((l) => l.check !== 'OK').map((l) => ({ code: l.id, check: l.check }));
 
@@ -85,6 +87,7 @@ export function cockpitRoutes(app: FastifyInstance, db: Db) {
       venues,
       workstreams,
       phasing: r.phasing,
+      bridge: r.bridge && prior ? { ...r.bridge, since: { id: prior.id, label: prior.label, takenAt: prior.takenAt } } : null,
       proposals: { assumptions: proposedAssumptions[0]!.n, clientRates: proposedRates[0]!.n },
       attention: {
         itemsOnFallback: r.health.itemsOnFallback,

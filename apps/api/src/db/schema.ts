@@ -424,3 +424,31 @@ export const supplierInvoices = pgTable(
     index('supplier_invoices_po').on(t.purchaseOrderId),
   ],
 );
+
+/**
+ * Snapshots (SNP-01): the frozen engine input and its result. Immutable; a
+ * database trigger refuses updates and deletes.
+ */
+export const snapshots = pgTable(
+  'snapshots',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    programId: uuid('program_id').notNull().references(() => programs.id),
+    label: text('label').notNull(),
+    /** manual (on demand) or month_end (scheduled). */
+    kind: text('kind').notNull(),
+    /** For month-end snapshots: the month closed, YYYY-MM. */
+    period: text('period'),
+    takenAt: timestamp('taken_at', { withTimezone: true }).notNull().defaultNow(),
+    takenBy: uuid('taken_by').references(() => users.id),
+    revenueEac: numeric('revenue_eac', { precision: 18, scale: 2 }).notNull(),
+    costEac: numeric('cost_eac', { precision: 18, scale: 2 }).notNull(),
+    grossProfit: numeric('gross_profit', { precision: 18, scale: 2 }).notNull(),
+    input: jsonb('input').notNull(),
+    result: jsonb('result').notNull(),
+  },
+  (t) => [
+    index('snapshots_program').on(t.programId, t.takenAt),
+    uniqueIndex('snapshots_month_end').on(t.programId, t.period).where(sql`${t.kind} = 'month_end'`),
+  ],
+);
