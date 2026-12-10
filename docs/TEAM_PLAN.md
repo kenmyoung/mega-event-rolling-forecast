@@ -1,0 +1,52 @@
+# Team plan
+
+Each program can plan its own team: the people engaged on the program over a
+period, often starting long before exclusive use. Most are employees with a
+salary, benefits and an end-of-project bonus. Some time may be charged to the
+client in full, in part or not at all.
+
+Everything here is program data. Positions, rates, benefit and bonus
+percentages and charge rules are entered per program.
+
+## Positions
+
+| Field | Meaning |
+| --- | --- |
+| Code, title | How the position is named in the plan |
+| Area | The workstream the cost and revenue report under |
+| Employment | Employee (costed from salary) or Contractor (costed from a day cost) |
+| Charge-out role | A catalog item; its client rate is the day rate charged to the client. Blank = no charge-out rate |
+| Tier | Quantity tier, for confidence and ranges like any other quantity |
+| Annual salary | Employees only. Seen only by roles with `pay.view` |
+| Day cost | Contractors only. Seen only by roles with `pay.view` |
+| Benefits, bonus | Assumption keys (fractions of salary), so changes can be previewed and adopted |
+| Bonus month | When the bonus is paid. Blank = the month of the last day worked |
+| Charged share | 0–100% of worked days charged to the client |
+| Uncharged windows | Date ranges with no charge, for example before the client contract starts |
+| Weekly headcount | Headcount for each week, keyed by the week's first day |
+
+Program settings for the team: **days per week** (a headcount-week's working
+days) and **working days per year** (turns annual pay into a day cost).
+
+## How it reaches the forecast
+
+The calculation is in [CALCULATIONS.md](CALCULATIONS.md#team-plan-not-in-the-v3-workbook).
+Each area's positions become one line, under the venue "Program team", in the
+cockpit totals, breakdowns, phasing, snapshots and the GP bridge. Unlike a
+forecast line, its cost comes straight from pay, so uncharged time lowers GP.
+
+Venue-delivery staff (for example installation managers at each venue) stay on
+that venue's forecast lines, not on the team plan.
+
+## Actuals
+
+Pay or timesheet actuals are recorded per position and month (days and cost).
+A month with an actual uses it instead of the planned cost.
+
+## Who can do what
+
+| Capability | Roles | Allows |
+| --- | --- | --- |
+| `costs.view` | cost roles | See the plan: headcount, days, charge rules, revenue, team total cost |
+| `pay.view` | Program Director, Finance lead | See salaries, day costs, bonus and cost per position and area |
+| `team.manage` | Program Director, Finance lead | Add and change positions, settings and actuals |

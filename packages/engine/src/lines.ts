@@ -64,6 +64,8 @@ export interface LineResult {
 
   monthsPhased: number;
   check: string;
+  /** Month-by-month amounts, when the line is phased from its own profile instead of evenly. */
+  profile?: { month: string; revenue: number; cost: number }[];
 }
 
 const ZERO: Band = { low: 0, high: 0 };

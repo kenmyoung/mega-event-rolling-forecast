@@ -461,3 +461,48 @@ export const drawdownCreateSchema = z.object({
   note: z.string().trim().max(1000).default(''),
 });
 export const drawdownDecisionSchema = z.object({ version: z.number().int(), note: z.string().trim().max(1000).default('') });
+
+// ------------------------------------------------------------------ team plan
+
+export const EMPLOYMENT_TYPES = ['Employee', 'Contractor'] as const;
+
+const dateWindow = z.object({ from: isoDate, to: isoDate }).refine((w) => w.from <= w.to, 'A window must end on or after its start');
+
+/** Headcount per week, keyed by the week's first day. Zero weeks are dropped. */
+export const teamWeeksSchema = z
+  .record(isoDate, z.number().min(0).max(10_000))
+  .refine((w) => Object.keys(w).length <= 1000, 'At most 1000 weeks')
+  .transform((w) => Object.fromEntries(Object.entries(w).filter(([, n]) => n > 0)));
+
+export const teamPositionCreateSchema = z.object({
+  code: code,
+  area: z.string().trim().min(1).max(120),
+  title: z.string().trim().min(1).max(200),
+  employment: z.enum(EMPLOYMENT_TYPES).default('Employee'),
+  roleCode: z.string().trim().max(64).default(''),
+  tier: z.string().trim().min(1).max(60),
+  annualSalary: money.default(0),
+  dayCost: money.default(0),
+  benefitsAssumptionKey: z.string().trim().max(64).default(''),
+  bonusAssumptionKey: z.string().trim().max(64).default(''),
+  bonusMonth: month.nullable().default(null),
+  chargedShare: share.default(1),
+  unchargedWindows: z.array(dateWindow).max(50).default([]),
+  weeks: teamWeeksSchema.default({}),
+  note,
+});
+export const teamPositionUpdateSchema = teamPositionCreateSchema.partial().extend({ version: z.number().int() });
+
+export const teamSettingsSchema = z.object({
+  daysPerWeek: z.number().min(1).max(7),
+  workingDaysPerYear: z.number().min(1).max(366),
+  version: z.number().int(),
+});
+
+export const teamActualSchema = z.object({
+  positionId: z.string().uuid(),
+  month,
+  days: z.number().min(0).default(0),
+  cost: money,
+  source: z.string().trim().max(200).default(''),
+});

@@ -12,6 +12,7 @@ or behaviour and PATCH for fixes.
 - Program setup: create a program (blank or copying another's tiers, lists and assumptions), then manage its venues and phase dates, lists, team and roles, and tiers.
 - Rate cards screen: catalog with client-rate proposals, adoption and agreement status, costs and checks, supplier rates, change history.
 - Commitments and POs screen: enter client commitments and purchase orders by hand, with invoices against each PO.
+- Team plan (calculation and API): positions with a weekly headcount, salary + benefits + end-of-project bonus or a contractor day cost, and a charged share or uncharged dates. Each workstream's team becomes a forecast line phased month by month. Only the Program Director and Finance lead see individual pay. Pay or timesheet actuals per position and month replace the plan.
 
 ## 0.1.0 (2026-12-10)
 

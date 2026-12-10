@@ -214,4 +214,63 @@ export interface ProgramInput {
   risks: Risk[];
   drawdowns: ContingencyDrawdown[];
   priorSnapshot?: { lines: SnapshotLine[] };
+  /** The program team plan: people engaged over a period, costed from pay. */
+  team?: TeamPlan;
+}
+
+export type EmploymentType = 'Employee' | 'Contractor';
+
+/** Inclusive date window, 'YYYY-MM-DD'. */
+export interface DateWindow {
+  from: string;
+  to: string;
+}
+
+/**
+ * One position on the program team. Headcount is planned by week; each
+ * headcount-week is `daysPerWeek` working days starting on the week's first day.
+ */
+export interface TeamPosition {
+  id: string;
+  /** Workstream the position's cost and revenue report under. */
+  area: string;
+  title: string;
+  employment: EmploymentType;
+  /** Catalog item whose client rate is the charge-out day rate. '' = no charge-out rate. */
+  roleCode: string;
+  tier: QuantityTier | string;
+  /** Employees: annual salary before benefits. */
+  annualSalary: number;
+  /** Contractors: cost per day. */
+  dayCost: number;
+  /** Assumption holding benefits as a fraction of salary. '' = none. */
+  benefitsAssumptionId: string;
+  /** Assumption holding the end-of-project bonus as a fraction of salary earned on the program. '' = none. */
+  bonusAssumptionId: string;
+  /** Month the bonus is paid, 'YYYY-MM'. Null = the month of the last day worked. */
+  bonusMonth: string | null;
+  /** Share of worked days charged to the client, 0–1. */
+  chargedShare: number;
+  /** Days inside these windows are not charged, whatever the charged share. */
+  unchargedWindows: DateWindow[];
+  /** Headcount per week, keyed by the week's first day 'YYYY-MM-DD'. Fractions allowed. */
+  weeks: Record<string, number>;
+}
+
+export interface TeamActual {
+  positionId: string;
+  /** 'YYYY-MM' */
+  month: string;
+  days: number;
+  cost: number;
+}
+
+export interface TeamPlan {
+  /** Working days in a headcount-week. */
+  daysPerWeek: number;
+  /** Working days in a year, to turn annual pay into a day cost. */
+  workingDaysPerYear: number;
+  positions: TeamPosition[];
+  /** Pay or timesheet actuals by position and month. A month with actuals uses them in place of the plan's cost. */
+  actuals?: TeamActual[];
 }
