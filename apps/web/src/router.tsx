@@ -9,6 +9,8 @@ import { LineDetailPage } from './pages/LineDetail';
 import { LinesPage } from './pages/Lines';
 import { ProgramPicker } from './pages/ProgramPicker';
 import { SignInPage } from './pages/SignIn';
+import { SnapshotsPage } from './pages/Snapshots';
+import type { CompareLevel } from './api';
 import { VenuePlanPage } from './pages/VenuePlan';
 import { VenuePlansPage } from './pages/VenuePlans';
 
@@ -63,7 +65,24 @@ export const venuesRoute = createRoute({ getParentRoute: () => programRoute, pat
 
 export const venuePlanRoute = createRoute({ getParentRoute: () => programRoute, path: '/venues/$venueId', component: VenuePlanPage });
 
-const routeTree = rootRoute.addChildren([signInRoute, indexRoute, programRoute.addChildren([programIndexRoute, cockpitRoute, linesRoute, lineRoute, assumptionsRoute, venuesRoute, venuePlanRoute])]);
+export interface SnapshotsSearch {
+  from?: string;
+  to?: string;
+  level?: CompareLevel;
+}
+
+export const snapshotsRoute = createRoute({
+  getParentRoute: () => programRoute,
+  path: '/snapshots',
+  validateSearch: (s: Record<string, unknown>): SnapshotsSearch => ({
+    ...(s.from ? { from: String(s.from) } : {}),
+    ...(s.to ? { to: String(s.to) } : {}),
+    ...(['program', 'venue', 'line'].includes(String(s.level)) ? { level: s.level as CompareLevel } : {}),
+  }),
+  component: SnapshotsPage,
+});
+
+const routeTree = rootRoute.addChildren([signInRoute, indexRoute, programRoute.addChildren([programIndexRoute, cockpitRoute, linesRoute, lineRoute, assumptionsRoute, venuesRoute, venuePlanRoute, snapshotsRoute])]);
 
 export const router = createRouter({ routeTree, defaultPreload: 'intent' });
 export { programRoute };

@@ -43,12 +43,14 @@ export type Capability =
   /** Enter quantities. Venue roles may do this for their assigned venues only. */
   | 'quantities.edit'
   /** Record client commitments, purchase orders and supplier invoices, by hand or by file. */
-  | 'commitments.manage';
+  | 'commitments.manage'
+  /** Take an on-demand snapshot of the forecast. Month-end snapshots are taken automatically. */
+  | 'snapshots.take';
 
 const MATRIX: Record<Role, Capability[]> = {
   steering_committee: ['program.read', 'program.manage', 'costs.view', 'assumptions.adopt'],
-  program_director: ['program.read', 'program.manage', 'venues.manage', 'reference.manage', 'members.manage', 'costs.view', 'rates.manage', 'assumptions.propose', 'assumptions.adopt', 'lines.manage', 'quantities.edit', 'commitments.manage'],
-  finance_lead: ['program.read', 'costs.view', 'rates.manage', 'assumptions.propose', 'assumptions.adopt', 'lines.manage', 'quantities.edit', 'commitments.manage'],
+  program_director: ['program.read', 'program.manage', 'venues.manage', 'reference.manage', 'members.manage', 'costs.view', 'rates.manage', 'assumptions.propose', 'assumptions.adopt', 'lines.manage', 'quantities.edit', 'commitments.manage', 'snapshots.take'],
+  finance_lead: ['program.read', 'costs.view', 'rates.manage', 'assumptions.propose', 'assumptions.adopt', 'lines.manage', 'quantities.edit', 'commitments.manage', 'snapshots.take'],
   area_manager: ['program.read', 'costs.view', 'assumptions.propose', 'lines.manage', 'quantities.edit'],
   venue_cluster_manager: ['program.read', 'quantities.edit'],
   installation_manager: ['program.read', 'quantities.edit'],
@@ -66,7 +68,7 @@ export interface Principal {
 
 export const CAPABILITIES: readonly Capability[] = [
   'program.read', 'program.manage', 'venues.manage', 'reference.manage', 'members.manage', 'costs.view', 'rates.manage',
-  'assumptions.propose', 'assumptions.adopt', 'lines.manage', 'quantities.edit', 'commitments.manage',
+  'assumptions.propose', 'assumptions.adopt', 'lines.manage', 'quantities.edit', 'commitments.manage', 'snapshots.take',
 ];
 
 /** Everything the user may do in the program, for showing and hiding controls. The API still checks every call. */

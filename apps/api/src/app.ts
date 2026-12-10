@@ -13,6 +13,7 @@ import { commitmentRoutes } from './routes/commitments.js';
 import { importRoutes } from './routes/imports.js';
 import { lineRoutes } from './routes/lines.js';
 import { venuePlanRoutes } from './routes/venue-plan.js';
+import { snapshotRoutes } from './routes/snapshots.js';
 import { rateRoutes } from './routes/rates.js';
 import { venueRoutes } from './routes/venues.js';
 
@@ -53,6 +54,7 @@ export async function buildApp(opts: AppOptions) {
   assumptionRoutes(app, db);
   lineRoutes(app, db);
   venuePlanRoutes(app, db);
+  snapshotRoutes(app, db);
   commitmentRoutes(app, db);
   cockpitRoutes(app, db);
 

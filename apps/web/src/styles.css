@@ -291,3 +291,4 @@ table.data tr.group th { background: #fafaf7; font-size: 12px; text-transform: n
 .stepper.compact input { width: 50px; }
 .stepper.compact .hint { margin-left: 2px; }
 td .qty { flex-wrap: nowrap; white-space: nowrap; }
+.actions input.input { height: 40px; border: 1px solid #d5d6d0; border-radius: 8px; padding: 0 10px; font: inherit; min-width: 240px; }

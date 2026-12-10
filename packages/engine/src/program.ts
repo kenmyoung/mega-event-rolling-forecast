@@ -2,6 +2,7 @@
 // (Section 6): KPIs, forecast at completion, confidence ladders, certainty
 // grids, breakdowns, contingency, phasing, bridge and model health.
 
+import { gpBridge } from './compare.js';
 import { computeLine, type LineResult } from './lines.js';
 import { priceRows, type PricedRow } from './quantities.js';
 import { assumptionResolver, resolveRates, type RateBook } from './rates.js';
@@ -211,25 +212,7 @@ export function calculateProgram(input: ProgramInput): ProgramResult {
   const unphasedCost = t.costEac - cost.reduce((a, b) => a + b, 0);
 
   // Bridge vs prior snapshot, by workstream.
-  let bridge: ProgramResult['bridge'] = null;
-  if (input.priorSnapshot) {
-    const prior = input.priorSnapshot.lines;
-    const priorGrossProfit = prior.reduce((s, l) => s + l.revenueEac - l.costEac, 0);
-    const workstreams = [...new Set([...lines.map((l) => l.workstream), ...prior.map((l) => l.workstream)])];
-    const steps: Record<string, { revenue: number; cost: number; gp: number }> = {};
-    for (const w of workstreams) {
-      const cur = lines.filter((l) => l.workstream === w);
-      const old = prior.filter((l) => l.workstream === w);
-      const dRev = cur.reduce((s, l) => s + l.revenueEac, 0) - old.reduce((s, l) => s + l.revenueEac, 0);
-      const dCost = -(cur.reduce((s, l) => s + l.costEac, 0) - old.reduce((s, l) => s + l.costEac, 0));
-      steps[w] = { revenue: dRev, cost: dCost, gp: dRev + dCost };
-    }
-    bridge = {
-      priorGrossProfit,
-      steps,
-      currentGrossProfit: priorGrossProfit + Object.values(steps).reduce((s, x) => s + x.gp, 0),
-    };
-  }
+  const bridge: ProgramResult['bridge'] = input.priorSnapshot ? gpBridge(input.priorSnapshot.lines, lines) : null;
 
   return {
     rates,
