@@ -33,13 +33,17 @@ export type Capability =
   | 'members.manage'
   | 'costs.view'
   /** Maintain the catalog, supplier rates, recipes and mixes; propose, adopt and agree client rates. */
-  | 'rates.manage';
+  | 'rates.manage'
+  /** Propose changes to assumptions. */
+  | 'assumptions.propose'
+  /** Adopt or discard proposed assumptions, making them the live forecast. */
+  | 'assumptions.adopt';
 
 const MATRIX: Record<Role, Capability[]> = {
-  steering_committee: ['program.read', 'program.manage', 'costs.view'],
-  program_director: ['program.read', 'program.manage', 'venues.manage', 'reference.manage', 'members.manage', 'costs.view', 'rates.manage'],
-  finance_lead: ['program.read', 'costs.view', 'rates.manage'],
-  area_manager: ['program.read', 'costs.view'],
+  steering_committee: ['program.read', 'program.manage', 'costs.view', 'assumptions.adopt'],
+  program_director: ['program.read', 'program.manage', 'venues.manage', 'reference.manage', 'members.manage', 'costs.view', 'rates.manage', 'assumptions.propose', 'assumptions.adopt'],
+  finance_lead: ['program.read', 'costs.view', 'rates.manage', 'assumptions.propose', 'assumptions.adopt'],
+  area_manager: ['program.read', 'costs.view', 'assumptions.propose'],
   venue_cluster_manager: ['program.read'],
   installation_manager: ['program.read'],
   executive_viewer: ['program.read'],

@@ -163,7 +163,7 @@ export const mixCreateSchema = z.object({
     .refine((c) => Math.abs(c.reduce((s, x) => s + x.share, 0) - 1) <= 0.001, 'Shares must total 100%'),
 });
 
-/** A new assumption (first version is Active). Versioning and preview arrive with milestone 3. */
+/** A new assumption; its first version is Active. */
 export const assumptionCreateSchema = z.object({
   key: code,
   value: z.number().finite(),
@@ -276,3 +276,26 @@ export const rateCardMappingSchema = z.object({
 export type RateCardMapping = z.infer<typeof rateCardMappingSchema>;
 
 export const importCommitSchema = z.object({ version: z.number().int() });
+
+// ---- Assumption versions (ASM-01 to ASM-04) ----
+
+const assumptionDetails = {
+  driverType: z.string().trim().max(100).optional(),
+  description: z.string().trim().max(500).optional(),
+  unit: z.string().trim().max(40).optional(),
+  confidence: z.string().trim().max(40).optional(),
+  owner: z.string().trim().max(100).optional(),
+};
+
+/** Propose new values. An open proposal for the same key is replaced. Details default to the current version's. */
+export const assumptionProposalSchema = z.object({
+  note,
+  items: z
+    .array(z.object({ key: code, value: z.number().finite(), ...assumptionDetails }))
+    .min(1)
+    .max(2000)
+    .refine((l) => new Set(l.map((i) => i.key)).size === l.length, 'Each key can appear only once'),
+});
+
+/** Adopt or discard open proposals. Omit keys for every open proposal. */
+export const assumptionSelectionSchema = z.object({ note, keys: z.array(code).min(1).max(2000).optional() });

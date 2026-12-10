@@ -37,3 +37,12 @@ describe('rate management', () => {
     expect(can(p(['venue_cluster_manager']), 'rates.manage')).toBe(false);
   });
 });
+
+describe('assumptions', () => {
+  it('lets area managers propose, and directors, finance and steering adopt', () => {
+    expect(can(p(['area_manager']), 'assumptions.propose')).toBe(true);
+    expect(can(p(['area_manager']), 'assumptions.adopt')).toBe(false);
+    for (const r of ['program_director', 'finance_lead', 'steering_committee'] as const) expect(can(p([r]), 'assumptions.adopt'), r).toBe(true);
+    expect(can(p(['venue_cluster_manager']), 'assumptions.propose')).toBe(false);
+  });
+});
