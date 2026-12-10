@@ -271,6 +271,42 @@
         "driverType": "Margin %",
         "description": "Fallback margin, equipment",
         "unit": "%"
+      },
+      {
+        "id": "R-NAR-LOOK",
+        "version": 1,
+        "status": "Active",
+        "value": 180000,
+        "driverType": "Revenue $",
+        "description": "Revenue estimate, North Arena look",
+        "unit": "USD"
+      },
+      {
+        "id": "R-NAR-INST",
+        "version": 1,
+        "status": "Active",
+        "value": 60000,
+        "driverType": "Revenue $",
+        "description": "Revenue estimate, North Arena installation",
+        "unit": "USD"
+      },
+      {
+        "id": "R-HST-LOOK",
+        "version": 1,
+        "status": "Active",
+        "value": 240000,
+        "driverType": "Revenue $",
+        "description": "Revenue estimate, Harbour Stadium look",
+        "unit": "USD"
+      },
+      {
+        "id": "R-RVP-SIGN",
+        "version": 1,
+        "status": "Active",
+        "value": 90000,
+        "driverType": "Revenue $",
+        "description": "Revenue estimate, Riverside Park signage",
+        "unit": "USD"
       }
     ],
     "catalog": [
@@ -471,6 +507,123 @@
         "mixCode": "MIX-STD",
         "itemCode": "PRN-003",
         "share": 0.2
+      }
+    ]
+  },
+  "forecast": {
+    "lines": [
+      {
+        "id": "L-001",
+        "venue": "North Arena",
+        "workstream": "Look",
+        "category": "Production",
+        "subcategory": "General",
+        "owner": "Pat Production",
+        "startMonth": "2030-03",
+        "endMonth": "2030-05",
+        "model": "Rate card",
+        "revenueAssumptionId": "R-NAR-LOOK",
+        "marginAssumptionId": "M-PRINT"
+      },
+      {
+        "id": "L-002",
+        "venue": "North Arena",
+        "workstream": "Look",
+        "category": "Installation",
+        "subcategory": "Crewing",
+        "owner": "Ira Install",
+        "startMonth": "2030-05",
+        "endMonth": "2030-07",
+        "model": "Rate card",
+        "revenueAssumptionId": "R-NAR-INST",
+        "marginAssumptionId": "M-LABOR"
+      },
+      {
+        "id": "L-003",
+        "venue": "Harbour Stadium",
+        "workstream": "Look",
+        "category": "Production",
+        "subcategory": "General",
+        "owner": "Pat Production",
+        "startMonth": "2030-03",
+        "endMonth": "2030-06",
+        "model": "Rate card",
+        "revenueAssumptionId": "R-HST-LOOK",
+        "marginAssumptionId": "M-PRINT"
+      },
+      {
+        "id": "L-004",
+        "venue": "Riverside Park",
+        "workstream": "Signage",
+        "category": "Production",
+        "subcategory": "General",
+        "owner": "Pat Production",
+        "startMonth": "2030-04",
+        "endMonth": "2030-06",
+        "model": "Rate card",
+        "revenueAssumptionId": "R-RVP-SIGN",
+        "marginAssumptionId": "M-PRINT"
+      }
+    ],
+    "printRows": [
+      {
+        "lineId": "L-001",
+        "code": "PRN-001",
+        "quantity": 800,
+        "tier": "Design estimate"
+      },
+      {
+        "lineId": "L-001",
+        "code": "PRN-002",
+        "quantity": 1200,
+        "tier": "Allowance"
+      },
+      {
+        "lineId": "L-003",
+        "code": "MIX-STD",
+        "quantity": 2500,
+        "tier": "Allowance"
+      }
+    ],
+    "laborRows": [
+      {
+        "lineId": "L-002",
+        "phase": "Install",
+        "roleCode": "LAB-INST",
+        "crew": 6,
+        "days": 12,
+        "billable": true,
+        "uplift": 0,
+        "tier": "Design estimate"
+      },
+      {
+        "lineId": "L-002",
+        "phase": "Install",
+        "roleCode": "LAB-SUP",
+        "crew": 1,
+        "days": 12,
+        "billable": true,
+        "uplift": 0,
+        "tier": "Design estimate"
+      },
+      {
+        "lineId": "L-002",
+        "phase": "Travel / standby",
+        "roleCode": "LAB-INST",
+        "crew": 6,
+        "days": 1,
+        "billable": false,
+        "uplift": 0,
+        "tier": "Design estimate"
+      }
+    ],
+    "equipmentRows": [
+      {
+        "lineId": "L-002",
+        "code": "EQP-LIFT",
+        "units": 2,
+        "days": 3,
+        "tier": "Design estimate"
       }
     ]
   }

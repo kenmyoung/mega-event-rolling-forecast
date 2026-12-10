@@ -46,3 +46,14 @@ describe('assumptions', () => {
     expect(can(p(['venue_cluster_manager']), 'assumptions.propose')).toBe(false);
   });
 });
+
+describe('lines and quantities', () => {
+  it('lets venue roles enter quantities but not manage lines', () => {
+    for (const r of ['venue_cluster_manager', 'installation_manager'] as const) {
+      expect(can(p([r]), 'quantities.edit'), r).toBe(true);
+      expect(can(p([r]), 'lines.manage'), r).toBe(false);
+    }
+    expect(can(p(['area_manager']), 'lines.manage')).toBe(true);
+    expect(can(p(['executive_viewer']), 'quantities.edit')).toBe(false);
+  });
+});

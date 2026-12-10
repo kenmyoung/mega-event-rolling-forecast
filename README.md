@@ -10,7 +10,7 @@ The app is generic. Each event is a *program*, configured entirely through data:
 |---|---|
 | `packages/engine` | Calculation engine (requirements §5). Matches the v3 reference workbook on every line, item and dashboard figure. |
 | `packages/domain` | Roles, permissions and input schemas shared by API and web. |
-| `apps/api` | Milestone 1: PostgreSQL schema, developer sign-in, roles, audit trail, programs, venues, reference lists. Milestone 2a: catalog, versioned client rates (propose, adopt, mark Agreed), supplier rates, recipes, mixes, fallback margins, costs resolved live by the engine. Milestone 2b: Excel rate-card import with mapping, preview, load log and commit ([docs/RATE_CARD_IMPORT.md](docs/RATE_CARD_IMPORT.md)). Milestone 3: assumption versions (propose, adopt, discard) and forecast preview (Active vs Active + Proposed). |
+| `apps/api` | Milestone 1: PostgreSQL schema, developer sign-in, roles, audit trail, programs, venues, reference lists. Milestone 2a: catalog, versioned client rates (propose, adopt, mark Agreed), supplier rates, recipes, mixes, fallback margins, costs resolved live by the engine. Milestone 2b: Excel rate-card import with mapping, preview, load log and commit ([docs/RATE_CARD_IMPORT.md](docs/RATE_CARD_IMPORT.md)). Milestone 3: assumption versions (propose, adopt, discard) and forecast preview (Active vs Active + Proposed). Milestone 4: forecast lines with print, labor and equipment quantities, priced live; venue roles limited to their venues at client rates. |
 | `apps/web` | Not started. The interaction prototype is the design reference. |
 
 ## Local development

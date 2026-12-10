@@ -1,6 +1,5 @@
-// Assembles the engine's ProgramInput from the database. Forecast lines,
-// quantities, commitments, POs and risks join in later milestones; until then
-// they are empty and the forecast covers rates only.
+// Assembles the engine's ProgramInput from the database. Commitments, POs and
+// risks join in milestone 5; until then they are empty.
 
 import { eq } from 'drizzle-orm';
 import { bandsToEngine, type BandLists } from '@rolling-forecast/domain';
@@ -9,11 +8,12 @@ import type { Db } from '../db/client.js';
 import { programs } from '../db/schema.js';
 import { notFound } from '../http.js';
 import { readRateData } from '../rates/book.js';
+import { readForecastData } from './lines-data.js';
 
 export async function loadProgramInput(db: Db, programId: string, set: AssumptionSet): Promise<ProgramInput> {
   const [p] = await db.select().from(programs).where(eq(programs.id, programId));
   if (!p) throw notFound('Program not found');
-  const { data } = await readRateData(db, programId);
+  const [{ data }, { data: forecast }] = await Promise.all([readRateData(db, programId), readForecastData(db, programId)]);
   return {
     settings: {
       name: p.name,
@@ -28,10 +28,7 @@ export async function loadProgramInput(db: Db, programId: string, set: Assumptio
     },
     bands: bandsToEngine(p.bands as BandLists),
     ...data,
-    printRows: [],
-    laborRows: [],
-    equipmentRows: [],
-    lines: [],
+    ...forecast,
     commitments: [],
     purchaseOrders: [],
     risks: [],

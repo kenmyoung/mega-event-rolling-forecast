@@ -299,3 +299,65 @@ export const assumptionProposalSchema = z.object({
 
 /** Adopt or discard open proposals. Omit keys for every open proposal. */
 export const assumptionSelectionSchema = z.object({ note, keys: z.array(code).min(1).max(2000).optional() });
+
+// ---- Forecast lines and quantities (FCL-01 to FCL-05) ----
+
+export const COMMERCIAL_MODELS = ['Rate card', 'Fixed'] as const;
+
+export const lineCreateSchema = z
+  .object({
+    code,
+    venueId: z.string().uuid(),
+    workstream: z.string().trim().min(1).max(100),
+    category: z.string().trim().min(1).max(100),
+    subcategory: z.string().trim().max(100).default(''),
+    owner: z.string().trim().max(100).default(''),
+    startMonth: month.nullable().default(null),
+    endMonth: month.nullable().default(null),
+    model: z.enum(COMMERCIAL_MODELS).default('Rate card'),
+    revenueAssumptionKey: z.string().trim().max(64).default(''),
+    marginAssumptionKey: z.string().trim().max(64).default(''),
+    note: z.string().trim().max(1000).default(''),
+  })
+  .refine((l) => !l.startMonth || !l.endMonth || l.startMonth <= l.endMonth, { message: 'End month is before start month', path: ['endMonth'] });
+export const lineUpdateSchema = z
+  .object({
+    venueId: z.string().uuid(),
+    workstream: z.string().trim().min(1).max(100),
+    category: z.string().trim().min(1).max(100),
+    subcategory: z.string().trim().max(100),
+    owner: z.string().trim().max(100),
+    startMonth: month.nullable(),
+    endMonth: month.nullable(),
+    model: z.enum(COMMERCIAL_MODELS),
+    revenueAssumptionKey: z.string().trim().max(64),
+    marginAssumptionKey: z.string().trim().max(64),
+    note: z.string().trim().max(1000),
+  })
+  .partial()
+  .extend({ version: z.number().int() });
+
+const qty = z.number().finite().min(0).max(1e9);
+const tier = z.string().trim().min(1).max(60);
+
+export const quantityRowSchema = z.discriminatedUnion('discipline', [
+  z.object({ discipline: z.literal('print'), code, quantity: qty, tier, note: z.string().trim().max(500).default('') }),
+  z.object({
+    discipline: z.literal('labor'), code, crew: qty, days: qty, tier,
+    phase: z.string().trim().max(60).default(''),
+    billable: z.boolean().default(true),
+    uplift: z.number().min(0).max(5).default(0),
+    note: z.string().trim().max(500).default(''),
+  }),
+  z.object({ discipline: z.literal('equipment'), code, units: qty, days: qty, tier, note: z.string().trim().max(500).default('') }),
+]);
+export type QuantityRowInput = z.infer<typeof quantityRowSchema>;
+
+/** Row edits: any of the row's fields, with the version last read. */
+export const quantityRowUpdateSchema = z
+  .object({
+    code, quantity: qty, crew: qty, days: qty, units: qty, tier,
+    phase: z.string().trim().max(60), billable: z.boolean(), uplift: z.number().min(0).max(5), note: z.string().trim().max(500),
+  })
+  .partial()
+  .extend({ version: z.number().int() });
