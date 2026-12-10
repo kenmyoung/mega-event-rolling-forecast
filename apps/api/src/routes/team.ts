@@ -7,13 +7,16 @@
 
 import { and, asc, eq, isNull, sql } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
-import { bandsToEngine, can, deleteSchema, teamActualSchema, teamPositionCreateSchema, teamPositionUpdateSchema, teamSettingsSchema, type BandLists } from '@rolling-forecast/domain';
+import { bandsToEngine, can, deleteSchema, teamActualSchema, teamPositionBulkSchema, teamPositionCreateSchema, teamPositionUpdateSchema, teamSettingsSchema, type BandLists } from '@rolling-forecast/domain';
 import { calculateProgram, type TeamPositionResult } from '@rolling-forecast/engine';
 import { audit, businessFields } from '../audit.js';
 import { principalFor } from '../auth.js';
 import type { Db } from '../db/client.js';
 import { assumptions, catalogItems, programs, teamActuals, teamPositions } from '../db/schema.js';
 import { loadProgramInput } from '../forecast/input.js';
+import { readCsv } from '../imports/csv.js';
+import { readTeamSheet } from '../imports/team-sheet.js';
+import { readWorkbook } from '../imports/workbook.js';
 import { conflict, forbidden, HttpError, notFound } from '../http.js';
 
 type PositionRow = typeof teamPositions.$inferSelect;
@@ -154,6 +157,46 @@ export function teamRoutes(app: FastifyInstance, db: Db) {
     });
     reply.status(201);
     return { id: created.id, code: created.code, version: created.version };
+  });
+
+  /**
+   * Reads a staffing sheet laid out as a weekly headcount grid. Nothing is
+   * saved: the screen shows what was found and posts the positions to keep.
+   * Body: the .xlsx or .csv file. Query: fileName.
+   */
+  app.post('/programs/:programId/team/import/preview', { bodyLimit: 25 * 1024 * 1024 }, async (req) => {
+    const { programId } = req.params as { programId: string };
+    await manager(req, programId);
+    const body = req.body;
+    const fileName = String((req.query as { fileName?: string }).fileName ?? 'team.xlsx').slice(0, 255);
+    if (!Buffer.isBuffer(body) || body.length === 0) throw badRequest('Send the file as the request body');
+    const csv = req.headers['content-type']?.startsWith('text/csv') || /\.csv$/i.test(fileName);
+    const sheets = csv ? readCsv(body, fileName) : await readWorkbook(body, fileName);
+    return { fileName, sheets: sheets.map(readTeamSheet) };
+  });
+
+  /** Adds several positions in one step, all or nothing. */
+  app.post('/programs/:programId/team/positions/bulk', async (req, reply) => {
+    const { programId } = req.params as { programId: string };
+    const who = await manager(req, programId);
+    const { positions } = teamPositionBulkSchema.parse(req.body);
+    const codes = positions.map((p) => p.code);
+    if (new Set(codes).size !== codes.length) throw badRequest('Position codes must be unique');
+    for (const p of positions) await checkRefs(programId, p);
+    const existing = await db.select({ code: teamPositions.code }).from(teamPositions).where(and(eq(teamPositions.programId, programId), isNull(teamPositions.deletedAt)));
+    const taken = codes.filter((c) => existing.some((e) => e.code === c));
+    if (taken.length) throw conflict(`These codes already exist: ${taken.join(', ')}`);
+    const [{ n }] = (await db.select({ n: sql<number>`coalesce(max(${teamPositions.sortOrder}), 0)::int` }).from(teamPositions).where(eq(teamPositions.programId, programId))) as [{ n: number }];
+    const created = await db.transaction(async (tx) => {
+      const rows = await tx
+        .insert(teamPositions)
+        .values(positions.map((p, i) => ({ ...(toColumns(p) as typeof teamPositions.$inferInsert), programId, sortOrder: n + 1 + i, createdBy: who.userId, updatedBy: who.userId })))
+        .returning();
+      for (const r of rows) await audit(tx as Db, { programId, actorId: who.userId, entity: 'team_position', entityId: r.id, action: 'create', after: businessFields(r) });
+      return rows;
+    });
+    reply.status(201);
+    return { created: created.length };
   });
 
   app.patch('/programs/:programId/team/positions/:positionId', async (req) => {

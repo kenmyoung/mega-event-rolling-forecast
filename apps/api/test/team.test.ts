@@ -1,6 +1,7 @@
 // Team plan: positions with weekly headcount, priced into the forecast, with
 // individual pay limited to pay.view. Values are fictional.
 
+import ExcelJS from 'exceljs';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { setup } from './helpers.js';
 
@@ -100,5 +101,60 @@ describe('team plan', () => {
     expect(res.statusCode, res.body).toBe(200);
     const p = (await director('GET', url('/team'))).json().positions[0];
     expect(p.loadedDayCost).toBeCloseTo((130_000 * 1.3) / 250, 6);
+  });
+});
+
+describe('importing a staffing sheet', () => {
+  async function sheet() {
+    const wb = new ExcelJS.Workbook();
+    const ws = wb.addWorksheet('Plan');
+    const weeks = [new Date(Date.UTC(2029, 0, 1)), new Date(Date.UTC(2029, 0, 8)), new Date(Date.UTC(2029, 0, 15)), new Date(Date.UTC(2029, 0, 22))];
+    ws.addRow(['', '', '', '', 'Jan']);
+    ws.addRow(['', '', '', '', ...weeks]);
+    ws.addRow(['AREA', 'POSITION', 'RATE', 'DAYS', 0, 0, 0, 0]);
+    ws.addRow(['OFFICE', 'Coordinator', 900, 15, 1, 1, 1, null]);
+    ws.addRow([null, 'Assistant', 700, 20, 1, 1, 1, 1]);
+    ws.addRow(['FIELD', 'Advisor', 1500, 10]);
+    ws.addRow(['TOTAL', null, null, 45]);
+    ws.addRow(['Excluded']);
+    ws.addRow(['FIELD', 'Crew', 400, 10, 2, null, null, null]);
+    return Buffer.from(await wb.xlsx.writeBuffer());
+  }
+
+  it('reads a weekly grid, carries the area down and skips totals', async () => {
+    const res = await ctx.app.inject({
+      method: 'POST',
+      url: url('/team/import/preview?fileName=team.xlsx'),
+      headers: { 'content-type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' },
+      payload: await sheet(),
+      cookies: { rf_session: await ctx.cookie('finance@example.com') },
+    });
+    expect(res.statusCode, res.body).toBe(200);
+    const [s] = res.json().sheets;
+    expect(s).toMatchObject({ sheet: 'Plan', weekColumns: 4, firstWeek: '2029-01-01', lastWeek: '2029-01-22' });
+    expect(s.positions.map((p: any) => [p.area, p.title, p.headcountWeeks, p.excluded])).toEqual([
+      ['OFFICE', 'Coordinator', 3, false],
+      ['OFFICE', 'Assistant', 4, false],
+      ['FIELD', 'Advisor', 0, false],
+      ['FIELD', 'Crew', 2, true],
+    ]);
+    expect(s.positions[0]).toMatchObject({ sheetRate: 900, sheetDays: 15, weeks: { '2029-01-01': 1, '2029-01-08': 1, '2029-01-15': 1 } });
+    expect(s.positions[2].warning).toContain('10 days');
+  });
+
+  it('adds the chosen positions in one step, and refuses taken codes', async () => {
+    const finance = await ctx.as('finance@example.com');
+    const positions = [
+      { code: 'S-1', area: 'OFFICE', title: 'Coordinator', tier: 'Allowance', weeks: { '2029-01-01': 1, '2029-01-08': 1 } },
+      { code: 'S-2', area: 'OFFICE', title: 'Assistant', tier: 'Allowance', weeks: { '2029-01-01': 1 } },
+    ];
+    const res = await finance('POST', url('/team/positions/bulk'), { positions });
+    expect(res.statusCode, res.body).toBe(201);
+    expect(res.json().created).toBe(2);
+    expect((await finance('POST', url('/team/positions/bulk'), { positions })).statusCode).toBe(409);
+    const team = (await finance('GET', url('/team'))).json();
+    expect(team.positions.filter((p: any) => p.area === 'OFFICE').map((p: any) => p.days)).toEqual([10, 5]);
+    const production = await ctx.as('production@example.com');
+    expect((await production('POST', url('/team/positions/bulk'), { positions })).statusCode).toBe(403);
   });
 });

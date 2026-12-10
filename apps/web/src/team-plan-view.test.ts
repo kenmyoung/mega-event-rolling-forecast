@@ -1,0 +1,56 @@
+import { describe, expect, it } from 'vitest';
+import { averageHeadcount, chargeRule, editingWeeks, fillWeeks, matchRole, monthSpan, nextCodes, shiftWeeks, tidyCase, weekStarts, weeksByMonth } from './team-plan-view';
+
+describe('team plan view', () => {
+  it('steps weeks by 7 days', () => {
+    expect(weekStarts('2030-01-28', '2030-02-18')).toEqual(['2030-01-28', '2030-02-04', '2030-02-11', '2030-02-18']);
+    expect(weeksByMonth(weekStarts('2030-01-28', '2030-02-11'))).toEqual([
+      ['2030-01', ['2030-01-28']],
+      ['2030-02', ['2030-02-04', '2030-02-11']],
+    ]);
+  });
+  it('fills and clears a range of weeks', () => {
+    const w = fillWeeks({ '2030-01-07': 1 }, '2030-01-14', '2030-01-28', 2);
+    expect(w).toEqual({
+      '2030-01-07': 1,
+      '2030-01-14': 2,
+      '2030-01-21': 2,
+      '2030-01-28': 2,
+    });
+    expect(fillWeeks(w, '2030-01-07', '2030-01-14', 0)).toEqual({
+      '2030-01-21': 2,
+      '2030-01-28': 2,
+    });
+    expect(shiftWeeks({ '2030-01-07': 1 }, -1)).toEqual({ '2030-01-06': 1 });
+  });
+  it('picks weeks to edit', () => {
+    expect(editingWeeks({}, '2030-01-07', 2)).toEqual(['2030-01-07', '2030-01-14']);
+    expect(editingWeeks({ '2030-01-21': 1, '2030-01-07': 1 }, '2029-01-01')).toEqual(['2030-01-07', '2030-01-14', '2030-01-21']);
+  });
+  it('spans months and averages headcount', () => {
+    expect(monthSpan(['2030-11', '2031-02'])).toEqual(['2030-11', '2030-12', '2031-01', '2031-02']);
+    expect(averageHeadcount(20, '2030-02', 5)).toBeCloseTo(1, 6); // 28 days = 4 weeks
+  });
+  it('numbers codes, matches roles and tidies case', () => {
+    expect(nextCodes(['T-009', 'X-100', 'T-002'], 2)).toEqual(['T-010', 'T-011']);
+    expect(matchRole('PROJECT  DIRECTOR', [{ code: 'R1', description: 'Project Director' }])).toBe('R1');
+    expect(matchRole('Nobody', [{ code: 'R1', description: 'Project Director' }])).toBe('');
+    expect(tidyCase('PLANT & HIRE MANAGER (ROAD RACE)')).toBe('Plant & Hire Manager (Road Race)');
+    expect(tidyCase('iPad lead')).toBe('iPad lead');
+  });
+  it('describes the charge rule', () => {
+    expect(chargeRule({ chargedShare: 1, unchargedWindows: [] })).toBe('Charged');
+    expect(
+      chargeRule({
+        chargedShare: 0.5,
+        unchargedWindows: [{ from: 'a', to: 'b' }],
+      }),
+    ).toBe('50% charged, 1 uncharged window');
+    expect(
+      chargeRule({
+        chargedShare: 0,
+        unchargedWindows: [{ from: 'a', to: 'b' }],
+      }),
+    ).toBe('Not charged');
+  });
+});

@@ -491,6 +491,7 @@ export const teamPositionCreateSchema = z.object({
   weeks: teamWeeksSchema.default({}),
   note,
 });
+export const teamPositionBulkSchema = z.object({ positions: z.array(teamPositionCreateSchema).min(1).max(500) });
 export const teamPositionUpdateSchema = teamPositionCreateSchema.partial().extend({ version: z.number().int() });
 
 export const teamSettingsSchema = z.object({

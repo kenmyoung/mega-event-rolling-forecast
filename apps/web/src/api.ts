@@ -589,3 +589,93 @@ export interface PurchaseOrder {
   overInvoiced: boolean;
   invoices?: Invoice[];
 }
+
+// ------------------------------------------------------------------ team plan
+
+export interface TeamMonth {
+  days: number;
+  chargedDays: number;
+  revenue: number;
+  /** pay.view only. */
+  cost?: number;
+  actual?: boolean;
+}
+
+export interface TeamPosition {
+  id: string;
+  code: string;
+  area: string;
+  title: string;
+  employment: 'Employee' | 'Contractor';
+  roleCode: string;
+  tier: string;
+  benefitsAssumptionKey: string;
+  bonusAssumptionKey: string;
+  bonusMonth: string | null;
+  chargedShare: number;
+  unchargedWindows: { from: string; to: string }[];
+  weeks: Record<string, number>;
+  note: string;
+  version: number;
+  days: number;
+  chargedDays: number;
+  clientRate: number;
+  clientStatus: string;
+  revenue: number;
+  firstDay: string | null;
+  lastDay: string | null;
+  check: string;
+  months: Record<string, TeamMonth>;
+  /** pay.view only. */
+  annualSalary?: number;
+  dayCost?: number;
+  loadedDayCost?: number;
+  bonus?: number;
+  paidBonusMonth?: string | null;
+  cost?: number;
+  actualCost?: number;
+}
+
+export interface TeamPlan {
+  set: 'active' | 'preview';
+  currency: string;
+  settings: { daysPerWeek: number; workingDaysPerYear: number; version: number };
+  canManage: boolean;
+  canSeePay: boolean;
+  positions: TeamPosition[];
+  areas: { area: string; positions: number; days: number; chargedDays: number; revenue: number; cost?: number; grossProfit?: number }[];
+  totals: { positions: number; days: number; chargedDays: number; revenue: number; cost: number; grossProfit: number; uncharged?: number };
+}
+
+export interface TeamActual {
+  id: string;
+  positionId: string;
+  code: string;
+  title: string;
+  month: string;
+  days: number;
+  cost: number;
+  source: string;
+  version: number;
+}
+
+export interface SheetPosition {
+  row: number;
+  area: string;
+  title: string;
+  sheetRate: number | null;
+  sheetDays: number | null;
+  weeks: Record<string, number>;
+  headcountWeeks: number;
+  excluded: boolean;
+  warning: string;
+}
+
+export interface TeamSheet {
+  sheet: string;
+  weekColumns: number;
+  firstWeek: string | null;
+  lastWeek: string | null;
+  positions: SheetPosition[];
+  problem?: string;
+}
