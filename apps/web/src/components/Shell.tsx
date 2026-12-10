@@ -42,6 +42,7 @@ export function Shell() {
     { to: '/p/$programId/venues' as const, label: 'Venue plans', show: true, active: path.includes('/venues') },
     { to: '/p/$programId/risks' as const, label: 'Risk & contingency', show: can('costs.view'), active: path.endsWith('/risks') },
     { to: '/p/$programId/snapshots' as const, label: 'Snapshots', show: can('costs.view'), active: path.endsWith('/snapshots') },
+    { to: '/p/$programId/commitments' as const, label: 'Commitments & POs', show: can('costs.view'), active: path.endsWith('/commitments') },
     { to: '/p/$programId/rates' as const, label: 'Rate cards', show: can('costs.view') || can('rates.manage'), active: path.endsWith('/rates') },
     { to: '/p/$programId/imports' as const, label: 'Imports', show: can('rates.manage') || (can('commitments.manage') && can('costs.view')), active: path.endsWith('/imports') },
     { to: '/p/$programId/setup' as const, label: 'Program setup', show: ['venues.manage', 'reference.manage', 'members.manage', 'program.manage'].some(can), active: path.endsWith('/setup') },

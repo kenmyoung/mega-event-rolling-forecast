@@ -14,6 +14,7 @@ import { RisksPage } from './pages/Risks';
 import { ImportsPage } from './pages/Imports';
 import { SettingsPage } from './pages/Settings';
 import { RateCardsPage } from './pages/RateCards';
+import { CommitmentsPage } from './pages/Commitments';
 import { SetupPage } from './pages/Setup';
 import { NewProgramPage } from './pages/NewProgram';
 import type { CompareLevel } from './api';
@@ -124,7 +125,16 @@ export const setupRoute = createRoute({
   component: SetupPage,
 });
 
-const routeTree = rootRoute.addChildren([signInRoute, indexRoute, newProgramRoute, programRoute.addChildren([programIndexRoute, cockpitRoute, linesRoute, lineRoute, assumptionsRoute, venuesRoute, venuePlanRoute, snapshotsRoute, risksRoute, importsRoute, settingsRoute, setupRoute, ratesRoute])]);
+export type CommitmentsTab = 'pos' | 'commitments';
+
+export const commitmentsRoute = createRoute({
+  getParentRoute: () => programRoute,
+  path: '/commitments',
+  validateSearch: (s: Record<string, unknown>): { tab?: CommitmentsTab } => (s.tab === 'pos' || s.tab === 'commitments' ? { tab: s.tab } : {}),
+  component: CommitmentsPage,
+});
+
+const routeTree = rootRoute.addChildren([signInRoute, indexRoute, newProgramRoute, programRoute.addChildren([programIndexRoute, cockpitRoute, linesRoute, lineRoute, assumptionsRoute, venuesRoute, venuePlanRoute, snapshotsRoute, risksRoute, importsRoute, settingsRoute, setupRoute, ratesRoute, commitmentsRoute])]);
 
 export const router = createRouter({ routeTree, defaultPreload: 'intent' });
 export { programRoute };

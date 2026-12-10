@@ -548,3 +548,44 @@ export interface ImportDetail extends ImportSummary {
   supplierRates?: { supplier: string; code: string; rate: number; status: string; replaces: number }[];
   newSuppliers?: string[];
 }
+
+// ---- Commitments, purchase orders and invoices ----
+
+export interface Commitment {
+  id: string;
+  reference: string;
+  lineId: string;
+  lineCode: string;
+  type: string;
+  amount: number;
+  date: string | null;
+  note: string;
+  version: number;
+}
+
+export interface Invoice {
+  id: string;
+  invoiceNumber: string;
+  amount: number;
+  invoicedOn: string | null;
+  note: string;
+  version: number;
+}
+
+export interface PurchaseOrder {
+  id: string;
+  poNumber: string;
+  supplier: string;
+  lineId: string;
+  lineCode: string;
+  status: 'Open' | 'Closed' | 'Cancelled';
+  amount: number;
+  sellValueCovered: number;
+  issuedOn: string | null;
+  note: string;
+  version: number;
+  invoiced: number;
+  remaining: number;
+  overInvoiced: boolean;
+  invoices?: Invoice[];
+}
