@@ -226,13 +226,77 @@ export interface Person {
   displayName: string;
 }
 
+export interface RateVersionRef {
+  id: string;
+  version: number;
+  agreement: string;
+  rate: number;
+}
+
 export interface CatalogItem {
+  id: string;
   code: string;
   discipline: string;
   description: string;
   unit: string;
   side: string;
+  minHireDays: number;
+  variant: string;
+  parentCode: string;
+  version: number;
   clientRate: number;
+  clientAgreement: string;
+  active: RateVersionRef | null;
+  proposed: RateVersionRef | null;
+  /** Cost-side fields, for roles that see costs. */
+  fallbackMarginKey?: string;
+  fallbackMargin?: number;
+  supplierRate?: number;
+  supplierShare?: number;
+  supplierBasis?: string;
+  recipeRows?: number;
+  recipeCost?: number;
+  cost?: number;
+  costBasis?: string;
+  impliedMargin?: number | null;
+  check?: string;
+}
+
+export interface ClientRateVersion {
+  id: string;
+  version: number;
+  lifecycle: string;
+  agreement: string;
+  rate: number;
+  changeId: string | null;
+  createdAt: string;
+}
+
+export interface Supplier {
+  id: string;
+  name: string;
+  version: number;
+}
+
+export interface SupplierRate {
+  id: string;
+  supplierId: string;
+  supplier: string;
+  itemId: string;
+  itemCode: string;
+  status: 'Quoted' | 'Signed' | 'Expired';
+  rate: number;
+  share: number;
+  reference: string;
+  version: number;
+}
+
+export interface RateChange {
+  id: string;
+  kind: string;
+  note: string;
+  itemCount: number;
+  createdAt: string;
 }
 
 export interface MixProfile {
