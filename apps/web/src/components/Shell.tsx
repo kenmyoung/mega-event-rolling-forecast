@@ -42,10 +42,10 @@ export function Shell() {
     { to: '/p/$programId/venues' as const, label: 'Venue plans', show: true, active: path.includes('/venues') },
     { to: '/p/$programId/risks' as const, label: 'Risk & contingency', show: can('costs.view'), active: path.endsWith('/risks') },
     { to: '/p/$programId/snapshots' as const, label: 'Snapshots', show: can('costs.view'), active: path.endsWith('/snapshots') },
+    { to: '/p/$programId/rates' as const, label: 'Rate cards', show: can('costs.view') || can('rates.manage'), active: path.endsWith('/rates') },
     { to: '/p/$programId/imports' as const, label: 'Imports', show: can('rates.manage') || (can('commitments.manage') && can('costs.view')), active: path.endsWith('/imports') },
     { to: '/p/$programId/settings' as const, label: 'Program settings', show: can('costs.view'), active: path.endsWith('/settings') },
   ];
-  const soon = can('costs.view') ? ['Rate cards'] : [];
 
   async function signOut() {
     await api('/auth/logout', { method: 'POST' }).catch(() => undefined);
@@ -73,11 +73,6 @@ export function Shell() {
               {'badge' in n && n.badge ? <span className="badge" aria-label={`${n.badge} open proposals`}>{n.badge}</span> : null}
             </Link>
           ))}
-        {soon.map((s) => (
-          <span key={s} className="soon" title="Coming in a later milestone">
-            {s}
-          </span>
-        ))}
         <div className="nav-foot">
           <span>
             Viewing as

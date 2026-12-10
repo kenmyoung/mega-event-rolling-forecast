@@ -1,0 +1,32 @@
+// Filters and figures for the rate cards screen.
+
+import type { CatalogItem } from './api';
+
+export type CatalogFilter = 'all' | 'proposed' | 'attention' | 'unpriced';
+
+export interface CatalogQuery {
+  q: string;
+  discipline: string;
+  filter: CatalogFilter;
+}
+
+export function filterCatalog(items: CatalogItem[], { q, discipline, filter }: CatalogQuery): CatalogItem[] {
+  const needle = q.trim().toLowerCase();
+  return items.filter(
+    (i) =>
+      (!needle || i.code.toLowerCase().includes(needle) || i.description.toLowerCase().includes(needle)) &&
+      (!discipline || i.discipline === discipline) &&
+      (filter === 'all' ||
+        (filter === 'proposed' && !!i.proposed) ||
+        (filter === 'attention' && !!i.check && i.check !== 'OK') ||
+        (filter === 'unpriced' && i.side !== 'Cost' && !i.active)),
+  );
+}
+
+/** Change from the active rate to the proposed one, as a fraction; null when there is no base. */
+export function proposedChange(i: CatalogItem): number | null {
+  if (!i.proposed || !i.active || i.active.rate === 0) return null;
+  return (i.proposed.rate - i.active.rate) / i.active.rate;
+}
+
+export const disciplines = (items: CatalogItem[]) => [...new Set(items.map((i) => i.discipline).filter(Boolean))].sort();

@@ -325,3 +325,21 @@ tr.decide-row td { background: #fff8ef; }
 .notice:not(.good) { background: #f1f1ec; color: var(--ink-3); }
 .stack { display: flex; flex-direction: column; gap: 20px; }
 .card-head .tabs button { white-space: nowrap; padding: 0 12px; }
+
+/* Rate cards */
+.toolbar { display: flex; flex-wrap: wrap; gap: 12px 16px; align-items: flex-end; }
+.filter-tabs { flex: 0 1 auto; }
+.filter-tabs button { white-space: nowrap; padding: 0 12px; }
+.chip.amber { background: var(--amber-bg); color: var(--amber-ink); }
+tr.clickable { cursor: pointer; }
+tr.clickable:hover td { background: #fafaf7; }
+tr.clickable.open td { background: var(--blue-50); }
+tr.detail-row > td { background: #fafaf7; padding: 16px 20px; }
+.item-detail { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px 32px; }
+@media (max-width: 900px) { .item-detail { grid-template-columns: 1fr; } }
+.plain-list { list-style: none; margin: 0 0 12px; padding: 0; display: flex; flex-direction: column; gap: 6px; font-size: 13px; }
+.facts { display: grid; grid-template-columns: max-content 1fr; gap: 4px 16px; font-size: 13px; margin: 0; }
+.facts dt { color: var(--muted); }
+.facts dd { margin: 0; }
+.status-select { min-height: 30px; }
+.nowrap { white-space: nowrap; }

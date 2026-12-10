@@ -13,6 +13,7 @@ import { SnapshotsPage } from './pages/Snapshots';
 import { RisksPage } from './pages/Risks';
 import { ImportsPage } from './pages/Imports';
 import { SettingsPage } from './pages/Settings';
+import { RateCardsPage } from './pages/RateCards';
 import type { CompareLevel } from './api';
 import { VenuePlanPage } from './pages/VenuePlan';
 import { VenuePlansPage } from './pages/VenuePlans';
@@ -100,7 +101,17 @@ export const importsRoute = createRoute({
 
 export const settingsRoute = createRoute({ getParentRoute: () => programRoute, path: '/settings', component: SettingsPage });
 
-const routeTree = rootRoute.addChildren([signInRoute, indexRoute, programRoute.addChildren([programIndexRoute, cockpitRoute, linesRoute, lineRoute, assumptionsRoute, venuesRoute, venuePlanRoute, snapshotsRoute, risksRoute, importsRoute, settingsRoute])]);
+export type RatesTab = 'catalog' | 'suppliers' | 'changes';
+const RATES_TABS: RatesTab[] = ['catalog', 'suppliers', 'changes'];
+
+export const ratesRoute = createRoute({
+  getParentRoute: () => programRoute,
+  path: '/rates',
+  validateSearch: (s: Record<string, unknown>): { tab?: RatesTab } => (RATES_TABS.includes(s.tab as RatesTab) ? { tab: s.tab as RatesTab } : {}),
+  component: RateCardsPage,
+});
+
+const routeTree = rootRoute.addChildren([signInRoute, indexRoute, programRoute.addChildren([programIndexRoute, cockpitRoute, linesRoute, lineRoute, assumptionsRoute, venuesRoute, venuePlanRoute, snapshotsRoute, risksRoute, importsRoute, settingsRoute, ratesRoute])]);
 
 export const router = createRouter({ routeTree, defaultPreload: 'intent' });
 export { programRoute };
