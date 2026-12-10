@@ -21,12 +21,14 @@ export interface AppOptions {
   sessionSecret: string;
   secureCookies?: boolean;
   logger?: boolean;
+  /** Include the cause of unexpected errors in responses (development only). */
+  exposeErrors?: boolean;
 }
 
 export async function buildApp(opts: AppOptions) {
   const app = Fastify({ logger: opts.logger ?? false });
   await app.register(cookie);
-  registerErrorHandler(app);
+  registerErrorHandler(app, { exposeErrors: opts.exposeErrors ?? false });
   registerAuth(app, { db: opts.db, mode: opts.authMode, secret: opts.sessionSecret, secureCookies: opts.secureCookies ?? false });
 
   const { db } = opts;

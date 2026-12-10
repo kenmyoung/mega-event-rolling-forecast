@@ -142,3 +142,19 @@ describe('audit trail', () => {
     await expect(ctx.client.query('DELETE FROM audit_events')).rejects.toThrow(/append-only/);
   });
 });
+
+describe('unexpected errors', () => {
+  it('names a database that is behind the code, and shows causes only when asked', async () => {
+    const { default: Fastify } = await import('fastify');
+    const { registerErrorHandler } = await import('../src/http.js');
+    for (const expose of [false, true]) {
+      const app = Fastify();
+      registerErrorHandler(app, { exposeErrors: expose });
+      app.get('/missing', async () => { throw Object.assign(new Error('relation "x" does not exist'), { code: '42P01' }); });
+      app.get('/boom', async () => { throw new Error('kaboom'); });
+      expect((await app.inject({ url: '/missing' })).json().error).toMatch(/pnpm db:migrate/);
+      expect((await app.inject({ url: '/boom' })).json().error).toBe(expose ? 'Something went wrong: kaboom' : 'Something went wrong');
+      await app.close();
+    }
+  });
+});
