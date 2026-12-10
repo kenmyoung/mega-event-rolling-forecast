@@ -7,7 +7,6 @@
 import { and, asc, desc, eq, inArray, isNull, max, sql } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import {
-  assumptionCreateSchema,
   can,
   catalogItemCreateSchema,
   catalogItemUpdateSchema,
@@ -26,7 +25,7 @@ import { SUPPLIER_TIERS, type ResolvedItem, type ResolvedMix } from '@rolling-fo
 import { audit, businessFields } from '../audit.js';
 import { principalFor } from '../auth.js';
 import type { Db } from '../db/client.js';
-import { assumptions, catalogItems, clientRates, mixComponents, mixProfiles, rateChanges, recipes, supplierRates, suppliers } from '../db/schema.js';
+import { catalogItems, clientRates, mixComponents, mixProfiles, rateChanges, recipes, supplierRates, suppliers } from '../db/schema.js';
 import { conflict, forbidden, HttpError, notFound } from '../http.js';
 import { resolveProgramRates } from '../rates/book.js';
 
@@ -441,32 +440,6 @@ export function rateRoutes(app: FastifyInstance, db: Db) {
     await softDelete(db, who, { table: mixProfiles, entity: 'mix_profile', programId, id: mixId, version, reason });
     return { ok: true };
   });
-
-  // --------------------------------------------- assumptions (fallback margins)
-
-  app.get('/programs/:programId/assumptions', async (req) => {
-    const { programId } = req.params as { programId: string };
-    requireCap(await principalFor(db, req, programId), 'costs.view');
-    const rows = await db
-      .select()
-      .from(assumptions)
-      .where(and(eq(assumptions.programId, programId), isNull(assumptions.deletedAt)))
-      .orderBy(asc(assumptions.key), desc(assumptions.versionNo));
-    return rows.map((a) => ({
-      id: a.id, key: a.key, versionNo: a.versionNo, status: a.status, value: Number(a.value), driverType: a.driverType,
-      description: a.description, unit: a.unit, confidence: a.confidence, owner: a.owner, version: a.version,
-    }));
-  });
-
-  app.post('/programs/:programId/assumptions', async (req, reply) => {
-    const { programId } = req.params as { programId: string };
-    const who = await principalFor(db, req, programId);
-    requireCap(who, 'rates.manage');
-    const body = assumptionCreateSchema.parse(req.body);
-    const row = await createAudited(db, who, programId, 'assumption', assumptions, { ...body, value: String(body.value), versionNo: 1, status: 'Active' });
-    reply.status(201);
-    return { id: row.id, key: row.key, version: row.version };
-  });
 }
 
 // ------------------------------------------------------------------ helpers
@@ -486,7 +459,7 @@ async function liveItems(db: Db, programId: string, ids: string[]) {
 }
 
 // The tables below share program_id, version and soft-delete columns.
-type ProgramTable = typeof suppliers | typeof supplierRates | typeof recipes | typeof mixProfiles | typeof catalogItems | typeof assumptions;
+type ProgramTable = typeof suppliers | typeof supplierRates | typeof recipes | typeof mixProfiles | typeof catalogItems;
 
 async function liveRow(db: Db, table: ProgramTable, programId: string, id: string, label: string) {
   const t = table as typeof suppliers;
