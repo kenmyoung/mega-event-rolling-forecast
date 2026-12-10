@@ -9,6 +9,10 @@ or behaviour and PATCH for fixes.
 
 ## Unreleased
 
+- Program setup: create a program (blank or copying another's tiers, lists and assumptions), then manage its venues and phase dates, lists, team and roles, and tiers.
+- Rate cards screen: catalog with client-rate proposals, adoption and agreement status, costs and checks, supplier rates, change history.
+- Commitments and POs screen: enter client commitments and purchase orders by hand, with invoices against each PO.
+
 ## 0.1.0 (2026-12-10)
 
 The first numbered release: everything built so far.
