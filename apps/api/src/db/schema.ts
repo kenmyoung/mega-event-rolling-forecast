@@ -57,6 +57,8 @@ export const programs = pgTable(
     executivesSeeCosts: boolean('executives_see_costs').notNull().default(false),
     /** Confidence bands per tier (PRG-04): ordered lists of { tier, low, high }. */
     bands: jsonb('bands').notNull(),
+    /** Quantity tiers a venue plan moves its rows to on submit and on client sign-off. */
+    venuePlanTiers: jsonb('venue_plan_tiers').notNull().default({}),
     ...audited(),
   },
   (t) => [uniqueIndex('programs_code_live').on(t.code).where(sql`${t.deletedAt} is null`)],
@@ -88,6 +90,12 @@ export const venues = pgTable(
     phaseDates: jsonb('phase_dates').notNull().default({}),
     /** The bucket for lines shared across venues. */
     isShared: boolean('is_shared').notNull().default(false),
+    /** Venue plan workflow: draft, submitted (to the client) or signed_off. */
+    planStatus: text('plan_status').notNull().default('draft'),
+    /** Bumped when a signed-off plan is reopened for changes. */
+    planVersion: integer('plan_version').notNull().default(1),
+    planStatusAt: timestamp('plan_status_at', { withTimezone: true }),
+    planStatusBy: uuid('plan_status_by').references(() => users.id),
     ...audited(),
   },
   (t) => [

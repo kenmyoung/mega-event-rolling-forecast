@@ -2,7 +2,7 @@
 // are keyed by program and by Active / preview.
 
 import { useQuery } from '@tanstack/react-query';
-import { api, type Cockpit, type Line, type LineDetail, type Me, type Program } from './api';
+import { api, type Cockpit, type Line, type LineDetail, type Me, type Program, type Venue, type VenuePlan } from './api';
 
 export const useMe = () => useQuery({ queryKey: ['me'], queryFn: () => api<Me>('/me'), retry: false });
 export const usePrograms = (enabled = true) => useQuery({ queryKey: ['programs'], queryFn: () => api<Program[]>('/programs'), enabled });
@@ -17,3 +17,8 @@ export const useLines = (programId: string, preview: boolean) =>
 
 export const useLine = (programId: string, lineId: string, preview: boolean) =>
   useQuery({ queryKey: ['line', programId, lineId, preview], queryFn: () => api<LineDetail>(`/programs/${programId}/lines/${lineId}${setParam(preview)}`), placeholderData: (prev) => prev });
+
+export const useVenues = (programId: string) => useQuery({ queryKey: ['venues', programId], queryFn: () => api<Venue[]>(`/programs/${programId}/venues`) });
+
+export const useVenuePlan = (programId: string, venueId: string, preview: boolean) =>
+  useQuery({ queryKey: ['venue-plan', programId, venueId, preview], queryFn: () => api<VenuePlan>(`/programs/${programId}/venues/${venueId}/plan${setParam(preview)}`), placeholderData: (prev) => prev });

@@ -31,7 +31,7 @@ const badRequest = (msg: string) => new HttpError(400, msg);
 const stale = (what: string) => conflict(`This ${what} was changed by someone else. Reload and try again.`);
 
 /** Venues a venue-scoped user may work on; null means every venue. */
-async function venueScope(db: Db, who: Principal, programId: string): Promise<Set<string> | null> {
+export async function venueScope(db: Db, who: Principal, programId: string): Promise<Set<string> | null> {
   if (!isVenueScoped(who)) return null;
   const rows = await db
     .select({ id: venues.id })
@@ -86,14 +86,14 @@ function costFigures(l: LineRow, r: LineResult | undefined) {
   };
 }
 
-function rowFields(q: QtyRow) {
+export function rowFields(q: QtyRow) {
   const base = { id: q.id, discipline: q.discipline, code: q.code, tier: q.tier, note: q.note, version: q.version };
   if (q.discipline === 'print') return { ...base, quantity: Number(q.quantity) };
   if (q.discipline === 'labor') return { ...base, crew: Number(q.count), days: Number(q.days), phase: q.phase, billable: q.billable, uplift: Number(q.uplift) };
   return { ...base, units: Number(q.count), days: Number(q.days) };
 }
 
-const clientRow = (p: PricedRow | undefined) => ({
+export const clientRow = (p: PricedRow | undefined) => ({
   billableQuantity: p?.quantity ?? 0,
   clientRate: p?.clientRate ?? 0,
   clientStatus: p?.clientStatus ?? '',
@@ -111,18 +111,34 @@ const costRow = (p: PricedRow | undefined) => ({
   check: p?.check ?? 'OK',
 });
 
-export function lineRoutes(app: FastifyInstance, db: Db) {
-  /** Runs the engine and pairs each stored row with its priced result. */
-  async function priced(programId: string, set: 'active' | 'preview') {
-    const [input, stored] = await Promise.all([loadProgramInput(db, programId, set), readForecastData(db, programId)]);
-    const result = calculateProgram(input);
-    const ordered = ['print', 'labor', 'equipment'].flatMap((d) => stored.rows.filter((r) => r.discipline === d));
-    const pricedRow = new Map(ordered.map((r, i) => [r.id, result.rows[i]]));
-    const lineResult = new Map(result.lines.map((l) => [l.id, l]));
-    const venueName = new Map(stored.venues.map((v) => [v.id, v.name]));
-    return { stored, pricedRow, lineResult, venueName };
-  }
+/** Runs the engine and pairs each stored row with its priced result. */
+export async function priced(db: Db, programId: string, set: 'active' | 'preview') {
+  const [input, stored] = await Promise.all([loadProgramInput(db, programId, set), readForecastData(db, programId)]);
+  const result = calculateProgram(input);
+  const ordered = ['print', 'labor', 'equipment'].flatMap((d) => stored.rows.filter((r) => r.discipline === d));
+  const pricedRow = new Map(ordered.map((r, i) => [r.id, result.rows[i]]));
+  const lineResult = new Map(result.lines.map((l) => [l.id, l]));
+  const venueName = new Map(stored.venues.map((v) => [v.id, v.name]));
+  return { stored, pricedRow, lineResult, venueName };
+}
 
+/** Descriptions and units for catalog items and mix profiles, by code. */
+export async function describeCodes(db: Db, programId: string, codes: string[]) {
+  if (!codes.length) return new Map<string, { description: string; unit: string }>();
+  const [items, mixes] = await Promise.all([
+    db.select({ code: catalogItems.code, description: catalogItems.description, unit: catalogItems.unit }).from(catalogItems).where(and(eq(catalogItems.programId, programId), isNull(catalogItems.deletedAt), inArray(catalogItems.code, codes))),
+    db.select({ code: mixProfiles.code, description: mixProfiles.description, unit: mixProfiles.unit }).from(mixProfiles).where(and(eq(mixProfiles.programId, programId), isNull(mixProfiles.deletedAt), inArray(mixProfiles.code, codes))),
+  ]);
+  return new Map([...mixes, ...items].map((i) => [i.code, { description: i.description, unit: i.unit }]));
+}
+
+/** A signed-off venue plan is frozen: changes need a new plan version. */
+export async function assertPlanOpen(db: Db, venueId: string) {
+  const [v] = await db.select({ planStatus: venues.planStatus }).from(venues).where(eq(venues.id, venueId));
+  if (v?.planStatus === 'signed_off') throw conflict("This venue's plan is signed off by the client. Start a new plan version to change its quantities.");
+}
+
+export function lineRoutes(app: FastifyInstance, db: Db) {
   async function requireLine(programId: string, lineId: string, who: Principal) {
     const [line] = await db.select().from(forecastLines).where(and(eq(forecastLines.id, lineId), eq(forecastLines.programId, programId), isNull(forecastLines.deletedAt)));
     if (!line) throw notFound('Line not found');
@@ -163,7 +179,7 @@ export function lineRoutes(app: FastifyInstance, db: Db) {
     const { venueId, set } = req.query as { venueId?: string; set?: string };
     const scope = await venueScope(db, who, programId);
     const seesCosts = can(who, 'costs.view');
-    const { stored, lineResult, venueName } = await priced(programId, set === 'preview' ? 'preview' : 'active');
+    const { stored, lineResult, venueName } = await priced(db, programId, set === 'preview' ? 'preview' : 'active');
     return stored.lines
       .filter((l) => (!scope || scope.has(l.venueId)) && (!venueId || l.venueId === venueId))
       .sort((a, b) => a.code.localeCompare(b.code))
@@ -177,16 +193,9 @@ export function lineRoutes(app: FastifyInstance, db: Db) {
     const line = await requireLine(programId, lineId, who);
     const { set } = req.query as { set?: string };
     const seesCosts = can(who, 'costs.view');
-    const { stored, pricedRow, lineResult, venueName } = await priced(programId, set === 'preview' ? 'preview' : 'active');
+    const { stored, pricedRow, lineResult, venueName } = await priced(db, programId, set === 'preview' ? 'preview' : 'active');
     const rows = stored.rows.filter((r) => r.lineId === line.id);
-    const codes = [...new Set(rows.map((r) => r.code))];
-    const [items, mixes] = codes.length
-      ? await Promise.all([
-          db.select({ code: catalogItems.code, description: catalogItems.description, unit: catalogItems.unit }).from(catalogItems).where(and(eq(catalogItems.programId, programId), isNull(catalogItems.deletedAt), inArray(catalogItems.code, codes))),
-          db.select({ code: mixProfiles.code, description: mixProfiles.description, unit: mixProfiles.unit }).from(mixProfiles).where(and(eq(mixProfiles.programId, programId), isNull(mixProfiles.deletedAt), inArray(mixProfiles.code, codes))),
-        ])
-      : [[], []];
-    const described = new Map([...mixes, ...items].map((i) => [i.code, { description: i.description, unit: i.unit }]));
+    const described = await describeCodes(db, programId, [...new Set(rows.map((r) => r.code))]);
     return {
       ...lineFields(line, venueName.get(line.venueId) ?? ''),
       ...(seesCosts ? costFigures(line, lineResult.get(line.code)) : clientFigures(lineResult.get(line.code))),
@@ -261,6 +270,7 @@ export function lineRoutes(app: FastifyInstance, db: Db) {
     const who = await principalFor(db, req, programId);
     if (!can(who, 'quantities.edit')) throw forbidden();
     const line = await requireLine(programId, lineId, who);
+    await assertPlanOpen(db, line.venueId);
     const body = quantityRowSchema.parse(req.body);
     await checkRowCode(programId, body.discipline, body.code);
     const values =
@@ -290,6 +300,7 @@ export function lineRoutes(app: FastifyInstance, db: Db) {
     const who = await principalFor(db, req, programId);
     if (!can(who, 'quantities.edit')) throw forbidden();
     const line = await requireLine(programId, lineId, who);
+    await assertPlanOpen(db, line.venueId);
     const { version, code, quantity, crew, units, days, uplift, ...rest } = quantityRowUpdateSchema.parse(req.body);
     const [before] = await db.select().from(quantityRows).where(and(eq(quantityRows.id, rowId), eq(quantityRows.lineId, line.id), isNull(quantityRows.deletedAt)));
     if (!before) throw notFound('Row not found');
@@ -318,6 +329,7 @@ export function lineRoutes(app: FastifyInstance, db: Db) {
     const who = await principalFor(db, req, programId);
     if (!can(who, 'quantities.edit')) throw forbidden();
     const line = await requireLine(programId, lineId, who);
+    await assertPlanOpen(db, line.venueId);
     const { reason, version } = deleteSchema.parse(req.body);
     await db.transaction(async (tx) => {
       const [before] = await tx.select().from(quantityRows).where(and(eq(quantityRows.id, rowId), eq(quantityRows.lineId, line.id), isNull(quantityRows.deletedAt)));

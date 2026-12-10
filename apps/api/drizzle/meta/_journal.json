@@ -43,6 +43,13 @@
       "when": 1796915577421,
       "tag": "0005_commitments_pos",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1796920978792,
+      "tag": "0006_venue_plans",
+      "breakpoints": true
     }
   ]
 }

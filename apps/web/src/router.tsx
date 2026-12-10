@@ -9,6 +9,8 @@ import { LineDetailPage } from './pages/LineDetail';
 import { LinesPage } from './pages/Lines';
 import { ProgramPicker } from './pages/ProgramPicker';
 import { SignInPage } from './pages/SignIn';
+import { VenuePlanPage } from './pages/VenuePlan';
+import { VenuePlansPage } from './pages/VenuePlans';
 
 export interface ProgramSearch {
   preview?: boolean;
@@ -57,7 +59,11 @@ export const assumptionsRoute = createRoute({ getParentRoute: () => programRoute
 
 export const lineRoute = createRoute({ getParentRoute: () => programRoute, path: '/lines/$lineId', component: LineDetailPage });
 
-const routeTree = rootRoute.addChildren([signInRoute, indexRoute, programRoute.addChildren([programIndexRoute, cockpitRoute, linesRoute, lineRoute, assumptionsRoute])]);
+export const venuesRoute = createRoute({ getParentRoute: () => programRoute, path: '/venues', component: VenuePlansPage });
+
+export const venuePlanRoute = createRoute({ getParentRoute: () => programRoute, path: '/venues/$venueId', component: VenuePlanPage });
+
+const routeTree = rootRoute.addChildren([signInRoute, indexRoute, programRoute.addChildren([programIndexRoute, cockpitRoute, linesRoute, lineRoute, assumptionsRoute, venuesRoute, venuePlanRoute])]);
 
 export const router = createRouter({ routeTree, defaultPreload: 'intent' });
 export { programRoute };

@@ -18,6 +18,9 @@ const serializeVenue = (v: VenueRow) => ({
   installationManagerId: v.installationManagerId,
   phaseDates: v.phaseDates,
   isShared: v.isShared,
+  planStatus: v.planStatus,
+  planVersion: v.planVersion,
+  planStatusAt: v.planStatusAt,
   version: v.version,
 });
 
