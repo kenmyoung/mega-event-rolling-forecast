@@ -51,12 +51,16 @@ export type Capability =
   /** Log contingency drawdowns. Above the program's threshold they wait for approval. */
   | 'contingency.draw'
   /** Approve or reject drawdowns above the threshold (never one's own). */
-  | 'contingency.approve';
+  | 'contingency.approve'
+  /** Plan the program team: positions, headcount, charge rules and pay. */
+  | 'team.manage'
+  /** See individual pay: salaries, day costs and per-position cost. Others see team totals by workstream. */
+  | 'pay.view';
 
 const MATRIX: Record<Role, Capability[]> = {
   steering_committee: ['program.read', 'program.manage', 'costs.view', 'assumptions.adopt', 'contingency.approve'],
-  program_director: ['program.read', 'program.manage', 'venues.manage', 'reference.manage', 'members.manage', 'costs.view', 'rates.manage', 'assumptions.propose', 'assumptions.adopt', 'lines.manage', 'quantities.edit', 'commitments.manage', 'snapshots.take', 'risks.manage', 'contingency.draw', 'contingency.approve'],
-  finance_lead: ['program.read', 'costs.view', 'rates.manage', 'assumptions.propose', 'assumptions.adopt', 'lines.manage', 'quantities.edit', 'commitments.manage', 'snapshots.take', 'risks.manage', 'contingency.draw'],
+  program_director: ['program.read', 'program.manage', 'venues.manage', 'reference.manage', 'members.manage', 'costs.view', 'rates.manage', 'assumptions.propose', 'assumptions.adopt', 'lines.manage', 'quantities.edit', 'commitments.manage', 'snapshots.take', 'risks.manage', 'contingency.draw', 'contingency.approve', 'team.manage', 'pay.view'],
+  finance_lead: ['program.read', 'costs.view', 'rates.manage', 'assumptions.propose', 'assumptions.adopt', 'lines.manage', 'quantities.edit', 'commitments.manage', 'snapshots.take', 'risks.manage', 'contingency.draw', 'team.manage', 'pay.view'],
   area_manager: ['program.read', 'costs.view', 'assumptions.propose', 'lines.manage', 'quantities.edit', 'risks.manage'],
   venue_cluster_manager: ['program.read', 'quantities.edit'],
   installation_manager: ['program.read', 'quantities.edit'],
@@ -75,7 +79,7 @@ export interface Principal {
 export const CAPABILITIES: readonly Capability[] = [
   'program.read', 'program.manage', 'venues.manage', 'reference.manage', 'members.manage', 'costs.view', 'rates.manage',
   'assumptions.propose', 'assumptions.adopt', 'lines.manage', 'quantities.edit', 'commitments.manage', 'snapshots.take',
-  'risks.manage', 'contingency.draw', 'contingency.approve',
+  'risks.manage', 'contingency.draw', 'contingency.approve', 'team.manage', 'pay.view',
 ];
 
 /** Everything the user may do in the program, for showing and hiding controls. The API still checks every call. */

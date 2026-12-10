@@ -10,15 +10,17 @@ import { readRateData } from '../rates/book.js';
 import { readCommitmentData } from './commitments-data.js';
 import { readForecastData } from './lines-data.js';
 import { readRiskData } from './risks-data.js';
+import { readTeamData } from './team-data.js';
 
 export async function loadProgramInput(db: Db, programId: string, set: AssumptionSet): Promise<ProgramInput> {
   const [p] = await db.select().from(programs).where(eq(programs.id, programId));
   if (!p) throw notFound('Program not found');
-  const [{ data }, { data: forecast }, { data: committed }, { data: risk }, [prior]] = await Promise.all([
+  const [{ data }, { data: forecast }, { data: committed }, { data: risk }, { team }, [prior]] = await Promise.all([
     readRateData(db, programId),
     readForecastData(db, programId),
     readCommitmentData(db, programId),
     readRiskData(db, programId),
+    readTeamData(db, programId),
     // The latest snapshot is the base for the cockpit's gross-profit bridge (RPT-06).
     db.select({ result: snapshots.result }).from(snapshots).where(eq(snapshots.programId, programId)).orderBy(desc(snapshots.takenAt)).limit(1),
   ]);
@@ -39,6 +41,7 @@ export async function loadProgramInput(db: Db, programId: string, set: Assumptio
     ...forecast,
     ...committed,
     ...risk,
+    ...(team.positions.length ? { team } : {}),
     ...(prior
       ? { priorSnapshot: { lines: (prior.result as { lines: { id: string; workstream: string; revenueEac: number; costEac: number }[] }).lines.map((l) => ({ lineId: l.id, workstream: l.workstream, revenueEac: l.revenueEac, costEac: l.costEac })) } }
       : {}),

@@ -4,7 +4,7 @@
 import { CLIENT_TIERS, SUPPLIER_TIERS, type RateBook } from './rates.js';
 import type { Band, Bands, EquipmentRow, LaborRow, PrintRow } from './types.js';
 
-export type Discipline = 'print' | 'labor' | 'equipment';
+export type Discipline = 'print' | 'labor' | 'equipment' | 'team';
 
 export interface PricedRow {
   discipline: Discipline;
@@ -29,7 +29,7 @@ export interface PricedRow {
 const ZERO: Band = { low: 0, high: 0 };
 const band = (table: Record<string, Band>, key: string): Band => table[key] ?? ZERO;
 
-function applyRanges(
+export function applyRanges(
   bands: Bands,
   r: Omit<PricedRow, 'downsideRevenue' | 'downsideCost' | 'upsideRevenue' | 'upsideCost'>,
 ): PricedRow {

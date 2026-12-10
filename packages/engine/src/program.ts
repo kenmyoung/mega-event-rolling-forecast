@@ -6,6 +6,7 @@ import { gpBridge } from './compare.js';
 import { computeLine, type LineResult } from './lines.js';
 import { priceRows, type PricedRow } from './quantities.js';
 import { assumptionResolver, resolveRates, type RateBook } from './rates.js';
+import { priceTeam, type TeamResult } from './team.js';
 import type { ProgramInput, Risk } from './types.js';
 
 export interface Scenario {
@@ -29,8 +30,10 @@ export interface Breakdown {
 export interface ProgramResult {
   rates: RateBook;
   rows: PricedRow[];
+  /** Forecast lines, then one line per workstream on the team plan. */
   lines: LineResult[];
   totals: LineResult;
+  team: TeamResult;
   kpis: {
     revenueEac: number;
     costEac: number;
@@ -138,7 +141,7 @@ export function calculateProgram(input: ProgramInput): ProgramResult {
   const commitByLine = groupBy(input.commitments, (c) => c.lineId);
   const poByLine = groupBy(input.purchaseOrders, (p) => p.lineId);
 
-  const lines = input.lines.map((line) =>
+  const forecastLines = input.lines.map((line) =>
     computeLine(line, {
       rows: rowsByLine.get(line.id) ?? [],
       commitments: commitByLine.get(line.id) ?? [],
@@ -147,6 +150,10 @@ export function calculateProgram(input: ProgramInput): ProgramResult {
       bands: input.bands,
     }),
   );
+  const team: TeamResult = input.team
+    ? priceTeam(input.team, rates, input.bands, assumption)
+    : { positions: [], rows: [], lines: [] };
+  const lines = [...forecastLines, ...team.lines];
   const t = totalOf(lines);
 
   // Risk and reserve.
@@ -188,18 +195,28 @@ export function calculateProgram(input: ProgramInput): ProgramResult {
     revenueGrid[q] = { Agreed: 0, Submitted: 0, Proposed: 0 };
     costGrid[q] = { Signed: 0, Quoted: 0, Fallback: 0 };
   }
-  for (const r of rows) {
+  for (const r of [...rows, ...team.rows]) {
     const rg = revenueGrid[r.tier];
     if (rg && r.clientStatus in rg) rg[r.clientStatus]! += r.revenue;
     const cg = costGrid[r.tier];
     if (cg && r.supplierBasis in cg) cg[r.supplierBasis]! += r.cost;
   }
 
-  // Phasing: straight-line spread across each line's months.
+  // Phasing: a line's own profile where it has one, else a straight-line spread across its months.
   const months = Array.from({ length: input.settings.phasingMonths }, (_, i) => addMonths(input.settings.phasingStart, i));
   const revenue = months.map(() => 0);
   const cost = months.map(() => 0);
+  const monthIndex = new Map(months.map((m, i) => [m, i]));
   for (const l of lines) {
+    if (l.profile) {
+      for (const p of l.profile) {
+        const i = monthIndex.get(p.month);
+        if (i === undefined) continue;
+        revenue[i]! += p.revenue;
+        cost[i]! += p.cost;
+      }
+      continue;
+    }
     if (l.monthsPhased <= 0 || !l.startMonth || !l.endMonth) continue;
     months.forEach((m, i) => {
       if (m >= l.startMonth! && m <= l.endMonth!) {
@@ -219,6 +236,7 @@ export function calculateProgram(input: ProgramInput): ProgramResult {
     rows,
     lines,
     totals: t,
+    team,
     kpis: {
       revenueEac: t.revenueEac,
       costEac: t.costEac,
@@ -260,7 +278,7 @@ export function calculateProgram(input: ProgramInput): ProgramResult {
       itemsOnFallback: [...rates.items.values()].filter((i) => i.costBasis === 'Fallback').length,
       pendingCOs: t.pendingCOs,
       linesFlagged: lines.filter((l) => l.check !== 'OK').length,
-      rowsFlagged: rows.filter((r) => r.check !== 'OK').length,
+      rowsFlagged: [...rows, ...team.rows].filter((r) => r.check !== 'OK').length,
       unphasedEac: Math.abs(unphasedRevenue) + Math.abs(unphasedCost),
     },
   };

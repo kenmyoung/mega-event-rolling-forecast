@@ -7,7 +7,7 @@ import { latestSnapshot } from '../forecast/snapshots.js';
 import { and, eq, isNull, sql } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import { can } from '@rolling-forecast/domain';
-import { calculateProgram, type LineResult } from '@rolling-forecast/engine';
+import { calculateProgram, TEAM_VENUE, type LineResult } from '@rolling-forecast/engine';
 import { principalFor } from '../auth.js';
 import type { Db } from '../db/client.js';
 import { assumptions, clientRates } from '../db/schema.js';
@@ -62,9 +62,15 @@ export function cockpitRoutes(app: FastifyInstance, db: Db) {
       })
       .filter((v) => v.lines > 0)
       .sort((a, b) => Number(a.isShared) - Number(b.isShared) || b.revenueEac - a.revenueEac);
+    // The team plan reports as its own row, after the venues.
+    if (r.team.lines.length) venues.push({ id: 'team', code: '', name: TEAM_VENUE, cluster: '', isShared: true, ...totals(r.team.lines) });
 
-    const workstreams = [...new Set(stored.lines.map((l) => l.workstream))]
-      .map((name) => ({ name, ...totals(stored.lines.filter((l) => l.workstream === name).map((l) => byCode.get(l.code)).filter((l): l is LineResult => !!l)) }))
+    const linesOf = (name: string) => [
+      ...stored.lines.filter((l) => l.workstream === name).map((l) => byCode.get(l.code)).filter((l): l is LineResult => !!l),
+      ...r.team.lines.filter((l) => l.workstream === name),
+    ];
+    const workstreams = [...new Set([...stored.lines.map((l) => l.workstream), ...r.team.lines.map((l) => l.workstream)])]
+      .map((name) => ({ name, ...totals(linesOf(name)) }))
       .sort((a, b) => b.revenueEac - a.revenueEac);
 
     const prior = await latestSnapshot(db, programId);

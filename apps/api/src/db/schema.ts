@@ -61,6 +61,9 @@ export const programs = pgTable(
     venuePlanTiers: jsonb('venue_plan_tiers').notNull().default({}),
     /** Contingency drawdowns above this amount need approval by someone other than the requester (RSK-04). */
     drawdownApprovalThreshold: numeric('drawdown_approval_threshold', { precision: 18, scale: 2 }).notNull().default('0'),
+    /** Team plan: working days in a headcount-week, and in a year (turns annual pay into a day cost). */
+    teamDaysPerWeek: numeric('team_days_per_week', { precision: 6, scale: 3 }).notNull().default('5'),
+    teamWorkingDaysPerYear: numeric('team_working_days_per_year', { precision: 6, scale: 2 }).notNull().default('260'),
     ...audited(),
   },
   (t) => [uniqueIndex('programs_code_live').on(t.code).where(sql`${t.deletedAt} is null`)],
@@ -500,4 +503,56 @@ export const contingencyDrawdowns = pgTable(
     ...audited(),
   },
   (t) => [index('drawdowns_program').on(t.programId), index('drawdowns_risk').on(t.riskId)],
+);
+
+/**
+ * Program team positions: a weekly headcount, a pay basis and a charge rule.
+ * Pay fields (salary, day cost) are seen only with pay.view.
+ */
+export const teamPositions = pgTable(
+  'team_positions',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    programId: uuid('program_id').notNull().references(() => programs.id),
+    code: text('code').notNull(),
+    /** Workstream the position reports under. */
+    area: text('area').notNull(),
+    title: text('title').notNull(),
+    /** Employee | Contractor */
+    employment: text('employment').notNull().default('Employee'),
+    /** Catalog item whose client rate is the charge-out day rate; '' = none. */
+    roleCode: text('role_code').notNull().default(''),
+    tier: text('tier').notNull(),
+    annualSalary: numeric('annual_salary', { precision: 18, scale: 2 }).notNull().default('0'),
+    dayCost: numeric('day_cost', { precision: 18, scale: 2 }).notNull().default('0'),
+    benefitsAssumptionKey: text('benefits_assumption_key').notNull().default(''),
+    bonusAssumptionKey: text('bonus_assumption_key').notNull().default(''),
+    /** 'YYYY-MM'; null = month of the last day worked. */
+    bonusMonth: text('bonus_month'),
+    chargedShare: numeric('charged_share', { precision: 9, scale: 6 }).notNull().default('1'),
+    /** [{ from, to }] inclusive ISO dates. */
+    unchargedWindows: jsonb('uncharged_windows').notNull().default([]),
+    /** { 'YYYY-MM-DD' (week start): headcount } */
+    weeks: jsonb('weeks').notNull().default({}),
+    note: text('note').notNull().default(''),
+    sortOrder: integer('sort_order').notNull().default(0),
+    ...audited(),
+  },
+  (t) => [uniqueIndex('team_positions_code_live').on(t.programId, t.code).where(sql`${t.deletedAt} is null`), index('team_positions_program').on(t.programId)],
+);
+
+/** Pay or timesheet actuals per position and month. A month with actuals replaces the plan's cost. */
+export const teamActuals = pgTable(
+  'team_actuals',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    programId: uuid('program_id').notNull().references(() => programs.id),
+    positionId: uuid('position_id').notNull().references(() => teamPositions.id),
+    month: text('month').notNull(),
+    days: numeric('days', { precision: 12, scale: 3 }).notNull().default('0'),
+    cost: numeric('cost', { precision: 18, scale: 2 }).notNull(),
+    source: text('source').notNull().default(''),
+    ...audited(),
+  },
+  (t) => [uniqueIndex('team_actuals_month_live').on(t.positionId, t.month).where(sql`${t.deletedAt} is null`), index('team_actuals_program').on(t.programId)],
 );
