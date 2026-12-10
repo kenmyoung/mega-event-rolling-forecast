@@ -10,7 +10,10 @@
     "db:migrate": "tsx src/db/migrate.ts",
     "db:seed": "tsx src/db/seed.ts",
     "test": "vitest run",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "db:backup": "tsx src/db/backup.ts backup",
+    "db:restore": "tsx src/db/backup.ts restore",
+    "db:upgrade-fixture": "tsx test/upgrade/make-fixture.ts"
   },
   "dependencies": {
     "@fastify/cookie": "^11.0.1",
