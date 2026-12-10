@@ -1,0 +1,124 @@
+// The frame around every program page: navigation, who you are, and the
+// preview banner. Preview is a URL flag, so every page reads the same one.
+
+import { useQueryClient } from '@tanstack/react-query';
+import { Link, Navigate, Outlet, useNavigate, useRouterState } from '@tanstack/react-router';
+import { ROLE_LABELS, type Role } from '@rolling-forecast/domain';
+import { api, ApiError } from '../api';
+import { useMe, usePrograms } from '../queries';
+import { programRoute } from '../router';
+import { ErrorBox } from './ui';
+
+export function useProgram() {
+  const { programId } = programRoute.useParams();
+  const { preview = false } = programRoute.useSearch();
+  const programs = usePrograms();
+  const program = programs.data?.find((p) => p.id === programId);
+  const can = (cap: string) => !!program?.access.capabilities.includes(cap);
+  return { programId, preview, program, can, programs };
+}
+
+export function Shell() {
+  const me = useMe();
+  const { programId, preview, program, programs, can } = useProgram();
+  const navigate = useNavigate();
+  const queryClient = useQueryClient();
+  const path = useRouterState({ select: (s) => s.location.pathname });
+
+  if (me.error instanceof ApiError && me.error.status === 401) return <Navigate to="/sign-in" />;
+  if (programs.isSuccess && !program) return <Navigate to="/" />;
+
+  const roleNames = program?.access.roles.length
+    ? program.access.roles.map((r) => ROLE_LABELS[r as Role] ?? r).join(', ')
+    : me.data?.isSystemAdmin
+      ? 'System admin'
+      : '';
+  const nav = [
+    { to: '/p/$programId/cockpit' as const, label: 'Cockpit', show: can('costs.view'), active: path.endsWith('/cockpit') },
+    { to: '/p/$programId/lines' as const, label: 'Forecast lines', show: true, active: path.includes('/lines') },
+  ];
+  const soon = can('costs.view') ? ['Assumptions', 'Venue plans', 'Risk & contingency', 'Snapshots', 'Rate cards'] : ['Venue plans'];
+
+  async function signOut() {
+    await api('/auth/logout', { method: 'POST' }).catch(() => undefined);
+    queryClient.clear();
+    await navigate({ to: '/sign-in' });
+  }
+
+  return (
+    <div className="app">
+      <nav className="nav" aria-label="Main">
+        <div className="brand">
+          <div className="brand-mark" aria-hidden="true">
+            RF
+          </div>
+          <div style={{ display: 'flex', flexDirection: 'column' }}>
+            <span className="brand-name">Rolling Forecast</span>
+            <span className="brand-sub">{program?.name ?? ' '}</span>
+          </div>
+        </div>
+        {nav
+          .filter((n) => n.show)
+          .map((n) => (
+            <Link key={n.to} to={n.to} params={{ programId }} search={preview ? { preview: true } : {}} aria-current={n.active ? 'page' : undefined}>
+              {n.label}
+            </Link>
+          ))}
+        {soon.map((s) => (
+          <span key={s} className="soon" title="Coming in a later milestone">
+            {s}
+          </span>
+        ))}
+        <div className="nav-foot">
+          <span>
+            Viewing as
+            <br />
+            <strong>{roleNames || '—'}</strong>
+          </span>
+          <span>{me.data?.displayName}</span>
+          {programs.data && programs.data.length > 1 && (
+            <Link to="/" className="link-button">
+              Switch program
+            </Link>
+          )}
+          <button type="button" className="link-button" onClick={signOut}>
+            Sign out
+          </button>
+        </div>
+      </nav>
+      <main className="main">
+        {programs.error ? <ErrorBox error={programs.error} /> : null}
+        {preview && (
+          <div className="preview-banner" role="status">
+            <strong>Preview mode</strong>
+            <span>Every number includes the proposed changes that have not been adopted. The adopted forecast is untouched.</span>
+            <button type="button" onClick={() => navigate({ to: '.', search: (s: Record<string, unknown>) => ({ ...s, preview: undefined }) })}>
+              Exit preview
+            </button>
+          </div>
+        )}
+        {program ? <Outlet /> : null}
+      </main>
+    </div>
+  );
+}
+
+/** The header toggle for preview mode. */
+export function PreviewToggle({ proposals }: { proposals: number }) {
+  const { preview } = useProgram();
+  const navigate = useNavigate();
+  if (!proposals && !preview) return null;
+  return (
+    <button
+      type="button"
+      className="btn toggle"
+      aria-pressed={preview}
+      onClick={() => navigate({ to: '.', search: (s: Record<string, unknown>) => ({ ...s, preview: preview ? undefined : true }) })}
+    >
+      <span className="toggle-track" aria-hidden="true">
+        <span className="toggle-knob" />
+      </span>
+      Preview {proposals} proposed change{proposals === 1 ? '' : 's'}
+    </button>
+  );
+}

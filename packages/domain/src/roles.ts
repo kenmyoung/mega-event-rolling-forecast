@@ -64,6 +64,16 @@ export interface Principal {
   executivesSeeCosts?: boolean;
 }
 
+export const CAPABILITIES: readonly Capability[] = [
+  'program.read', 'program.manage', 'venues.manage', 'reference.manage', 'members.manage', 'costs.view', 'rates.manage',
+  'assumptions.propose', 'assumptions.adopt', 'lines.manage', 'quantities.edit', 'commitments.manage',
+];
+
+/** Everything the user may do in the program, for showing and hiding controls. The API still checks every call. */
+export function capabilitiesOf(p: Principal): Capability[] {
+  return CAPABILITIES.filter((c) => can(p, c));
+}
+
 export function can(p: Principal, cap: Capability): boolean {
   if (p.isSystemAdmin) return true;
   if (cap === 'costs.view' && p.executivesSeeCosts && p.roles.includes('executive_viewer')) return true;

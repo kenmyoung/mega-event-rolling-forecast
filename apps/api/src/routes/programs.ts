@@ -1,6 +1,6 @@
 import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
-import { can, memberSchema, programCreateSchema, programUpdateSchema, type Principal } from '@rolling-forecast/domain';
+import { can, CAPABILITIES, capabilitiesOf, isVenueScoped, memberSchema, programCreateSchema, programUpdateSchema, type Principal } from '@rolling-forecast/domain';
 import { audit, businessFields } from '../audit.js';
 import { principalFor, requireUser } from '../auth.js';
 import type { Db } from '../db/client.js';
@@ -27,6 +27,7 @@ export function serializeProgram(p: ProgramRow, who: Principal | null) {
     phasingMonths: p.phasingMonths,
     version: p.version,
     updatedAt: p.updatedAt,
+    access: who === null ? { roles: [], capabilities: [...CAPABILITIES], venueScoped: false } : { roles: who.roles, capabilities: capabilitiesOf(who), venueScoped: isVenueScoped(who) },
     ...(seesCosts
       ? {
           contingencyBudget: Number(p.contingencyBudget),

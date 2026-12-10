@@ -1,0 +1,180 @@
+// Thin fetch wrapper. The dev server proxies /api to the API, so cookies work
+// without CORS. Errors carry the API's message for display.
+
+export class ApiError extends Error {
+  constructor(public status: number, message: string) {
+    super(message);
+  }
+}
+
+export async function api<T>(path: string, init?: { method?: string; body?: unknown }): Promise<T> {
+  const res = await fetch(`/api${path}`, {
+    method: init?.method ?? 'GET',
+    headers: init?.body === undefined ? undefined : { 'content-type': 'application/json' },
+    body: init?.body === undefined ? undefined : JSON.stringify(init.body),
+    credentials: 'same-origin',
+  });
+  if (!res.ok) {
+    let message = res.statusText;
+    try {
+      message = ((await res.json()) as { error?: string }).error ?? message;
+    } catch {
+      /* not JSON */
+    }
+    throw new ApiError(res.status, message);
+  }
+  return (await res.json()) as T;
+}
+
+// ---- Response shapes used by the screens ----
+
+export interface Me {
+  id: string;
+  email: string;
+  displayName: string;
+  isSystemAdmin: boolean;
+}
+
+export interface Band {
+  tier: string;
+  low: number;
+  high: number;
+}
+
+export interface Program {
+  id: string;
+  code: string;
+  name: string;
+  client: string;
+  currency: string;
+  asOfDate: string;
+  /** Tier bands, ordered softest to firmest. Venue roles get quantity and client-rate bands only. */
+  bands: { quantity: Band[]; clientRate: Band[]; supplierRate?: Band[]; lumpSum?: Band[] };
+  access: { roles: string[]; capabilities: string[]; venueScoped: boolean };
+}
+
+export type FirmnessKey = 'locked' | 'priced' | 'budget' | 'assumption';
+export type Firmness = Record<FirmnessKey, number>;
+
+export interface Breakdown {
+  revenueEac: number;
+  costEac: number;
+  grossProfit: number;
+  gpPct: number;
+  firmness: Firmness;
+  lines: number;
+}
+
+export interface Scenario {
+  revenue: number;
+  cost: number;
+  grossProfit: number;
+  gpPct: number;
+  openRisk: number;
+  managementReserve: number;
+  riskAdjustedGp: number;
+  riskAdjustedGpPct: number;
+}
+
+export interface Cockpit {
+  set: 'active' | 'preview';
+  asOfDate: string;
+  currency: string;
+  kpis: {
+    revenueEac: number;
+    costEac: number;
+    grossProfit: number;
+    gpPct: number;
+    riskAdjustedGpPct: number;
+    downsideGpPct: number;
+    pctRevenueRateCard: number;
+    pctCostCommitted: number;
+  };
+  atCompletion: { expected: Scenario; downside: Scenario; upside: Scenario };
+  managementReservePct: number;
+  firmness: Firmness;
+  costLadder: { actual: number; openPO: number; signed: number; quoted: number; fallback: number };
+  venues: (Breakdown & { id: string; code: string; name: string; cluster: string; isShared: boolean })[];
+  workstreams: (Breakdown & { name: string })[];
+  phasing: { months: string[]; revenue: number[]; cost: number[]; unphasedRevenue: number; unphasedCost: number };
+  proposals: { assumptions: number; clientRates: number };
+  attention: {
+    itemsOnFallback: number;
+    pendingCOs: number;
+    linesFlagged: number;
+    rowsFlagged: number;
+    unphasedEac: number;
+    overInvoicedPOs: number;
+    flaggedLines: { code: string; check: string }[];
+  };
+}
+
+/** A line as the list returns it. Cost fields are absent for venue roles. */
+export interface Line {
+  id: string;
+  code: string;
+  venueId: string;
+  venue: string;
+  workstream: string;
+  category: string;
+  subcategory: string;
+  owner: string;
+  startMonth: string | null;
+  endMonth: string | null;
+  model: string;
+  note: string;
+  version: number;
+  revenueEac: number;
+  revenueBasis: string;
+  rateCardRevenue: number;
+  rateCardRevenueAgreed: number;
+  downsideRevenue: number;
+  upsideRevenue: number;
+  costEac?: number;
+  grossProfit?: number;
+  gpPct?: number;
+  committedCost?: number;
+  etc?: number;
+  marginSource?: string;
+  check?: string;
+  rateCardCost?: number;
+  downsideCost?: number;
+  upsideCost?: number;
+  assumedRevenue?: number;
+  supplierInvoiced?: number;
+  budgetApproved?: number;
+  fixedContract?: number;
+  clientInvoiced?: number;
+  pendingCOs?: number;
+}
+
+export interface LineRow {
+  id: string;
+  discipline: 'print' | 'labor' | 'equipment';
+  code: string;
+  description: string;
+  unit: string;
+  tier: string;
+  note: string;
+  quantity?: number;
+  crew?: number;
+  units?: number;
+  days?: number;
+  phase?: string;
+  billable?: boolean;
+  uplift?: number;
+  billableQuantity: number;
+  clientRate: number;
+  clientStatus: string;
+  revenue: number;
+  downsideRevenue: number;
+  upsideRevenue: number;
+  costRate?: number;
+  supplierBasis?: string;
+  cost?: number;
+  check?: string;
+}
+
+export interface LineDetail extends Line {
+  rows: LineRow[];
+}
