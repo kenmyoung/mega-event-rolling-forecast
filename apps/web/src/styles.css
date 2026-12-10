@@ -325,3 +325,4 @@ tr.decide-row td { background: #fff8ef; }
 .notice:not(.good) { background: #f1f1ec; color: var(--ink-3); }
 .stack { display: flex; flex-direction: column; gap: 20px; }
 .card-head .tabs button { white-space: nowrap; padding: 0 12px; }
+.nav-foot .version { font-size: 11px; color: var(--muted); }

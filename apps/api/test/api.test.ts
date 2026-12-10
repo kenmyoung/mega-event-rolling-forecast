@@ -5,6 +5,13 @@ let ctx: Awaited<ReturnType<typeof setup>>;
 beforeAll(async () => { ctx = await setup(); });
 afterAll(async () => { await ctx.close(); });
 
+describe('health', () => {
+  it('reports the release number without signing in', async () => {
+    const res = await ctx.app.inject({ url: '/health' });
+    expect(res.json()).toEqual({ ok: true, version: expect.stringMatching(/^\d+\.\d+\.\d+$/) });
+  });
+});
+
 describe('sign-in', () => {
   it('rejects anonymous requests', async () => {
     const res = await ctx.app.inject({ url: '/me' });
