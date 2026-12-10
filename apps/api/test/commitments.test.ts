@@ -4,6 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { ProgramInput } from '@rolling-forecast/engine';
 import type { Db } from '../src/db/client.js';
 import { loadCommitmentData } from '../src/forecast/commitments-data.js';
+import { loadRiskData } from '../src/forecast/risks-data.js';
 import { loadForecastData } from '../src/forecast/lines-data.js';
 import { parseAmount, parseDate } from '../src/imports/records.js';
 import { readCsv } from '../src/imports/csv.js';
@@ -247,6 +248,7 @@ describe.each(cases)('reference lines with commitments through the API: %s', (na
       await loadRateData(tx as Db, program.id, null, input, name);
       await loadForecastData(tx as Db, program.id, null, input);
       await loadCommitmentData(tx as Db, program.id, null, input);
+      await loadRiskData(tx as Db, program.id, null, input);
     });
     const set = s.assumptionSet === 'preview' ? '?set=preview' : '';
     const lines = new Map<string, any>((await admin('GET', `/programs/${program.id}/lines${set}`)).json().map((l: any) => [l.code, l]));
@@ -262,5 +264,13 @@ describe.each(cases)('reference lines with commitments through the API: %s', (na
     const pos = (await admin('GET', `/programs/${program.id}/purchase-orders`)).json();
     expect(pos.map((p: any) => [p.poNumber, p.lineCode, p.amount, p.invoiced]).sort()).toEqual(input.purchaseOrders.map((p) => [p.poNumber, p.lineId, p.amount, p.supplierInvoiced]).sort());
     expect((await admin('GET', `/programs/${program.id}/commitments`)).json()).toHaveLength(input.commitments.length);
+    // Risks and drawdowns stored in the register give the workbook's contingency and risk-adjusted GP.
+    if (s.assumptionSet !== 'preview') {
+      const c = (await admin('GET', `/programs/${program.id}/contingency`)).json();
+      const d = expected.dashboard;
+      for (const k of ['budget', 'drawn', 'remaining', 'requiredForOpenRisks', 'surplus', 'openRisks']) expect(c[k], k).toBeCloseTo(d.contingency[k], 4);
+      expect(c.riskAdjustedGp).toBeCloseTo(d.atCompletion.expected.riskAdjustedGp, 4);
+      expect(c.exposure.downside).toBeCloseTo(d.atCompletion.downside.openRisk, 4);
+    }
   });
 });

@@ -33,6 +33,7 @@ export function serializeProgram(p: ProgramRow, who: Principal | null) {
           contingencyBudget: Number(p.contingencyBudget),
           managementReservePct: Number(p.managementReservePct),
           executivesSeeCosts: p.executivesSeeCosts,
+          drawdownApprovalThreshold: Number(p.drawdownApprovalThreshold),
           bands,
         }
       : { bands: { quantity: bands.quantity, clientRate: bands.clientRate } }),
@@ -74,6 +75,7 @@ export function programRoutes(app: FastifyInstance, db: Db) {
           phasingStart: fromMonth(body.phasingStart),
           contingencyBudget: String(body.contingencyBudget),
           managementReservePct: String(body.managementReservePct),
+          drawdownApprovalThreshold: String(body.drawdownApprovalThreshold),
           createdBy: user.id,
           updatedBy: user.id,
         })
@@ -101,6 +103,7 @@ export function programRoutes(app: FastifyInstance, db: Db) {
     if (changes.phasingStart) values.phasingStart = fromMonth(changes.phasingStart);
     if (changes.contingencyBudget !== undefined) values.contingencyBudget = String(changes.contingencyBudget);
     if (changes.managementReservePct !== undefined) values.managementReservePct = String(changes.managementReservePct);
+    if (changes.drawdownApprovalThreshold !== undefined) values.drawdownApprovalThreshold = String(changes.drawdownApprovalThreshold);
 
     const updated = await db.transaction(async (tx) => {
       const [before] = await tx.select().from(programs).where(eq(programs.id, programId));

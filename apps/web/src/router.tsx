@@ -10,6 +10,7 @@ import { LinesPage } from './pages/Lines';
 import { ProgramPicker } from './pages/ProgramPicker';
 import { SignInPage } from './pages/SignIn';
 import { SnapshotsPage } from './pages/Snapshots';
+import { RisksPage } from './pages/Risks';
 import type { CompareLevel } from './api';
 import { VenuePlanPage } from './pages/VenuePlan';
 import { VenuePlansPage } from './pages/VenuePlans';
@@ -82,7 +83,9 @@ export const snapshotsRoute = createRoute({
   component: SnapshotsPage,
 });
 
-const routeTree = rootRoute.addChildren([signInRoute, indexRoute, programRoute.addChildren([programIndexRoute, cockpitRoute, linesRoute, lineRoute, assumptionsRoute, venuesRoute, venuePlanRoute, snapshotsRoute])]);
+export const risksRoute = createRoute({ getParentRoute: () => programRoute, path: '/risks', component: RisksPage });
+
+const routeTree = rootRoute.addChildren([signInRoute, indexRoute, programRoute.addChildren([programIndexRoute, cockpitRoute, linesRoute, lineRoute, assumptionsRoute, venuesRoute, venuePlanRoute, snapshotsRoute, risksRoute])]);
 
 export const router = createRouter({ routeTree, defaultPreload: 'intent' });
 export { programRoute };

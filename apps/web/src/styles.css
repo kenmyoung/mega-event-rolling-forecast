@@ -292,3 +292,9 @@ table.data tr.group th { background: #fafaf7; font-size: 12px; text-transform: n
 .stepper.compact .hint { margin-left: 2px; }
 td .qty { flex-wrap: nowrap; white-space: nowrap; }
 .actions input.input { height: 40px; border: 1px solid #d5d6d0; border-radius: 8px; padding: 0 10px; font: inherit; min-width: 240px; }
+
+/* ---- Contingency ---- */
+.cbar { position: relative; display: flex; gap: 2px; height: 18px; border-radius: 5px; overflow: visible; background: #f1f1ec; }
+.cbar > span { display: block; height: 100%; border-radius: 4px; min-width: 0; }
+.cbar-budget { position: absolute; top: -4px; bottom: -4px; width: 2px; background: var(--ink); }
+tr.decide-row td { background: #fff8ef; }
