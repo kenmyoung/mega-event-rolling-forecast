@@ -361,3 +361,18 @@ tr.detail-row > td { background: #fafaf7; padding: 16px 20px; }
 .check-row { display: flex; gap: 10px; align-items: flex-start; font-size: 14px; }
 .check-row input { margin-top: 3px; }
 .nav-foot .version { font-size: 11px; color: var(--muted); }
+
+/* Team plan */
+.team-table .group-row th, .team-table .group-row td { background: var(--line-soft); font-weight: 600; }
+.team-table .strip { display: block; }
+.team-table td.num, .team-table td.nowrap { white-space: nowrap; }
+.chip.wrap { white-space: normal; }
+.sub-fieldset { border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px 12px; margin: 12px 0 0; }
+.sub-fieldset legend { font-size: 13px; font-weight: 600; color: var(--ink-3); padding: 0 4px; }
+.week-grid { display: grid; gap: 4px; max-height: 320px; overflow: auto; }
+.week-row { display: flex; align-items: center; gap: 6px; }
+.week-month { width: 56px; font-size: 12px; color: var(--muted); flex: none; }
+.week-cell { display: flex; flex-direction: column; align-items: center; font-size: 11px; color: var(--faint); }
+.week-cell input { width: 48px; text-align: right; padding: 3px 6px; font-size: 13px; }
+.muted-row td { opacity: 0.55; }
+.team-table .detail-row .inline-form, .team-table .detail-row .item-detail { max-width: 1080px; }

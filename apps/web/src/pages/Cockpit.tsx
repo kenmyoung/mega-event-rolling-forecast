@@ -104,7 +104,7 @@ function CockpitBody({ c, base, currency, programId, preview, proposals }: { c: 
             <span className="hint">Click a venue to see its lines</span>
           </div>
           <BreakdownTable
-            rows={c.venues.map((v) => ({ key: v.id, name: v.name, sub: v.isShared ? 'Program-wide lines' : v.cluster, b: v, link: { venue: v.id } }))}
+            rows={c.venues.map((v) => ({ key: v.id, name: v.name, sub: v.id === 'team' ? 'Team plan, one line per workstream' : v.isShared ? 'Program-wide lines' : v.cluster, b: v, link: { venue: v.id } }))}
             currency={currency}
             programId={programId}
             preview={preview}
@@ -251,9 +251,15 @@ function BreakdownTable({
             return (
               <tr key={r.key}>
                 <td>
-                  <Link className="row-link" to="/p/$programId/lines" params={{ programId }} search={{ ...r.link, ...(preview ? { preview: true } : {}) }}>
-                    {r.name}
-                  </Link>
+                  {r.link.venue === 'team' ? (
+                    <Link className="row-link" to="/p/$programId/team" params={{ programId }} search={preview ? { preview: true } : {}}>
+                      {r.name}
+                    </Link>
+                  ) : (
+                    <Link className="row-link" to="/p/$programId/lines" params={{ programId }} search={{ ...r.link, ...(preview ? { preview: true } : {}) }}>
+                      {r.name}
+                    </Link>
+                  )}
                   <span className="sub">{r.sub || `${r.b.lines} line${r.b.lines === 1 ? '' : 's'}`}</span>
                 </td>
                 <td className="r">{money(r.b.revenueEac, currency)}</td>

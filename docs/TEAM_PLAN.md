@@ -38,6 +38,20 @@ forecast line, its cost comes straight from pay, so uncharged time lowers GP.
 Venue-delivery staff (for example installation managers at each venue) stay on
 that venue's forecast lines, not on the team plan.
 
+## Importing a staffing sheet
+
+Team plan → Import a sheet reads an .xlsx or .csv laid out as a weekly grid:
+
+- one row per position, with an area column (carried down when blank) and a position column;
+- one column per week, headed by the week's first date;
+- optional rate and days columns, shown for comparison.
+
+Totals rows are skipped. Rows below a cell reading "Excluded" are shown but left
+unticked. Each sheet in a workbook can be picked, so different versions of the
+plan can be loaded into different programs or compared. Charge-out roles are
+matched to catalog items by name and can be changed before adding. Pay is not
+on such sheets: add salaries after importing.
+
 ## Actuals
 
 Pay or timesheet actuals are recorded per position and month (days and cost).
