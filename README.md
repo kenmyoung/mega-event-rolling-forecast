@@ -51,7 +51,7 @@ Settings live in `apps/api/.env` (copy `.env.example`). The defaults match `dock
 | `pnpm db:migrate` | Apply database migrations |
 | `pnpm db:seed` | Load the demo data (safe to repeat) |
 
-To start from a clean database: `docker compose down -v && pnpm setup`.
+`pnpm dev` brings the database up to date before it starts, so new tables arrive with each pull. Demo data is loaded only once, so after a pull that adds new kinds of demo data (rates, lines and so on), start from a clean database: `docker compose down -v && pnpm setup`.
 
 ## Repository layout
 

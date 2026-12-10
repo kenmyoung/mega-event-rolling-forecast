@@ -8,7 +8,7 @@
     "db:migrate": "pnpm --filter @rolling-forecast/api db:migrate",
     "db:seed": "pnpm --filter @rolling-forecast/api db:seed",
     "setup": "pnpm db:up && pnpm db:migrate && pnpm db:seed",
-    "dev": "pnpm --parallel --filter @rolling-forecast/api --filter @rolling-forecast/web dev",
+    "dev": "pnpm db:migrate && pnpm --parallel --filter @rolling-forecast/api --filter @rolling-forecast/web dev",
     "build": "pnpm --filter @rolling-forecast/web build",
     "test": "pnpm -r test",
     "typecheck": "pnpm -r typecheck"

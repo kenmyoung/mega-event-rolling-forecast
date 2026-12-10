@@ -19,7 +19,12 @@ export function parse<S extends ZodTypeAny>(schema: S, value: unknown): z.infer<
   return schema.parse(value);
 }
 
-export function registerErrorHandler(app: FastifyInstance) {
+/**
+ * Turns errors into responses. Unexpected errors say only "Something went
+ * wrong" in production; in development the cause is included so it can be
+ * fixed without reading the server log.
+ */
+export function registerErrorHandler(app: FastifyInstance, opts: { exposeErrors?: boolean } = {}) {
   app.setErrorHandler((err, _req, reply) => {
     if (err instanceof HttpError) {
       return reply.status(err.status).send({ error: err.message, details: err.details });
@@ -32,7 +37,12 @@ export function registerErrorHandler(app: FastifyInstance) {
       return reply.status(409).send({ error: 'That value already exists' });
     }
     app.log.error(err);
-    return reply.status(500).send({ error: 'Something went wrong' });
+    // A missing table or column means the database is behind the code.
+    if (pgCode(err) === '42P01' || pgCode(err) === '42703') {
+      return reply.status(500).send({ error: 'The database is not up to date with this version of the app. Run pnpm db:migrate, then reload.' });
+    }
+    const cause = err instanceof Error ? err.message : String(err);
+    return reply.status(500).send({ error: opts.exposeErrors ? `Something went wrong: ${cause}` : 'Something went wrong' });
   });
 }
 
