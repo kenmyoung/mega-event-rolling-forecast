@@ -75,8 +75,8 @@ Each milestone ends with something running on real program data.
 | # | Milestone | Requirements | Exit check |
 |---|---|---|---|
 | 0 | **Calculation engine** (done) | §5, CAL-00, NFR-05, NFR-11 | Parity with v3 on all lines, items and dashboard figures |
-| 1 | **Foundations** (in review): repo CI, database schema, Entra sign-in, roles, audit log, program + venues + reference lists | PRG-01–04, NFR-01–04, INT-04 | A user signs in and sees only their program and venues |
-| 2 | Catalog and rate cards: catalog, versioned client rates, Excel import with load log, supplier rates, fallback margins | RCT-01–05, RCT-07, INT-01 | The v3 rate cards load through the importer with the same load log |
+| 1 | **Foundations** (done; Entra sign-in deferred until hosting): repo CI, database schema, Entra sign-in, roles, audit log, program + venues + reference lists | PRG-01–04, NFR-01–04, INT-04 | A user signs in and sees only their program and venues |
+| 2 | **Catalog and rate cards** (2a in review: data model, API, versioning; 2b next: Excel import): catalog, versioned client rates, Excel import with load log, supplier rates, fallback margins | RCT-01–05, RCT-07, INT-01 | The v3 rate cards load through the importer with the same load log |
 | 3 | Assumptions: versioning, preview, adopt | ASM-01–04, RPT-10 | Preview and adopt work end to end, as in the prototype |
 | 4 | Forecast lines and quantities for one venue | FCL-01–05 | One venue's print, labor and equipment rows priced live |
 | 5 | Commitments and POs by file import | CMT-01–04 | Forecast matches the workbook for the same data |
@@ -89,9 +89,9 @@ Later: risk and contingency workflow with approval thresholds, venue planning UI
 
 From §9.3 of the requirements, these affect milestones 1–5:
 
-1. Do client rates vary by region or venue? (affects the client-rate schema in milestone 2)
+1. Do client rates vary by region or venue? (affects the client-rate schema in milestone 2; for now one client rate per item per program)
 2. Which finance / ERP system issues POs, and what export does it offer? (milestone 5 import format)
-3. Who may adopt Proposed versions and mark rate cards Agreed? (milestone 3 permissions)
+3. Who may adopt Proposed versions and mark rate cards Agreed? (milestone 3 permissions; for now the Program Director and Finance lead hold `rates.manage`)
 4. Which rate applies where the two cards differ for the same code? (milestone 2 load rules)
 
 Calculation questions found while building the engine are in [CALCULATIONS.md](CALCULATIONS.md).

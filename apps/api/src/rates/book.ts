@@ -1,0 +1,162 @@
+// Reads a program's catalog and rate cards into the engine's shapes, and loads
+// engine-shaped rate data into the database (used by the seed, tests and the
+// rate-card importer).
+
+import { and, eq, inArray, isNull } from 'drizzle-orm';
+import {
+  resolveRates,
+  type Assumption,
+  type AssumptionSet,
+  type CatalogItem,
+  type ClientRate,
+  type MixComponent,
+  type MixProfile,
+  type Recipe,
+  type SupplierRate,
+} from '@rolling-forecast/engine';
+import type { Db } from '../db/client.js';
+import { assumptions, catalogItems, clientRates, mixComponents, mixProfiles, rateChanges, recipes, supplierRates, suppliers } from '../db/schema.js';
+
+export interface RateData {
+  assumptions: Assumption[];
+  catalog: CatalogItem[];
+  clientRates: ClientRate[];
+  supplierRates: SupplierRate[];
+  recipes: Recipe[];
+  mixes: MixProfile[];
+  mixComponents: MixComponent[];
+}
+
+const num = (v: string) => Number(v);
+/** Numbers go to Postgres as text so numeric columns keep every digit. */
+const dec = (v: number) => String(v);
+
+/** Loads the live (not deleted) rate data for a program, keyed by item code as the engine expects. */
+export async function readRateData(db: Db, programId: string) {
+  const live = <T extends { programId: any; deletedAt: any }>(t: T) => and(eq(t.programId, programId), isNull(t.deletedAt));
+  const [items, crs, sups, srs, rcs, mixes, asms] = await Promise.all([
+    db.select().from(catalogItems).where(live(catalogItems)),
+    db.select().from(clientRates).where(live(clientRates)),
+    db.select().from(suppliers).where(live(suppliers)),
+    db.select().from(supplierRates).where(live(supplierRates)),
+    db.select().from(recipes).where(live(recipes)),
+    db.select().from(mixProfiles).where(live(mixProfiles)),
+    db.select().from(assumptions).where(live(assumptions)),
+  ]);
+  const comps = mixes.length ? await db.select().from(mixComponents).where(inArray(mixComponents.mixId, mixes.map((m) => m.id))) : [];
+
+  const codeOf = new Map(items.map((i) => [i.id, i.code]));
+  const supplierName = new Map(sups.map((s) => [s.id, s.name]));
+  const mixCode = new Map(mixes.map((m) => [m.id, m.code]));
+
+  const data: RateData = {
+    assumptions: asms.map((a) => ({ id: a.key, version: a.versionNo, status: a.status as Assumption['status'], value: num(a.value) })),
+    catalog: items.map((i) => ({
+      code: i.code,
+      discipline: i.discipline,
+      description: i.description,
+      unit: i.unit,
+      side: i.side as CatalogItem['side'],
+      minHireDays: i.minHireDays,
+      fallbackMarginId: i.fallbackMarginKey,
+      variant: i.variant,
+      parentCode: i.parentCode,
+    })),
+    clientRates: crs
+      .filter((r) => codeOf.has(r.itemId))
+      .map((r) => ({ itemCode: codeOf.get(r.itemId)!, version: r.versionNo, lifecycle: r.lifecycle as ClientRate['lifecycle'], agreement: r.agreement as ClientRate['agreement'], rate: num(r.rate) })),
+    supplierRates: srs
+      .filter((r) => codeOf.has(r.itemId) && supplierName.has(r.supplierId))
+      .map((r) => ({ supplier: supplierName.get(r.supplierId)!, itemCode: codeOf.get(r.itemId)!, status: r.status as SupplierRate['status'], rate: num(r.rate), share: num(r.share) })),
+    recipes: rcs
+      .filter((r) => codeOf.has(r.clientItemId) && codeOf.has(r.componentItemId))
+      .map((r) => ({ clientItem: codeOf.get(r.clientItemId)!, component: codeOf.get(r.componentItemId)!, factor: num(r.factor) })),
+    mixes: mixes.map((m) => ({ code: m.code, description: m.description, unit: m.unit })),
+    mixComponents: comps
+      .filter((c) => codeOf.has(c.itemId))
+      .map((c) => ({ mixCode: mixCode.get(c.mixId)!, itemCode: codeOf.get(c.itemId)!, share: num(c.share) })),
+  };
+  return { data, rows: { items, clientRates: crs, suppliers: sups, supplierRates: srs, recipes: rcs, mixes, mixComponents: comps } };
+}
+
+/** Resolves every item and mix with the engine, in Active or preview mode. */
+export async function resolveProgramRates(db: Db, programId: string, set: AssumptionSet) {
+  const { data, rows } = await readRateData(db, programId);
+  const book = resolveRates({ ...data, assumptionSet: set });
+  return { book, data, rows };
+}
+
+const CHUNK = 500;
+async function insertChunked<T>(rows: T[], insert: (chunk: T[]) => Promise<unknown>) {
+  for (let i = 0; i < rows.length; i += CHUNK) await insert(rows.slice(i, i + CHUNK));
+}
+
+/**
+ * Loads engine-shaped rate data into an empty program as one recorded change.
+ * Run it inside a transaction.
+ */
+export async function loadRateData(tx: Db, programId: string, actorId: string | null, data: RateData, note = '') {
+  const by = { createdBy: actorId, updatedBy: actorId };
+  const [change] = await tx
+    .insert(rateChanges)
+    .values({ programId, kind: 'load', note, itemCount: data.catalog.length, detail: { clientRates: data.clientRates.length, supplierRates: data.supplierRates.length }, createdBy: actorId })
+    .returning();
+
+  await insertChunked(data.assumptions, (c) =>
+    tx.insert(assumptions).values(
+      c.map((a) => ({
+        programId, key: a.id, versionNo: a.version, status: a.status, value: dec(a.value),
+        driverType: a.driverType ?? '', description: a.description ?? '', unit: a.unit ?? '', confidence: a.confidence ?? '', owner: a.owner ?? '', ...by,
+      })),
+    ),
+  );
+
+  const itemId = new Map<string, string>();
+  const seen = new Set<string>();
+  const catalog = data.catalog.filter((i) => (seen.has(i.code) ? false : (seen.add(i.code), true)));
+  await insertChunked(catalog, async (c) => {
+    const rows = await tx
+      .insert(catalogItems)
+      .values(
+        c.map((i) => ({
+          programId, code: i.code, discipline: i.discipline, description: i.description ?? '', unit: i.unit, side: i.side,
+          minHireDays: i.minHireDays, fallbackMarginKey: i.fallbackMarginId, variant: i.variant ?? '', parentCode: i.parentCode ?? '', ...by,
+        })),
+      )
+      .returning({ id: catalogItems.id, code: catalogItems.code });
+    for (const r of rows) itemId.set(r.code, r.id);
+  });
+  const idFor = (code: string) => {
+    const id = itemId.get(code);
+    if (!id) throw new Error(`Unknown catalog item ${code}`);
+    return id;
+  };
+
+  await insertChunked(data.clientRates, (c) =>
+    tx.insert(clientRates).values(
+      c.map((r) => ({ programId, itemId: idFor(r.itemCode), versionNo: r.version, lifecycle: r.lifecycle, agreement: r.agreement, rate: dec(r.rate), changeId: change!.id, ...by })),
+    ),
+  );
+
+  const supplierId = new Map<string, string>();
+  for (const name of new Set(data.supplierRates.map((s) => s.supplier))) {
+    const [s] = await tx.insert(suppliers).values({ programId, name, ...by }).returning();
+    supplierId.set(name, s!.id);
+  }
+  await insertChunked(data.supplierRates, (c) =>
+    tx.insert(supplierRates).values(
+      c.map((r) => ({ programId, supplierId: supplierId.get(r.supplier)!, itemId: idFor(r.itemCode), status: r.status, rate: dec(r.rate), share: dec(r.share), ...by })),
+    ),
+  );
+
+  await insertChunked(data.recipes, (c) =>
+    tx.insert(recipes).values(c.map((r) => ({ programId, clientItemId: idFor(r.clientItem), componentItemId: idFor(r.component), factor: dec(r.factor), ...by }))),
+  );
+
+  for (const m of data.mixes) {
+    const [mix] = await tx.insert(mixProfiles).values({ programId, code: m.code, description: m.description ?? '', unit: m.unit ?? '', ...by }).returning();
+    const comps = data.mixComponents.filter((c) => c.mixCode === m.code);
+    if (comps.length) await tx.insert(mixComponents).values(comps.map((c) => ({ mixId: mix!.id, itemId: idFor(c.itemCode), share: dec(c.share) })));
+  }
+  return { changeId: change!.id, items: itemId.size };
+}
