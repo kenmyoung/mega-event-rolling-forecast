@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 import { eq } from 'drizzle-orm';
 import { config } from '../config.js';
 import { loadForecastData } from '../forecast/lines-data.js';
+import { loadRiskData } from '../forecast/risks-data.js';
 import { loadRateData } from '../rates/book.js';
 import { createDb, type Db } from './client.js';
 import { programMembers, programs, referenceItems, users, venues } from './schema.js';
@@ -26,7 +27,7 @@ export async function seedDemo(db: Db, file = new URL('../../seed/demo.json', im
   const p = data.program;
   const [program] = await db
     .insert(programs)
-    .values({ ...p, phasingStart: `${p.phasingStart}-01`, contingencyBudget: String(p.contingencyBudget), managementReservePct: String(p.managementReservePct), createdBy: ids.admin })
+    .values({ ...p, phasingStart: `${p.phasingStart}-01`, contingencyBudget: String(p.contingencyBudget), managementReservePct: String(p.managementReservePct), drawdownApprovalThreshold: String(p.drawdownApprovalThreshold ?? 0), createdBy: ids.admin })
     .returning();
   for (const m of data.members) await db.insert(programMembers).values({ programId: program!.id, userId: ids[m.user]!, role: m.role });
   for (const v of data.venues) {
@@ -47,6 +48,7 @@ export async function seedDemo(db: Db, file = new URL('../../seed/demo.json', im
   }
   if (data.rates) await loadRateData(db, program!.id, ids.admin ?? null, data.rates, 'Demo rate cards');
   if (data.forecast) await loadForecastData(db, program!.id, ids.admin ?? null, data.forecast);
+  if (data.forecast?.risks) await loadRiskData(db, program!.id, ids.admin ?? null, { risks: data.forecast.risks, drawdowns: data.forecast.drawdowns ?? [] });
   return { skipped: false, programId: program!.id };
 }
 

@@ -59,6 +59,8 @@ export const programs = pgTable(
     bands: jsonb('bands').notNull(),
     /** Quantity tiers a venue plan moves its rows to on submit and on client sign-off. */
     venuePlanTiers: jsonb('venue_plan_tiers').notNull().default({}),
+    /** Contingency drawdowns above this amount need approval by someone other than the requester (RSK-04). */
+    drawdownApprovalThreshold: numeric('drawdown_approval_threshold', { precision: 18, scale: 2 }).notNull().default('0'),
     ...audited(),
   },
   (t) => [uniqueIndex('programs_code_live').on(t.code).where(sql`${t.deletedAt} is null`)],
@@ -451,4 +453,51 @@ export const snapshots = pgTable(
     index('snapshots_program').on(t.programId, t.takenAt),
     uniqueIndex('snapshots_month_end').on(t.programId, t.period).where(sql`${t.kind} = 'month_end'`),
   ],
+);
+
+/** Risk register (RSK-01): probability and a three-point impact, priced by PERT. */
+export const risks = pgTable(
+  'risks',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    programId: uuid('program_id').notNull().references(() => programs.id),
+    code: text('code').notNull(),
+    title: text('title').notNull(),
+    /** Open | Occurred | Closed. Only Open risks count towards exposure. */
+    status: text('status').notNull().default('Open'),
+    probability: numeric('probability', { precision: 9, scale: 6 }).notNull(),
+    minImpact: numeric('min_impact', { precision: 18, scale: 2 }).notNull(),
+    likelyImpact: numeric('likely_impact', { precision: 18, scale: 2 }).notNull(),
+    maxImpact: numeric('max_impact', { precision: 18, scale: 2 }).notNull(),
+    owner: text('owner').notNull().default(''),
+    lineId: uuid('line_id').references(() => forecastLines.id),
+    trigger: text('trigger').notNull().default(''),
+    response: text('response').notNull().default(''),
+    ...audited(),
+  },
+  (t) => [uniqueIndex('risks_code_live').on(t.programId, t.code).where(sql`${t.deletedAt} is null`), index('risks_program').on(t.programId)],
+);
+
+/**
+ * Contingency drawdowns (RSK-02, RSK-04). Only Approved drawdowns count as
+ * drawn. Small ones are approved on entry; larger ones wait for an approver.
+ */
+export const contingencyDrawdowns = pgTable(
+  'contingency_drawdowns',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    programId: uuid('program_id').notNull().references(() => programs.id),
+    riskId: uuid('risk_id').notNull().references(() => risks.id),
+    lineId: uuid('line_id').notNull().references(() => forecastLines.id),
+    amount: numeric('amount', { precision: 18, scale: 2 }).notNull(),
+    date: date('date').notNull(),
+    note: text('note').notNull().default(''),
+    /** Pending | Approved | Rejected */
+    status: text('status').notNull(),
+    decidedBy: uuid('decided_by').references(() => users.id),
+    decidedAt: timestamp('decided_at', { withTimezone: true }),
+    decisionNote: text('decision_note').notNull().default(''),
+    ...audited(),
+  },
+  (t) => [index('drawdowns_program').on(t.programId), index('drawdowns_risk').on(t.riskId)],
 );

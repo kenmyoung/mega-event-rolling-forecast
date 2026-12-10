@@ -50,6 +50,7 @@ export const programCreateSchema = z.object({
   executivesSeeCosts: z.boolean().default(false),
   bands: bandsSchema,
   /** Tiers a venue plan moves rows to. Unset means the 2nd and 3rd quantity tiers. */
+  drawdownApprovalThreshold: z.number().min(0).default(0),
   venuePlanTiers: z.object({ submitted: z.string().trim().min(1).optional(), signedOff: z.string().trim().min(1).optional() }).default({}),
 });
 export type ProgramCreate = z.infer<typeof programCreateSchema>;
@@ -413,3 +414,37 @@ export const recordImportMappingSchema = z.object({
   note: z.string().trim().max(1000).default(''),
 });
 export type RecordImportMapping = z.infer<typeof recordImportMappingSchema>;
+
+// ---- Risk and contingency (RSK-01 to RSK-04) ----
+
+export const RISK_STATUSES = ['Open', 'Occurred', 'Closed'] as const;
+const impact = z.number().finite().min(0).max(1e12);
+
+const riskFields = z.object({
+  title: z.string().trim().min(1).max(200),
+  status: z.enum(RISK_STATUSES).default('Open'),
+  probability: z.number().min(0).max(1),
+  min: impact,
+  mostLikely: impact,
+  max: impact,
+  owner: z.string().trim().max(100).default(''),
+  lineId: z.string().uuid().nullable().default(null),
+  trigger: z.string().trim().max(1000).default(''),
+  response: z.string().trim().max(1000).default(''),
+});
+const ordered = (r: { min?: number; mostLikely?: number; max?: number }) =>
+  r.min === undefined || r.mostLikely === undefined || r.max === undefined || (r.min <= r.mostLikely && r.mostLikely <= r.max);
+const orderMsg = { message: 'Impacts must run minimum ≤ most likely ≤ maximum', path: ['mostLikely'] };
+
+export const riskCreateSchema = riskFields.extend({ code }).refine(ordered, orderMsg);
+export const riskUpdateSchema = riskFields.partial().extend({ version: z.number().int() });
+export { ordered as impactsOrdered };
+
+export const drawdownCreateSchema = z.object({
+  riskId: z.string().uuid(),
+  lineId: z.string().uuid(),
+  amount: z.number().finite().positive().max(1e12),
+  date: isoDate,
+  note: z.string().trim().max(1000).default(''),
+});
+export const drawdownDecisionSchema = z.object({ version: z.number().int(), note: z.string().trim().max(1000).default('') });

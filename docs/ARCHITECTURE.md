@@ -83,7 +83,9 @@ Each milestone ends with something running on real program data.
 | 6 | **Cockpit: KPIs, ladders, grids, breakdowns, model health** (web app, cockpit, lines, line detail and assumptions; screens built as the prototype shows them, to be refined after the app works end to end) | RPT-01–05, RPT-09 | The prototype's cockpit, on live data |
 | 7 | **Snapshots and bridge** (done; see SNAPSHOTS.md) | SNP-01–02, RPT-06 | Month-on-month bridge reconciles to GP EAC |
 
-Later: risk and contingency workflow with approval thresholds, venue planning UI and roll-up, schedule-based phasing, price / volume bridge, finance connector.
+Done after milestone 7: risk and contingency workflow with an approval threshold (RISKS.md), venue plans (VENUE_PLANS.md).
+
+Later: delegation-of-authority matrix, venue planning roll-up, schedule-based phasing, price / volume bridge, finance connector.
 
 ## Open questions that block early milestones
 

@@ -2,7 +2,7 @@
 // are keyed by program and by Active / preview.
 
 import { useQuery } from '@tanstack/react-query';
-import { api, type Cockpit, type Line, type LineDetail, type Me, type CatalogItem, type CompareLevel, type CompareResult, type Snapshot, type MixProfile, type Program, type ReferenceItem, type Venue, type VenuePlan } from './api';
+import { api, type Cockpit, type Line, type LineDetail, type Me, type CatalogItem, type Contingency, type Drawdown, type RiskRow, type CompareLevel, type CompareResult, type Snapshot, type MixProfile, type Program, type ReferenceItem, type Venue, type VenuePlan } from './api';
 
 export const useMe = () => useQuery({ queryKey: ['me'], queryFn: () => api<Me>('/me'), retry: false });
 export const usePrograms = (enabled = true) => useQuery({ queryKey: ['programs'], queryFn: () => api<Program[]>('/programs'), enabled });
@@ -43,3 +43,10 @@ export const useCompare = (programId: string, from: string | undefined, to: stri
     queryFn: () => api<CompareResult>(`/programs/${programId}/snapshots/compare?from=${from}&to=${to}&level=${level}`),
     placeholderData: (prev) => prev,
   });
+
+export const useRisks = (programId: string) => useQuery({ queryKey: ['risks', programId], queryFn: () => api<RiskRow[]>(`/programs/${programId}/risks`) });
+export const useDrawdowns = (programId: string) => useQuery({ queryKey: ['drawdowns', programId], queryFn: () => api<Drawdown[]>(`/programs/${programId}/drawdowns`) });
+export const useContingency = (programId: string) => useQuery({ queryKey: ['contingency', programId], queryFn: () => api<Contingency>(`/programs/${programId}/contingency`) });
+
+/** Query keys whose data changes when risks or drawdowns change. */
+export const RISK_KEYS = ['risks', 'drawdowns', 'contingency', 'cockpit', 'compare'];

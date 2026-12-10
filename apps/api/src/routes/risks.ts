@@ -1,0 +1,247 @@
+// Risk register and contingency (RSK-01 to RSK-04). Everything here carries
+// internal amounts, so every route needs costs.view.
+//
+// Drawdowns at or below the program's approval threshold are approved on
+// entry. Above it they wait for someone with contingency.approve who did
+// not request it. Only approved drawdowns count as drawn.
+
+import { and, asc, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
+import type { FastifyInstance } from 'fastify';
+import { can, deleteSchema, drawdownCreateSchema, drawdownDecisionSchema, impactsOrdered, riskCreateSchema, riskUpdateSchema, type Principal } from '@rolling-forecast/domain';
+import { calculateProgram, pert } from '@rolling-forecast/engine';
+import { audit, businessFields } from '../audit.js';
+import { principalFor } from '../auth.js';
+import type { Db } from '../db/client.js';
+import { contingencyDrawdowns, forecastLines, programs, risks, users } from '../db/schema.js';
+import { loadProgramInput } from '../forecast/input.js';
+import { conflict, forbidden, HttpError, notFound } from '../http.js';
+
+type RiskRow = typeof risks.$inferSelect;
+type DrawRow = typeof contingencyDrawdowns.$inferSelect;
+const badRequest = (m: string) => new HttpError(400, m);
+const stale = (what: string) => conflict(`This ${what} was changed by someone else. Reload and try again.`);
+
+function riskView(r: RiskRow, lineCode: Map<string, string>, draws: DrawRow[]) {
+  const impacts = { min: Number(r.minImpact), mostLikely: Number(r.likelyImpact), max: Number(r.maxImpact) };
+  const probability = Number(r.probability);
+  const p = pert({ id: r.code, status: 'Open', probability, ...impacts });
+  const mine = draws.filter((d) => d.riskId === r.id);
+  return {
+    id: r.id, code: r.code, title: r.title, status: r.status, probability, ...impacts, owner: r.owner,
+    lineId: r.lineId, lineCode: r.lineId ? (lineCode.get(r.lineId) ?? null) : null, trigger: r.trigger, response: r.response, version: r.version,
+    pert: p,
+    /** Probability × PERT, counted in exposure while Open. */
+    expected: probability * p,
+    drawn: mine.filter((d) => d.status === 'Approved').reduce((s, d) => s + Number(d.amount), 0),
+    pending: mine.filter((d) => d.status === 'Pending').reduce((s, d) => s + Number(d.amount), 0),
+  };
+}
+
+export function riskRoutes(app: FastifyInstance, db: Db) {
+  async function viewer(req: Parameters<typeof principalFor>[1], programId: string) {
+    const who = await principalFor(db, req, programId);
+    if (!can(who, 'costs.view')) throw forbidden();
+    return who;
+  }
+
+  async function lineCodes(programId: string) {
+    const rows = await db.select({ id: forecastLines.id, code: forecastLines.code, deletedAt: forecastLines.deletedAt }).from(forecastLines).where(eq(forecastLines.programId, programId));
+    return { code: new Map(rows.map((l) => [l.id, l.code])), live: new Set(rows.filter((l) => !l.deletedAt).map((l) => l.id)) };
+  }
+
+  async function liveDraws(programId: string) {
+    return db.select().from(contingencyDrawdowns).where(and(eq(contingencyDrawdowns.programId, programId), isNull(contingencyDrawdowns.deletedAt)));
+  }
+
+  // ------------------------------------------------------------------ risks
+
+  app.get('/programs/:programId/risks', async (req) => {
+    const { programId } = req.params as { programId: string };
+    await viewer(req, programId);
+    const [rows, lines, draws] = await Promise.all([
+      db.select().from(risks).where(and(eq(risks.programId, programId), isNull(risks.deletedAt))).orderBy(asc(risks.code)),
+      lineCodes(programId),
+      liveDraws(programId),
+    ]);
+    return rows.map((r) => riskView(r, lines.code, draws));
+  });
+
+  app.post('/programs/:programId/risks', async (req, reply) => {
+    const { programId } = req.params as { programId: string };
+    const who = await principalFor(db, req, programId);
+    if (!can(who, 'risks.manage')) throw forbidden();
+    const b = riskCreateSchema.parse(req.body);
+    const lines = await lineCodes(programId);
+    if (b.lineId && !lines.live.has(b.lineId)) throw badRequest('Unknown line');
+    const created = await db.transaction(async (tx) => {
+      const [r] = await tx
+        .insert(risks)
+        .values({
+          programId, code: b.code, title: b.title, status: b.status, probability: String(b.probability), minImpact: String(b.min), likelyImpact: String(b.mostLikely), maxImpact: String(b.max),
+          owner: b.owner, lineId: b.lineId, trigger: b.trigger, response: b.response, createdBy: who.userId, updatedBy: who.userId,
+        })
+        .returning();
+      await audit(tx as Db, { programId, actorId: who.userId, entity: 'risk', entityId: r!.id, action: 'create', after: businessFields(r!) });
+      return r!;
+    });
+    reply.status(201);
+    return riskView(created, lines.code, []);
+  });
+
+  app.patch('/programs/:programId/risks/:riskId', async (req) => {
+    const { programId, riskId } = req.params as { programId: string; riskId: string };
+    const who = await principalFor(db, req, programId);
+    if (!can(who, 'risks.manage')) throw forbidden();
+    const { version, min, mostLikely, max, probability, ...rest } = riskUpdateSchema.parse(req.body);
+    const [before] = await db.select().from(risks).where(and(eq(risks.id, riskId), eq(risks.programId, programId), isNull(risks.deletedAt)));
+    if (!before) throw notFound('Risk not found');
+    const merged = { min: min ?? Number(before.minImpact), mostLikely: mostLikely ?? Number(before.likelyImpact), max: max ?? Number(before.maxImpact) };
+    if (!impactsOrdered(merged)) throw badRequest('Impacts must run minimum ≤ most likely ≤ maximum');
+    const lines = await lineCodes(programId);
+    if (rest.lineId && !lines.live.has(rest.lineId)) throw badRequest('Unknown line');
+    const changes: Partial<typeof risks.$inferInsert> = { ...rest };
+    if (min !== undefined) changes.minImpact = String(min);
+    if (mostLikely !== undefined) changes.likelyImpact = String(mostLikely);
+    if (max !== undefined) changes.maxImpact = String(max);
+    if (probability !== undefined) changes.probability = String(probability);
+    const after = await db.transaction(async (tx) => {
+      const [a] = await tx
+        .update(risks)
+        .set({ ...changes, version: sql`${risks.version} + 1`, updatedAt: new Date(), updatedBy: who.userId })
+        .where(and(eq(risks.id, riskId), eq(risks.version, version)))
+        .returning();
+      if (!a) throw stale('risk');
+      await audit(tx as Db, { programId, actorId: who.userId, entity: 'risk', entityId: riskId, action: 'update', before: businessFields(before), after: businessFields(a) });
+      return a;
+    });
+    return riskView(after, lines.code, await liveDraws(programId));
+  });
+
+  app.delete('/programs/:programId/risks/:riskId', async (req) => {
+    const { programId, riskId } = req.params as { programId: string; riskId: string };
+    const who = await principalFor(db, req, programId);
+    if (!can(who, 'risks.manage')) throw forbidden();
+    const { reason, version } = deleteSchema.parse(req.body);
+    const draws = (await liveDraws(programId)).filter((d) => d.riskId === riskId && d.status !== 'Rejected');
+    if (draws.length) throw conflict('This risk has contingency drawn against it. Close it instead of deleting it.');
+    await db.transaction(async (tx) => {
+      const [a] = await tx
+        .update(risks)
+        .set({ deletedAt: new Date(), deletedBy: who.userId, deleteReason: reason, version: sql`${risks.version} + 1` })
+        .where(and(eq(risks.id, riskId), eq(risks.programId, programId), eq(risks.version, version), isNull(risks.deletedAt)))
+        .returning();
+      if (!a) throw stale('risk');
+      await audit(tx as Db, { programId, actorId: who.userId, entity: 'risk', entityId: riskId, action: 'delete', after: { reason } });
+    });
+    return { ok: true };
+  });
+
+  // -------------------------------------------------------------- drawdowns
+
+  app.get('/programs/:programId/drawdowns', async (req) => {
+    const { programId } = req.params as { programId: string };
+    const who = await viewer(req, programId);
+    const [rows, lines, riskRows] = await Promise.all([
+      db.select().from(contingencyDrawdowns).where(and(eq(contingencyDrawdowns.programId, programId), isNull(contingencyDrawdowns.deletedAt))).orderBy(desc(contingencyDrawdowns.date), desc(contingencyDrawdowns.createdAt)),
+      lineCodes(programId),
+      db.select({ id: risks.id, code: risks.code, title: risks.title }).from(risks).where(eq(risks.programId, programId)),
+    ]);
+    const people = [...new Set(rows.flatMap((d) => [d.createdBy, d.decidedBy]).filter((x): x is string => !!x))];
+    const names = people.length ? await db.select({ id: users.id, name: users.displayName }).from(users).where(inArray(users.id, people)) : [];
+    const nameOf = new Map(names.map((u) => [u.id, u.name]));
+    const riskOf = new Map(riskRows.map((r) => [r.id, r]));
+    return rows.map((d) => drawView(d, who, { lineCode: lines.code.get(d.lineId) ?? '', risk: riskOf.get(d.riskId), nameOf }));
+  });
+
+  function drawView(d: DrawRow, who: Principal, ctx: { lineCode: string; risk?: { code: string; title: string }; nameOf: Map<string, string> }) {
+    return {
+      id: d.id, riskId: d.riskId, riskCode: ctx.risk?.code ?? '', riskTitle: ctx.risk?.title ?? '', lineId: d.lineId, lineCode: ctx.lineCode,
+      amount: Number(d.amount), date: d.date, note: d.note, status: d.status, version: d.version,
+      requestedByName: d.createdBy ? (ctx.nameOf.get(d.createdBy) ?? '') : '', decidedByName: d.decidedBy ? (ctx.nameOf.get(d.decidedBy) ?? '') : '',
+      decidedAt: d.decidedAt, decisionNote: d.decisionNote,
+      canDecide: d.status === 'Pending' && can(who, 'contingency.approve') && d.createdBy !== who.userId,
+    };
+  }
+
+  app.post('/programs/:programId/drawdowns', async (req, reply) => {
+    const { programId } = req.params as { programId: string };
+    const who = await principalFor(db, req, programId);
+    if (!can(who, 'contingency.draw')) throw forbidden();
+    const b = drawdownCreateSchema.parse(req.body);
+    const [[risk], lines, [program]] = await Promise.all([
+      db.select().from(risks).where(and(eq(risks.id, b.riskId), eq(risks.programId, programId), isNull(risks.deletedAt))),
+      lineCodes(programId),
+      db.select({ threshold: programs.drawdownApprovalThreshold }).from(programs).where(eq(programs.id, programId)),
+    ]);
+    if (!risk) throw badRequest('Unknown risk');
+    if (risk.status === 'Closed') throw badRequest('This risk is closed');
+    if (!lines.live.has(b.lineId)) throw badRequest('Unknown line');
+    const threshold = Number(program?.threshold ?? 0);
+    const auto = b.amount <= threshold;
+    const created = await db.transaction(async (tx) => {
+      const [d] = await tx
+        .insert(contingencyDrawdowns)
+        .values({
+          programId, riskId: b.riskId, lineId: b.lineId, amount: String(b.amount), date: b.date, note: b.note,
+          status: auto ? 'Approved' : 'Pending', decidedBy: auto ? who.userId : null, decidedAt: auto ? new Date() : null,
+          decisionNote: auto ? 'Within the approval threshold' : '', createdBy: who.userId, updatedBy: who.userId,
+        })
+        .returning();
+      await audit(tx as Db, { programId, actorId: who.userId, entity: 'drawdown', entityId: d!.id, action: 'create', after: businessFields(d!) });
+      return d!;
+    });
+    reply.status(201);
+    const [me] = await db.select({ name: users.displayName }).from(users).where(eq(users.id, who.userId));
+    return drawView(created, who, { lineCode: lines.code.get(b.lineId) ?? '', risk, nameOf: new Map([[who.userId, me?.name ?? '']]) });
+  });
+
+  for (const [step, status] of [['approve', 'Approved'], ['reject', 'Rejected']] as const) {
+    app.post(`/programs/:programId/drawdowns/:drawdownId/${step}`, async (req) => {
+      const { programId, drawdownId } = req.params as { programId: string; drawdownId: string };
+      const who = await principalFor(db, req, programId);
+      if (!can(who, 'contingency.approve')) throw forbidden();
+      const { version, note } = drawdownDecisionSchema.parse(req.body);
+      const [before] = await db.select().from(contingencyDrawdowns).where(and(eq(contingencyDrawdowns.id, drawdownId), eq(contingencyDrawdowns.programId, programId), isNull(contingencyDrawdowns.deletedAt)));
+      if (!before) throw notFound('Drawdown not found');
+      if (before.status !== 'Pending') throw conflict(`This drawdown is already ${before.status.toLowerCase()}.`);
+      if (before.createdBy === who.userId) throw forbidden('You cannot decide on a drawdown you requested');
+      return db.transaction(async (tx) => {
+        const [a] = await tx
+          .update(contingencyDrawdowns)
+          .set({ status, decidedBy: who.userId, decidedAt: new Date(), decisionNote: note, version: sql`${contingencyDrawdowns.version} + 1`, updatedAt: new Date(), updatedBy: who.userId })
+          .where(and(eq(contingencyDrawdowns.id, drawdownId), eq(contingencyDrawdowns.version, version)))
+          .returning();
+        if (!a) throw stale('drawdown');
+        await audit(tx as Db, { programId, actorId: who.userId, entity: 'drawdown', entityId: drawdownId, action: 'update', before: businessFields(before), after: businessFields(a) });
+        return { id: a.id, status: a.status, version: a.version };
+      });
+    });
+  }
+
+  // ----------------------------------------------------------- contingency
+
+  /** The contingency panel (RSK-03) and open-risk exposure, from the engine. */
+  app.get('/programs/:programId/contingency', async (req) => {
+    const { programId } = req.params as { programId: string };
+    await viewer(req, programId);
+    const [input, draws, [program]] = await Promise.all([
+      loadProgramInput(db, programId, 'active'),
+      liveDraws(programId),
+      db.select({ threshold: programs.drawdownApprovalThreshold }).from(programs).where(eq(programs.id, programId)),
+    ]);
+    const r = calculateProgram(input);
+    const pending = draws.filter((d) => d.status === 'Pending');
+    return {
+      currency: input.settings.currency,
+      ...r.contingency,
+      approvalThreshold: Number(program?.threshold ?? 0),
+      pendingAmount: pending.reduce((s, d) => s + Number(d.amount), 0),
+      pendingCount: pending.length,
+      exposure: { expected: r.atCompletion.expected.openRisk, downside: r.atCompletion.downside.openRisk, upside: r.atCompletion.upside.openRisk },
+      managementReserve: r.atCompletion.expected.managementReserve,
+      grossProfit: r.kpis.grossProfit,
+      riskAdjustedGp: r.atCompletion.expected.riskAdjustedGp,
+      riskAdjustedGpPct: r.atCompletion.expected.riskAdjustedGpPct,
+    };
+  });
+}

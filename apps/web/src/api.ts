@@ -320,3 +320,63 @@ export interface CompareResult {
   }[];
   bridge: import('./bridge').BridgeData;
 }
+
+// ---- Risk and contingency ----
+
+export interface RiskRow {
+  id: string;
+  code: string;
+  title: string;
+  status: 'Open' | 'Occurred' | 'Closed';
+  probability: number;
+  min: number;
+  mostLikely: number;
+  max: number;
+  owner: string;
+  lineId: string | null;
+  lineCode: string | null;
+  trigger: string;
+  response: string;
+  version: number;
+  pert: number;
+  expected: number;
+  drawn: number;
+  pending: number;
+}
+
+export interface Drawdown {
+  id: string;
+  riskId: string;
+  riskCode: string;
+  riskTitle: string;
+  lineId: string;
+  lineCode: string;
+  amount: number;
+  date: string;
+  note: string;
+  status: 'Pending' | 'Approved' | 'Rejected';
+  version: number;
+  requestedByName: string;
+  decidedByName: string;
+  decidedAt: string | null;
+  decisionNote: string;
+  canDecide: boolean;
+}
+
+export interface Contingency {
+  currency: string;
+  budget: number;
+  drawn: number;
+  remaining: number;
+  requiredForOpenRisks: number;
+  surplus: number;
+  openRisks: number;
+  approvalThreshold: number;
+  pendingAmount: number;
+  pendingCount: number;
+  exposure: { expected: number; downside: number; upside: number };
+  managementReserve: number;
+  grossProfit: number;
+  riskAdjustedGp: number;
+  riskAdjustedGpPct: number;
+}

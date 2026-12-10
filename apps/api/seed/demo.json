@@ -625,6 +625,31 @@
         "days": 3,
         "tier": "Design estimate"
       }
-    ]
+    ],
+    "risks": [
+      {
+        "id": "R-001",
+        "status": "Open",
+        "probability": 0.3,
+        "min": 5000,
+        "mostLikely": 12000,
+        "max": 30000,
+        "title": "Late venue access compresses install",
+        "owner": "Pat Production",
+        "lineId": "L-002"
+      },
+      {
+        "id": "R-002",
+        "status": "Open",
+        "probability": 0.2,
+        "min": 2000,
+        "mostLikely": 6000,
+        "max": 15000,
+        "title": "Reprint after artwork change",
+        "owner": "Pat Production",
+        "lineId": "L-001"
+      }
+    ],
+    "drawdowns": []
   }
 }

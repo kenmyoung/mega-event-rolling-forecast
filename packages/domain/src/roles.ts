@@ -45,13 +45,19 @@ export type Capability =
   /** Record client commitments, purchase orders and supplier invoices, by hand or by file. */
   | 'commitments.manage'
   /** Take an on-demand snapshot of the forecast. Month-end snapshots are taken automatically. */
-  | 'snapshots.take';
+  | 'snapshots.take'
+  /** Maintain the risk register. */
+  | 'risks.manage'
+  /** Log contingency drawdowns. Above the program's threshold they wait for approval. */
+  | 'contingency.draw'
+  /** Approve or reject drawdowns above the threshold (never one's own). */
+  | 'contingency.approve';
 
 const MATRIX: Record<Role, Capability[]> = {
-  steering_committee: ['program.read', 'program.manage', 'costs.view', 'assumptions.adopt'],
-  program_director: ['program.read', 'program.manage', 'venues.manage', 'reference.manage', 'members.manage', 'costs.view', 'rates.manage', 'assumptions.propose', 'assumptions.adopt', 'lines.manage', 'quantities.edit', 'commitments.manage', 'snapshots.take'],
-  finance_lead: ['program.read', 'costs.view', 'rates.manage', 'assumptions.propose', 'assumptions.adopt', 'lines.manage', 'quantities.edit', 'commitments.manage', 'snapshots.take'],
-  area_manager: ['program.read', 'costs.view', 'assumptions.propose', 'lines.manage', 'quantities.edit'],
+  steering_committee: ['program.read', 'program.manage', 'costs.view', 'assumptions.adopt', 'contingency.approve'],
+  program_director: ['program.read', 'program.manage', 'venues.manage', 'reference.manage', 'members.manage', 'costs.view', 'rates.manage', 'assumptions.propose', 'assumptions.adopt', 'lines.manage', 'quantities.edit', 'commitments.manage', 'snapshots.take', 'risks.manage', 'contingency.draw', 'contingency.approve'],
+  finance_lead: ['program.read', 'costs.view', 'rates.manage', 'assumptions.propose', 'assumptions.adopt', 'lines.manage', 'quantities.edit', 'commitments.manage', 'snapshots.take', 'risks.manage', 'contingency.draw'],
+  area_manager: ['program.read', 'costs.view', 'assumptions.propose', 'lines.manage', 'quantities.edit', 'risks.manage'],
   venue_cluster_manager: ['program.read', 'quantities.edit'],
   installation_manager: ['program.read', 'quantities.edit'],
   executive_viewer: ['program.read'],
@@ -69,6 +75,7 @@ export interface Principal {
 export const CAPABILITIES: readonly Capability[] = [
   'program.read', 'program.manage', 'venues.manage', 'reference.manage', 'members.manage', 'costs.view', 'rates.manage',
   'assumptions.propose', 'assumptions.adopt', 'lines.manage', 'quantities.edit', 'commitments.manage', 'snapshots.take',
+  'risks.manage', 'contingency.draw', 'contingency.approve',
 ];
 
 /** Everything the user may do in the program, for showing and hiding controls. The API still checks every call. */

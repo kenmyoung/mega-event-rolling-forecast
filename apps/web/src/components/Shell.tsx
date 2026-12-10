@@ -40,9 +40,10 @@ export function Shell() {
     { to: '/p/$programId/lines' as const, label: 'Forecast lines', show: true, active: path.includes('/lines') },
     { to: '/p/$programId/assumptions' as const, label: 'Assumptions', show: can('costs.view'), active: path.endsWith('/assumptions'), badge: proposals },
     { to: '/p/$programId/venues' as const, label: 'Venue plans', show: true, active: path.includes('/venues') },
+    { to: '/p/$programId/risks' as const, label: 'Risk & contingency', show: can('costs.view'), active: path.endsWith('/risks') },
     { to: '/p/$programId/snapshots' as const, label: 'Snapshots', show: can('costs.view'), active: path.endsWith('/snapshots') },
   ];
-  const soon = can('costs.view') ? ['Risk & contingency', 'Rate cards'] : [];
+  const soon = can('costs.view') ? ['Rate cards'] : [];
 
   async function signOut() {
     await api('/auth/logout', { method: 'POST' }).catch(() => undefined);
