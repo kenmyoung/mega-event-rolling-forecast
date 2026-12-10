@@ -40,6 +40,9 @@ const isRecordKind = (k: string): k is RecordImportMapping['kind'] => (RECORD_IM
 const capabilityFor = (kind: string): Capability[] => (kind === 'rate_card' ? ['rates.manage'] : ['commitments.manage', 'costs.view']);
 const mayImport = (who: Principal, kind: string) => capabilityFor(kind).every((c) => can(who, c));
 
+const recordFields = (kind: RecordImportMapping['kind']) =>
+  Object.entries(RECORD_FIELDS[kind]).map(([field, spec]) => ({ field, type: spec.type, required: !!spec.required, choices: spec.choices ?? null }));
+
 const summaryOf = (r: ImportRow) => ({
   id: r.id,
   kind: r.kind,
@@ -175,8 +178,7 @@ export function importRoutes(app: FastifyInstance, db: Db) {
       .values({ programId, kind, fileName, sha256: createHash('sha256').update(req.body as Buffer).digest('hex'), status: 'uploaded', sheets, createdBy: who.userId, updatedBy: who.userId })
       .returning();
     reply.status(201);
-    const fields = Object.entries(RECORD_FIELDS[kind]).map(([field, spec]) => ({ field, type: spec.type, required: !!spec.required, choices: spec.choices ?? null }));
-    return { ...summaryOf(row!), sheets: describeSheets(sheets), fields, suggestedMapping: await suggestRecordMapping(programId, kind, sheets) };
+    return { ...summaryOf(row!), sheets: describeSheets(sheets), fields: recordFields(kind), suggestedMapping: await suggestRecordMapping(programId, kind, sheets) };
   });
 
   /** Add another workbook to an import, e.g. a second card checked against the first. Clears any preview. */
@@ -212,7 +214,16 @@ export function importRoutes(app: FastifyInstance, db: Db) {
   app.get('/programs/:programId/imports/:importId', async (req) => {
     const { programId, importId } = req.params as { programId: string; importId: string };
     const { row } = await load(req, programId, importId);
-    return row.plan ? previewOf(row) : { ...summaryOf(row), sheets: describeSheets(row.sheets as Sheet[]) };
+    const sheets = row.sheets as Sheet[];
+    // Enough to resume work on an import: its sheets, the fields a record kind
+    // understands, and the mapping last used or the one suggested from history.
+    const mapping = row.mapping ?? (row.status === 'uploaded' ? (isRecordKind(row.kind) ? await suggestRecordMapping(programId, row.kind, sheets) : await suggestMapping(programId, sheets)) : null);
+    return {
+      ...(row.plan ? previewOf(row) : summaryOf(row)),
+      mapping,
+      sheets: describeSheets(sheets),
+      ...(isRecordKind(row.kind) ? { fields: recordFields(row.kind) } : {}),
+    };
   });
 
   /** Plans an import against the current data. */

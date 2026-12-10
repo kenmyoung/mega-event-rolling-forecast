@@ -161,6 +161,10 @@ describe('importing finance-system exports', () => {
     // The same file again changes nothing; the mapping is suggested from last time.
     const again = (await uploadCsv('purchase_orders', csv('1000'))).json();
     expect(again.suggestedMapping).toMatchObject({ kind: 'purchase_orders', columns: poMapping.columns });
+    // Reopening an upload gives the screen what it needs to resume: sheets, fields and the suggested mapping.
+    const reopened = (await finance('GET', url(`/imports/${again.id}`))).json();
+    expect(reopened).toMatchObject({ status: 'uploaded', mapping: { columns: poMapping.columns }, sheets: [{ name: 'CSV', headerRow: 1 }] });
+    expect(reopened.fields.map((f: any) => f.field)).toContain('poNumber');
     expect((await finance('POST', url(`/imports/${again.id}/preview`), again.suggestedMapping)).json().summary).toMatchObject({ created: 0, updated: 0, unchanged: 2 });
 
     // A changed value updates that PO only.
@@ -168,6 +172,8 @@ describe('importing finance-system exports', () => {
     const p2 = (await finance('POST', url(`/imports/${changed.id}/preview`), poMapping)).json();
     expect(p2.summary).toMatchObject({ updated: 1, unchanged: 1 });
     expect(p2.log.find((l: any) => l.type === 'changed').message).toBe('PO-I2: amount 1000 → 1100');
+    // A previewed import still carries its sheets and the mapping used.
+    expect((await finance('GET', url(`/imports/${changed.id}`))).json()).toMatchObject({ status: 'previewed', mapping: { columns: poMapping.columns }, sheets: [{ name: 'CSV' }], log: expect.any(Array) });
 
     // Someone edits PO-I2 by hand after the preview: commit is refused.
     const po = (await finance('GET', url('/purchase-orders'))).json().find((p: any) => p.poNumber === 'PO-I2');
