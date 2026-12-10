@@ -1,0 +1,780 @@
+// Imports: upload a rate card or a finance-system export, map its columns,
+// preview the load log and every change, then commit as one recorded change.
+// Nothing is written until commit. The import being worked on lives in the
+// URL (?import=…) so it survives a reload and can be shared.
+
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Link, useNavigate } from '@tanstack/react-router';
+import { useEffect, useId, useMemo, useState } from 'react';
+import { api, ApiError, upload, type ImportDetail, type ImportKind, type ImportSummary, type LogEntry, type RecordField, type RecordMapping, type SheetInfo } from '../api';
+import { useProgram } from '../components/Shell';
+import { ErrorBox, Kpi, Skeletons } from '../components/ui';
+import { date, money, number } from '../format';
+import { missingFields, readable, recordPreviewBody, starterRateCardMapping, startingMapping } from '../import-mapping';
+import { FORECAST_KEYS } from '../queries';
+import { importsRoute } from '../router';
+
+export const KIND_LABELS: Record<ImportKind, string> = {
+  rate_card: 'Rate card',
+  purchase_orders: 'Purchase orders',
+  supplier_invoices: 'Supplier invoices',
+  client_commitments: 'Client commitments',
+};
+const STATUS_CHIP: Record<string, string> = { uploaded: '', previewed: 'blue', committed: 'good', discarded: '' };
+const STATUS_LABEL: Record<string, string> = { uploaded: 'Uploaded', previewed: 'Previewed', committed: 'Committed', discarded: 'Discarded' };
+const FIELD_LABELS: Record<string, string> = {
+  poNumber: 'PO number',
+  invoiceNumber: 'Invoice number',
+  reference: 'Reference',
+  line: 'Forecast line code',
+  amount: 'Amount',
+  supplier: 'Supplier',
+  status: 'Status',
+  sellValueCovered: 'Sell value covered',
+  issuedOn: 'Issued on',
+  invoicedOn: 'Invoiced on',
+  type: 'Type',
+  date: 'Date',
+  note: 'Note',
+};
+const label = (f: string) => FIELD_LABELS[f] ?? f;
+
+/** Keys to refresh after a commit: rates change prices, records change commitments. */
+const AFTER_COMMIT = [...FORECAST_KEYS, 'imports', 'import', 'catalog', 'contingency'];
+
+export function ImportsPage() {
+  const { programId, can } = useProgram();
+  const { import: importId } = importsRoute.useSearch();
+  const kinds = (Object.keys(KIND_LABELS) as ImportKind[]).filter((k) => (k === 'rate_card' ? can('rates.manage') : can('commitments.manage') && can('costs.view')));
+  const list = useQuery({ queryKey: ['imports', programId], queryFn: () => api<ImportSummary[]>(`/programs/${programId}/imports`), enabled: kinds.length > 0 });
+
+  return (
+    <>
+      <header className="page-head">
+        <div>
+          <nav aria-label="Breadcrumb" className="breadcrumb">
+            <Link to="/p/$programId/imports" params={{ programId }} search={{}}>
+              Imports
+            </Link>
+            {importId && (
+              <>
+                <span aria-hidden="true">/</span>
+                <span>{list.data?.find((i) => i.id === importId)?.fileName ?? 'Import'}</span>
+              </>
+            )}
+          </nav>
+          <h1>Imports</h1>
+          <p className="sub">Upload a file, check its columns, preview what will change, then commit. Nothing changes until you commit.</p>
+        </div>
+      </header>
+      {!kinds.length ? (
+        <ErrorBox error={new ApiError(403, '')} />
+      ) : importId ? (
+        <Workspace key={importId} programId={programId} importId={importId} />
+      ) : (
+        <>
+          <NewImport programId={programId} kinds={kinds} />
+          <History programId={programId} rows={list.data} error={list.error} />
+        </>
+      )}
+    </>
+  );
+}
+
+// -------------------------------------------------------------------- upload
+
+function NewImport({ programId, kinds }: { programId: string; kinds: ImportKind[] }) {
+  const navigate = useNavigate();
+  const qc = useQueryClient();
+  const [kind, setKind] = useState<ImportKind>(kinds[0]!);
+  const [file, setFile] = useState<File | null>(null);
+  const ids = { kind: useId(), file: useId() };
+  const send = useMutation({
+    mutationFn: () => {
+      const name = encodeURIComponent(file!.name);
+      const path = kind === 'rate_card' ? `/programs/${programId}/imports/rate-card?fileName=${name}` : `/programs/${programId}/imports/records?kind=${kind}&fileName=${name}`;
+      return upload<ImportSummary>(path, file!);
+    },
+    onSuccess: async (row) => {
+      await qc.invalidateQueries({ queryKey: ['imports', programId] });
+      await navigate({ to: '/p/$programId/imports', params: { programId }, search: { import: row.id } });
+    },
+  });
+  const csvOk = kind !== 'rate_card';
+  return (
+    <section className="card" aria-label="New import">
+      <div className="card-head">
+        <h2>New import</h2>
+        <span className="hint">{csvOk ? 'Excel (.xlsx) or CSV, up to 25 MB' : 'Excel (.xlsx), up to 25 MB'}</span>
+      </div>
+      <form
+        className="form-grid"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (file) send.mutate();
+        }}
+      >
+        <div className="form-field">
+          <label htmlFor={ids.kind}>What is in the file</label>
+          <select id={ids.kind} value={kind} onChange={(e) => setKind(e.target.value as ImportKind)}>
+            {kinds.map((k) => (
+              <option key={k} value={k}>
+                {KIND_LABELS[k]}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div className="form-field wide">
+          <label htmlFor={ids.file}>File</label>
+          <input id={ids.file} type="file" accept={csvOk ? '.xlsx,.csv' : '.xlsx'} onChange={(e) => setFile(e.target.files?.[0] ?? null)} style={{ paddingTop: 6 }} />
+        </div>
+        <div className="form-check">
+          <button type="submit" className="btn primary small" disabled={!file || send.isPending}>
+            {send.isPending ? 'Reading…' : 'Upload'}
+          </button>
+        </div>
+      </form>
+      {send.error && <ErrorBox error={send.error} />}
+    </section>
+  );
+}
+
+function summaryText(r: ImportSummary): string {
+  if (!r.summary) return '–';
+  const n = (k: string) => r.summary?.[k] ?? 0;
+  if (r.kind === 'rate_card') {
+    const rates = n('activeRates') + n('proposedRates');
+    const parts = [n('newItems') && `${number(n('newItems'))} new items`, rates && `${number(rates)} client rates`, n('supplierRates') && `${number(n('supplierRates'))} supplier rates`];
+    return parts.filter(Boolean).join(', ') || 'No changes';
+  }
+  const parts = [n('created') && `${number(n('created'))} new`, n('updated') && `${number(n('updated'))} updated`, n('unchanged') && `${number(n('unchanged'))} unchanged`];
+  return parts.filter(Boolean).join(', ') || 'No changes';
+}
+
+function History({ programId, rows, error }: { programId: string; rows?: ImportSummary[]; error: unknown }) {
+  if (error) return <ErrorBox error={error} />;
+  if (!rows) return <Skeletons count={1} />;
+  return (
+    <section className="card" aria-label="Past imports">
+      <div className="card-head">
+        <h2>Imports</h2>
+        <span className="hint">Last 100</span>
+      </div>
+      {!rows.length ? (
+        <p className="empty">No imports yet.</p>
+      ) : (
+        <div className="table-wrap">
+          <table className="data" style={{ minWidth: 720 }}>
+            <thead>
+              <tr>
+                <th>Uploaded</th>
+                <th>Type</th>
+                <th>File</th>
+                <th>Status</th>
+                <th>Changes</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((r) => (
+                <tr key={r.id}>
+                  <td>{date(r.createdAt)}</td>
+                  <td>{KIND_LABELS[r.kind]}</td>
+                  <td>
+                    <Link to="/p/$programId/imports" params={{ programId }} search={{ import: r.id }}>
+                      {r.fileName}
+                    </Link>
+                  </td>
+                  <td>
+                    <span className={`chip ${STATUS_CHIP[r.status]}`}>{STATUS_LABEL[r.status]}</span>
+                  </td>
+                  <td>{summaryText(r)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </section>
+  );
+}
+
+// ----------------------------------------------------------------- workspace
+
+function Workspace({ programId, importId }: { programId: string; importId: string }) {
+  const qc = useQueryClient();
+  const navigate = useNavigate();
+  const { program } = useProgram();
+  const cur = program?.currency ?? 'USD';
+  const q = useQuery({ queryKey: ['import', programId, importId], queryFn: () => api<ImportDetail>(`/programs/${programId}/imports/${importId}`) });
+  const [confirming, setConfirming] = useState(false);
+
+  const setDetail = (d: ImportDetail) => qc.setQueryData(['import', programId, importId], (prev: ImportDetail | undefined) => ({ ...prev!, ...d }));
+  const preview = useMutation({
+    mutationFn: (body: unknown) => api<ImportDetail>(`/programs/${programId}/imports/${importId}/preview`, { method: 'POST', body }),
+    onSuccess: async (d) => {
+      setDetail(d);
+      await qc.invalidateQueries({ queryKey: ['imports', programId] });
+    },
+  });
+  const commit = useMutation({
+    mutationFn: () => api<ImportSummary>(`/programs/${programId}/imports/${importId}/commit`, { method: 'POST', body: { version: q.data!.version } }),
+    onSuccess: async () => {
+      setConfirming(false);
+      await Promise.all(AFTER_COMMIT.map((k) => qc.invalidateQueries({ queryKey: [k] })));
+    },
+  });
+  const discard = useMutation({
+    mutationFn: () => api<ImportSummary>(`/programs/${programId}/imports/${importId}/discard`, { method: 'POST' }),
+    onSuccess: async () => {
+      await qc.invalidateQueries({ queryKey: ['imports', programId] });
+      await navigate({ to: '/p/$programId/imports', params: { programId }, search: {} });
+    },
+  });
+
+  if (q.error) return <ErrorBox error={q.error} />;
+  if (!q.data) return <Skeletons count={2} height={160} />;
+  const d = q.data;
+  const open = d.status === 'uploaded' || d.status === 'previewed';
+  const errors = d.summary?.errors ?? 0;
+  const step = d.status === 'committed' ? 3 : d.status === 'previewed' ? 2 : 1;
+
+  return (
+    <>
+      <section className="card" aria-label="Import">
+        <div className="card-head">
+          <h2>
+            {d.fileName} <span className={`chip ${STATUS_CHIP[d.status]}`}>{STATUS_LABEL[d.status]}</span>
+          </h2>
+          <span className="hint">
+            {KIND_LABELS[d.kind]} · uploaded {date(d.createdAt)}
+          </span>
+        </div>
+        <ol className="steps" aria-label="Progress">
+          {['Upload', 'Map columns', 'Preview', 'Commit'].map((s, i) => (
+            <li key={s} className={i < step || d.status === 'committed' ? 'done' : i === step ? 'current' : ''} aria-current={i === step && d.status !== 'committed' ? 'step' : undefined}>
+              <span className="step-dot" aria-hidden="true">
+                {i < step || d.status === 'committed' ? '✓' : i + 1}
+              </span>
+              {s}
+            </li>
+          ))}
+        </ol>
+        {d.status === 'committed' && (
+          <p className="notice good" role="status">
+            Committed. {d.kind === 'rate_card' ? 'The new rates are in the catalog; proposed rates wait on the Assumptions screen for adoption.' : 'The records are in place and the forecast has been recalculated.'}
+          </p>
+        )}
+        {d.status === 'discarded' && <p className="notice">This import was discarded. Nothing was changed.</p>}
+      </section>
+
+      {open && (d.kind === 'rate_card' ? <RateCardMapper detail={d} onPreview={(b) => preview.mutate(b)} pending={preview.isPending} /> : <RecordMapper detail={d} onPreview={(b) => preview.mutate(b)} pending={preview.isPending} />)}
+      {preview.error && <ErrorBox error={preview.error} />}
+
+      {d.log && <PreviewPanel detail={d} cur={cur} />}
+
+      {open && (
+        <div className="action-bar">
+          {d.status === 'previewed' && !confirming && (
+            <button type="button" className="btn primary" disabled={errors > 0} onClick={() => setConfirming(true)} title={errors > 0 ? 'Fix the errors in the load log first' : undefined}>
+              Commit import
+            </button>
+          )}
+          {confirming && (
+            <span className="confirm" role="group" aria-label="Confirm commit">
+              <span>Apply these changes as one recorded change?</span>
+              <button type="button" className="btn primary small" onClick={() => commit.mutate()} disabled={commit.isPending}>
+                {commit.isPending ? 'Committing…' : 'Yes, commit'}
+              </button>
+              <button type="button" className="btn small" onClick={() => setConfirming(false)}>
+                Cancel
+              </button>
+            </span>
+          )}
+          {d.status === 'previewed' && errors > 0 && <span className="hint risk-text">{number(errors)} {errors === 1 ? 'error' : 'errors'} in the load log. Fix the mapping or the file, then preview again.</span>}
+          <span style={{ flex: 1 }} />
+          <button type="button" className="btn small" onClick={() => discard.mutate()} disabled={discard.isPending}>
+            Discard import
+          </button>
+        </div>
+      )}
+      {(commit.error || discard.error) && <ErrorBox error={commit.error ?? discard.error} />}
+    </>
+  );
+}
+
+// ------------------------------------------------------------ record mapping
+
+function RecordMapper({ detail, onPreview, pending }: { detail: ImportDetail; onPreview: (body: unknown) => void; pending: boolean }) {
+  const fields = detail.fields ?? [];
+  const [m, setM] = useState<RecordMapping>(() => startingMapping(detail.sheets, fields, detail.mapping));
+  const sheet = detail.sheets.find((s) => s.name === m.sheet);
+  const missing = missingFields(m, fields);
+  const ids = { sheet: useId(), header: useId() };
+  const fromHistory = !!(detail.mapping as RecordMapping | null)?.sheet;
+
+  const setColumn = (field: string, letter: string) => setM((x) => ({ ...x, columns: { ...x.columns, [field]: letter } }));
+  const setDefault = (field: string, v: string, type: RecordField['type']) =>
+    setM((x) => ({ ...x, defaults: { ...x.defaults, [field]: type === 'amount' && v !== '' && !Number.isNaN(Number(v)) ? Number(v) : v } }));
+
+  return (
+    <section className="card" aria-label="Map columns">
+      <div className="card-head">
+        <h2>Map columns</h2>
+        <span className="hint">{fromHistory ? 'Started from the last import of this kind' : 'Columns guessed from the headings. Check each one.'}</span>
+      </div>
+      <div className="form-grid" style={{ marginBottom: 16 }}>
+        <div className="form-field">
+          <label htmlFor={ids.sheet}>Sheet</label>
+          <select
+            id={ids.sheet}
+            value={m.sheet}
+            onChange={(e) => {
+              const s = detail.sheets.find((x) => x.name === e.target.value)!;
+              setM(startingMapping(detail.sheets, fields, { sheet: s.name, headerRow: s.headerRow, columns: {}, defaults: m.defaults }));
+            }}
+          >
+            {detail.sheets.map((s) => (
+              <option key={`${s.file}/${s.name}`} value={s.name}>
+                {s.name} ({number(s.rowCount)} rows)
+              </option>
+            ))}
+          </select>
+        </div>
+        <div className="form-field">
+          <label htmlFor={ids.header}>Heading row</label>
+          <input id={ids.header} type="number" min={1} value={m.headerRow} onChange={(e) => setM({ ...m, headerRow: Math.max(1, Number(e.target.value) || 1) })} />
+        </div>
+      </div>
+      <div className="table-wrap">
+        <table className="data map-table">
+          <thead>
+            <tr>
+              <th>Field</th>
+              <th>Column in the file</th>
+              <th>Or use this value for every row</th>
+            </tr>
+          </thead>
+          <tbody>
+            {fields.map((f) => (
+              <FieldRow key={f.field} f={f} sheet={sheet} column={m.columns[f.field] ?? ''} value={m.defaults[f.field] ?? ''} missing={missing.includes(f.field)} onColumn={(v) => setColumn(f.field, v)} onValue={(v) => setDefault(f.field, v, f.type)} />
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {sheet && <SheetSample sheet={sheet} headerRow={m.headerRow} />}
+      <div className="action-bar" style={{ marginTop: 16 }}>
+        <button type="button" className="btn primary small" disabled={!!missing.length || pending || !sheet} onClick={() => onPreview(recordPreviewBody(m))}>
+          {pending ? 'Checking…' : detail.status === 'previewed' ? 'Preview again' : 'Preview changes'}
+        </button>
+        {!!missing.length && <span className="hint">Still needed: {missing.map(label).join(', ')}</span>}
+      </div>
+    </section>
+  );
+}
+
+function FieldRow({ f, sheet, column, value, missing, onColumn, onValue }: { f: RecordField; sheet?: SheetInfo; column: string; value: string | number; missing: boolean; onColumn: (v: string) => void; onValue: (v: string) => void }) {
+  const id = useId();
+  return (
+    <tr>
+      <th scope="row">
+        <label htmlFor={id}>
+          {label(f.field)}
+          {f.required && <span className="req"> required</span>}
+        </label>
+      </th>
+      <td>
+        <select id={id} className="field" value={column} onChange={(e) => onColumn(e.target.value)} aria-invalid={missing || undefined}>
+          <option value="">Not in the file</option>
+          {sheet?.columns.map((c) => (
+            <option key={c.letter} value={c.letter}>
+              {c.letter}
+              {c.heading ? ` · ${c.heading}` : ''}
+            </option>
+          ))}
+        </select>
+      </td>
+      <td>
+        {column ? (
+          <span className="hint">From column {column}</span>
+        ) : f.choices ? (
+          <select className="field" value={String(value)} onChange={(e) => onValue(e.target.value)} aria-label={`${label(f.field)} for every row`}>
+            <option value="">{f.required ? 'Choose…' : 'Default'}</option>
+            {f.choices.map((c) => (
+              <option key={c}>{c}</option>
+            ))}
+          </select>
+        ) : (
+          <input
+            className="field"
+            type={f.type === 'date' ? 'date' : 'text'}
+            inputMode={f.type === 'amount' ? 'decimal' : undefined}
+            value={String(value)}
+            onChange={(e) => onValue(e.target.value)}
+            aria-label={`${label(f.field)} for every row`}
+            placeholder={f.required ? 'Needed' : 'Leave blank'}
+          />
+        )}
+      </td>
+    </tr>
+  );
+}
+
+function SheetSample({ sheet, headerRow }: { sheet: SheetInfo; headerRow: number }) {
+  // The API samples rows below its own guess at the heading row; show them under the chosen headings when they agree.
+  const headings = sheet.headerRow === headerRow ? sheet.columns : sheet.columns.map((c) => ({ ...c, heading: '' }));
+  if (!sheet.sample.length) return null;
+  return (
+    <details className="sample">
+      <summary>First rows of {sheet.name}</summary>
+      <div className="table-wrap">
+        <table className="data compact">
+          <thead>
+            <tr>
+              {headings.map((c) => (
+                <th key={c.letter}>
+                  <span className="col-letter">{c.letter}</span> {c.heading}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {sheet.sample.map((r, i) => (
+              <tr key={i}>
+                {headings.map((c, j) => (
+                  <td key={c.letter}>{r[j] === null || r[j] === undefined ? '' : String(r[j])}</td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </details>
+  );
+}
+
+// --------------------------------------------------------- rate-card mapping
+
+function RateCardMapper({ detail, onPreview, pending }: { detail: ImportDetail; onPreview: (body: unknown) => void; pending: boolean }) {
+  const initial = useMemo(() => JSON.stringify(readable(detail.mapping ?? starterRateCardMapping(detail.sheets)), null, 2), [detail.mapping, detail.sheets]);
+  const [text, setText] = useState(initial);
+  const [parseError, setParseError] = useState('');
+  const id = useId();
+  useEffect(() => setText(initial), [initial]);
+
+  function submit() {
+    try {
+      onPreview(JSON.parse(text));
+      setParseError('');
+    } catch (e) {
+      setParseError(`The mapping is not valid JSON: ${(e as Error).message}`);
+    }
+  }
+
+  return (
+    <section className="card" aria-label="Map columns">
+      <div className="card-head">
+        <h2>Map columns</h2>
+        <span className="hint">{detail.mapping ? 'Started from the last rate-card import' : 'A starting point guessed from the headings. Edit it before previewing.'}</span>
+      </div>
+      <div className="split">
+        <div>
+          <label htmlFor={id} className="form-field">
+            Mapping
+            <span className="hint">Which sheets to load, the heading row, and the code, description, unit and price columns. The rules are in docs/RATE_CARD_IMPORT.md.</span>
+          </label>
+          <textarea id={id} className="code-input" value={text} onChange={(e) => setText(e.target.value)} spellCheck={false} rows={22} aria-invalid={!!parseError || undefined} />
+          {parseError && (
+            <p className="hint risk-text" role="alert">
+              {parseError}
+            </p>
+          )}
+          <div className="action-bar" style={{ marginTop: 12 }}>
+            <button type="button" className="btn primary small" onClick={submit} disabled={pending}>
+              {pending ? 'Checking…' : detail.status === 'previewed' ? 'Preview again' : 'Preview changes'}
+            </button>
+            <button type="button" className="btn small" onClick={() => setText(initial)} disabled={text === initial}>
+              Reset
+            </button>
+          </div>
+        </div>
+        <div>
+          <h3 className="mini-head">Sheets in the file</h3>
+          <ul className="sheet-list">
+            {detail.sheets.map((s) => (
+              <li key={`${s.file}/${s.name}`}>
+                <strong>{s.name}</strong>
+                <span className="hint">
+                  {number(s.rowCount)} rows · headings on row {s.headerRow}
+                  {new Set(detail.sheets.map((x) => x.file)).size > 1 ? ` · ${s.file}` : ''}
+                </span>
+                <span className="cols">
+                  {s.columns
+                    .filter((c) => c.heading)
+                    .map((c) => (
+                      <span key={c.letter}>
+                        <span className="col-letter">{c.letter}</span> {c.heading}
+                      </span>
+                    ))}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+// ------------------------------------------------------------------- preview
+
+function PreviewPanel({ detail, cur }: { detail: ImportDetail; cur: string }) {
+  const s = detail.summary ?? {};
+  const kpis =
+    detail.kind === 'rate_card'
+      ? [
+          ['Rows read', s.rowsRead],
+          ['New items', s.newItems],
+          ['New active rates', s.activeRates],
+          ['Rates to adopt', s.proposedRates],
+          ['Supplier rates', s.supplierRates],
+          ['Unchanged', s.unchanged],
+        ]
+      : [
+          ['Rows read', s.rowsRead],
+          ['New', s.created],
+          ['Updated', s.updated],
+          ['Unchanged', s.unchanged],
+          ['Skipped', s.skipped],
+        ];
+  return (
+    <>
+      <section className="card" aria-label="Preview">
+        <div className="card-head">
+          <h2>Preview</h2>
+          <span className="hint">{detail.status === 'committed' ? 'What this import changed' : 'Nothing is written until you commit'}</span>
+        </div>
+        <div className="grid-4" style={{ gridTemplateColumns: `repeat(${kpis.length}, minmax(0, 1fr))` }}>
+          {kpis.map(([k, v]) => (
+            <Kpi key={k as string} label={k as string} value={number((v as number) ?? 0)} small />
+          ))}
+        </div>
+      </section>
+      <LoadLog log={detail.log ?? []} />
+      {detail.kind === 'rate_card' ? <RateChanges detail={detail} cur={cur} /> : <RecordChanges detail={detail} cur={cur} />}
+    </>
+  );
+}
+
+const LEVELS: LogEntry['level'][] = ['error', 'warning', 'info'];
+const LEVEL_LABEL = { error: 'Errors', warning: 'Warnings', info: 'Notes' };
+
+function LoadLog({ log }: { log: LogEntry[] }) {
+  const counts = Object.fromEntries(LEVELS.map((l) => [l, log.filter((e) => e.level === l).length])) as Record<LogEntry['level'], number>;
+  const [level, setLevel] = useState<LogEntry['level']>(LEVELS.find((l) => counts[l] > 0) ?? 'error');
+  const [all, setAll] = useState(false);
+  const shown = log.filter((e) => e.level === level);
+  const LIMIT = 200;
+  return (
+    <section className="card" aria-label="Load log">
+      <div className="card-head">
+        <h2>Load log</h2>
+        <div className="tabs" role="tablist" aria-label="Log level">
+          {LEVELS.map((l) => (
+            <button key={l} type="button" role="tab" aria-selected={level === l} onClick={() => setLevel(l)}>
+              {LEVEL_LABEL[l]} <span className={`count ${l === 'error' && counts[l] ? 'risk' : ''}`}>{number(counts[l])}</span>
+            </button>
+          ))}
+        </div>
+      </div>
+      {!shown.length ? (
+        <p className="empty">{level === 'error' ? 'No errors.' : level === 'warning' ? 'No warnings.' : 'No notes.'}</p>
+      ) : (
+        <div className="table-wrap">
+          <table className="data compact" style={{ minWidth: 640 }}>
+            <thead>
+              <tr>
+                <th>Sheet</th>
+                <th className="num">Row</th>
+                <th>Code</th>
+                <th>Message</th>
+              </tr>
+            </thead>
+            <tbody>
+              {(all ? shown : shown.slice(0, LIMIT)).map((e, i) => (
+                <tr key={i}>
+                  <td>{e.sheet}</td>
+                  <td className="num">{e.row ?? ''}</td>
+                  <td className="mono">{e.code}</td>
+                  <td>{e.message}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {shown.length > LIMIT && !all && (
+            <button type="button" className="btn small" style={{ marginTop: 8 }} onClick={() => setAll(true)}>
+              Show all {number(shown.length)}
+            </button>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}
+
+const show = (v: unknown, type: string | undefined, cur: string) => (v === null || v === undefined || v === '' ? '–' : type === 'amount' && typeof v === 'number' ? money(v, cur) : String(v));
+
+function RecordChanges({ detail, cur }: { detail: ImportDetail; cur: string }) {
+  const types = Object.fromEntries((detail.fields ?? []).map((f) => [f.field, f.type]));
+  const rows = (detail.records ?? []).filter((r) => r.action === 'create' || r.changed.length);
+  const keyField = detail.fields?.[0]?.field ?? 'key';
+  if (!rows.length) return null;
+  return (
+    <section className="card" aria-label="Changes">
+      <div className="card-head">
+        <h2>Changes</h2>
+        <span className="hint">{number(rows.length)} records</span>
+      </div>
+      <div className="table-wrap">
+        <table className="data compact" style={{ minWidth: 720 }}>
+          <thead>
+            <tr>
+              <th className="num">Row</th>
+              <th>{label(keyField)}</th>
+              <th />
+              <th>Details</th>
+              <th className="num">Amount</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.slice(0, 500).map((r) => (
+              <tr key={r.key}>
+                <td className="num">{r.row}</td>
+                <td className="mono">{r.key.replace('|', ' / ')}</td>
+                <td>
+                  <span className={`chip ${r.action === 'create' ? 'blue' : ''}`}>{r.action === 'create' ? 'New' : 'Update'}</span>
+                </td>
+                <td>
+                  {r.action === 'create'
+                    ? Object.entries(r.fields)
+                        .filter(([k, v]) => k !== keyField && k !== 'amount' && v !== null && v !== '')
+                        .map(([k, v]) => `${label(k)} ${show(v, types[k], cur)}`)
+                        .join(' · ')
+                    : r.changed.map((k) => (
+                        <span key={k} className="change">
+                          {label(k)} <s>{show(r.before[k], types[k], cur)}</s> → {show(r.fields[k], types[k], cur)}
+                        </span>
+                      ))}
+                </td>
+                <td className="num">{show(r.fields.amount, 'amount', cur)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  );
+}
+
+function RateChanges({ detail, cur }: { detail: ImportDetail; cur: string }) {
+  const tabs = [
+    { key: 'client', label: 'Client rates', n: detail.clientRates?.length ?? 0 },
+    { key: 'items', label: 'New items', n: detail.newItems?.length ?? 0 },
+    { key: 'supplier', label: 'Supplier rates', n: detail.supplierRates?.length ?? 0 },
+  ];
+  const [tab, setTab] = useState(tabs.find((t) => t.n)?.key ?? 'client');
+  if (!tabs.some((t) => t.n)) return null;
+  const items = new Map((detail.newItems ?? []).map((i) => [i.code, i]));
+  return (
+    <section className="card" aria-label="Changes">
+      <div className="card-head">
+        <h2>Changes</h2>
+        <div className="tabs" role="tablist" aria-label="Change type">
+          {tabs.map((t) => (
+            <button key={t.key} type="button" role="tab" aria-selected={tab === t.key} onClick={() => setTab(t.key)}>
+              {t.label} <span className="count">{number(t.n)}</span>
+            </button>
+          ))}
+        </div>
+      </div>
+      <div className="table-wrap">
+        {tab === 'client' && (
+          <table className="data compact" style={{ minWidth: 640 }}>
+            <thead>
+              <tr>
+                <th>Code</th>
+                <th>Description</th>
+                <th className="num">Current</th>
+                <th className="num">New</th>
+                <th className="num">Change</th>
+                <th>Takes effect</th>
+              </tr>
+            </thead>
+            <tbody>
+              {(detail.clientRates ?? []).slice(0, 500).map((r) => (
+                <tr key={r.code}>
+                  <td className="mono">{r.code}</td>
+                  <td>{items.get(r.code)?.description ?? ''}</td>
+                  <td className="num">{r.from === null ? '–' : money(r.from, cur)}</td>
+                  <td className="num">{money(r.rate, cur)}</td>
+                  <td className="num">{r.from ? `${r.rate >= r.from ? '+' : ''}${(((r.rate - r.from) / r.from) * 100).toFixed(1)}%` : 'New'}</td>
+                  <td>
+                    <span className={`chip ${r.mode === 'active' ? 'good' : 'blue'}`}>{r.mode === 'active' ? 'Active now' : 'Proposed, adopt later'}</span>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+        {tab === 'items' && (
+          <table className="data compact" style={{ minWidth: 640 }}>
+            <thead>
+              <tr>
+                <th>Code</th>
+                <th>Description</th>
+                <th>Unit</th>
+                <th>Discipline</th>
+              </tr>
+            </thead>
+            <tbody>
+              {(detail.newItems ?? []).slice(0, 500).map((i) => (
+                <tr key={i.code}>
+                  <td className="mono">{i.code}</td>
+                  <td>{i.description}</td>
+                  <td>{i.unit}</td>
+                  <td>{i.discipline}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+        {tab === 'supplier' && (
+          <table className="data compact" style={{ minWidth: 640 }}>
+            <thead>
+              <tr>
+                <th>Supplier</th>
+                <th>Code</th>
+                <th className="num">Rate</th>
+                <th>Status</th>
+                <th className="num">Replaces</th>
+              </tr>
+            </thead>
+            <tbody>
+              {(detail.supplierRates ?? []).slice(0, 500).map((r) => (
+                <tr key={`${r.supplier}/${r.code}`}>
+                  <td>
+                    {r.supplier}
+                    {detail.newSuppliers?.includes(r.supplier) && <span className="chip blue"> New supplier</span>}
+                  </td>
+                  <td className="mono">{r.code}</td>
+                  <td className="num">{money(r.rate, cur)}</td>
+                  <td>{r.status}</td>
+                  <td className="num">{r.replaces || ''}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </div>
+    </section>
+  );
+}

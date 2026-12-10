@@ -7,13 +7,15 @@ export class ApiError extends Error {
   }
 }
 
-export async function api<T>(path: string, init?: { method?: string; body?: unknown }): Promise<T> {
-  const res = await fetch(`/api${path}`, {
-    method: init?.method ?? 'GET',
-    headers: init?.body === undefined ? undefined : { 'content-type': 'application/json' },
-    body: init?.body === undefined ? undefined : JSON.stringify(init.body),
-    credentials: 'same-origin',
-  });
+/** Sends a file as the raw request body, as the import endpoints expect. */
+export async function upload<T>(path: string, file: File): Promise<T> {
+  const csv = /\.csv$/i.test(file.name);
+  const type = csv ? 'text/csv' : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+  const res = await fetch(`/api${path}`, { method: 'POST', headers: { 'content-type': type }, body: file, credentials: 'same-origin' });
+  return read<T>(res);
+}
+
+async function read<T>(res: Response): Promise<T> {
   if (!res.ok) {
     let message = res.statusText;
     try {
@@ -24,6 +26,16 @@ export async function api<T>(path: string, init?: { method?: string; body?: unkn
     throw new ApiError(res.status, message);
   }
   return (await res.json()) as T;
+}
+
+export async function api<T>(path: string, init?: { method?: string; body?: unknown }): Promise<T> {
+  const res = await fetch(`/api${path}`, {
+    method: init?.method ?? 'GET',
+    headers: init?.body === undefined ? undefined : { 'content-type': 'application/json' },
+    body: init?.body === undefined ? undefined : JSON.stringify(init.body),
+    credentials: 'same-origin',
+  });
+  return read<T>(res);
 }
 
 // ---- Response shapes used by the screens ----
@@ -51,6 +63,14 @@ export interface Program {
   /** Tier bands, ordered softest to firmest. Venue roles get quantity and client-rate bands only. */
   bands: { quantity: Band[]; clientRate: Band[]; supplierRate?: Band[]; lumpSum?: Band[] };
   access: { roles: string[]; capabilities: string[]; venueScoped: boolean };
+  version: number;
+  phasingStart: string;
+  phasingMonths: number;
+  /** Cost-side settings, sent only to roles that see costs. */
+  contingencyBudget?: number;
+  managementReservePct?: number;
+  drawdownApprovalThreshold?: number;
+  executivesSeeCosts?: boolean;
 }
 
 export type FirmnessKey = 'locked' | 'priced' | 'budget' | 'assumption';
@@ -379,4 +399,69 @@ export interface Contingency {
   grossProfit: number;
   riskAdjustedGp: number;
   riskAdjustedGpPct: number;
+}
+
+// ---- File imports ----
+
+export type ImportKind = 'rate_card' | 'purchase_orders' | 'supplier_invoices' | 'client_commitments';
+export type ImportStatus = 'uploaded' | 'previewed' | 'committed' | 'discarded';
+export type Cell = string | number | boolean | null;
+
+export interface ImportSummary {
+  id: string;
+  kind: ImportKind;
+  fileName: string;
+  status: ImportStatus;
+  version: number;
+  createdAt: string;
+  createdBy: string;
+  summary: Record<string, number> | null;
+  changeId: string | null;
+}
+
+export interface SheetInfo {
+  file: string;
+  name: string;
+  rowCount: number;
+  headerRow: number;
+  columns: { letter: string; heading: string }[];
+  sample: Cell[][];
+}
+
+export interface RecordField {
+  field: string;
+  type: 'text' | 'amount' | 'date' | 'line' | 'po' | 'choice';
+  required: boolean;
+  choices: string[] | null;
+}
+
+export interface LogEntry {
+  level: 'info' | 'warning' | 'error';
+  type: string;
+  sheet: string;
+  row: number | null;
+  code: string;
+  message: string;
+}
+
+export interface RecordMapping {
+  kind?: ImportKind;
+  sheet: string;
+  file?: string;
+  headerRow: number;
+  columns: Record<string, string>;
+  defaults: Record<string, string | number>;
+  note?: string;
+}
+
+export interface ImportDetail extends ImportSummary {
+  sheets: SheetInfo[];
+  fields?: RecordField[];
+  mapping: unknown;
+  log?: LogEntry[];
+  records?: { key: string; action: 'create' | 'update'; fields: Record<string, Cell>; changed: string[]; before: Record<string, Cell>; row: number }[];
+  newItems?: { code: string; description: string; unit: string; discipline: string }[];
+  clientRates?: { code: string; rate: number; mode: 'active' | 'proposed'; from: number | null }[];
+  supplierRates?: { supplier: string; code: string; rate: number; status: string; replaces: number }[];
+  newSuppliers?: string[];
 }
