@@ -64,6 +64,27 @@ describe('assumption versions', () => {
     expect(audit.map((a: any) => a.after.kind)).toEqual(['discard', 'adopt', 'propose', 'propose']);
   });
 
+  it('shows what ticked proposals would do, each alone and together', async () => {
+    const finance = await ctx.as('finance@example.com');
+    await finance('POST', url('/assumptions/proposals'), { items: [{ key: 'M-PRINT', value: 0.3 }, { key: 'M-LABOR', value: 0.5 }] });
+    const all = (await finance('GET', url('/assumptions/impact'))).json();
+    expect(all.selected.sort()).toEqual(['M-LABOR', 'M-PRINT']);
+    expect(Object.keys(all.perKey).sort()).toEqual(['M-LABOR', 'M-PRINT']);
+    expect(all.delta.revenueEac).toBeCloseTo(0, 6); // margins move cost, not revenue
+    expect(all.perKey['M-PRINT'].grossProfit).not.toBe(0);
+    const one = (await finance('GET', url('/assumptions/impact?keys=M-PRINT,NOPE'))).json();
+    expect(one.selected).toEqual(['M-PRINT']);
+    expect(one.delta.grossProfit).toBeCloseTo(all.perKey['M-PRINT'].grossProfit, 6);
+    const none = (await finance('GET', url('/assumptions/impact?keys='))).json();
+    expect(none.delta.grossProfit).toBe(0);
+    expect(none.active).toEqual(all.active);
+    expect(all.usedBy['M-PRINT'].fallbackItems).toBeGreaterThan(0);
+    const list = byKey((await finance('GET', url('/assumptions'))).json());
+    expect(list.get('M-PRINT').proposed.updatedByName).toBeTruthy();
+    await finance('POST', url('/assumptions/discard'), { keys: ['M-PRINT', 'M-LABOR'], note: 'Test only' });
+    expect((await (await ctx.as('cluster@example.com'))('GET', url('/assumptions/impact'))).statusCode).toBe(403);
+  });
+
   it('refuses proposals for unknown keys and adopting with nothing open', async () => {
     const finance = await ctx.as('finance@example.com');
     expect((await finance('POST', url('/assumptions/proposals'), { items: [{ key: 'NOPE', value: 1 }] })).statusCode).toBe(409);

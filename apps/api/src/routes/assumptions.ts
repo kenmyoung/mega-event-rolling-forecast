@@ -8,11 +8,11 @@
 import { and, asc, desc, eq, inArray, isNull, max, sql } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import { assumptionCreateSchema, assumptionProposalSchema, assumptionSelectionSchema, can, type Capability, type Principal } from '@rolling-forecast/domain';
-import { calculateProgram, type ProgramResult } from '@rolling-forecast/engine';
+import { calculateProgram, type ProgramInput, type ProgramResult } from '@rolling-forecast/engine';
 import { audit, businessFields } from '../audit.js';
 import { principalFor } from '../auth.js';
 import type { Db } from '../db/client.js';
-import { assumptions, clientRates, rateChanges } from '../db/schema.js';
+import { assumptions, catalogItems, clientRates, forecastLines, rateChanges, users } from '../db/schema.js';
 import { loadProgramInput } from '../forecast/input.js';
 import { conflict, forbidden } from '../http.js';
 
@@ -48,10 +48,13 @@ export function assumptionRoutes(app: FastifyInstance, db: Db) {
       .where(and(eq(assumptions.programId, programId), isNull(assumptions.deletedAt), inArray(assumptions.status, ['Active', 'Proposed'])))
       .orderBy(asc(assumptions.key));
     const keys = [...new Set(rows.map((r) => r.key))];
+    const people = await db.select({ id: users.id, name: users.displayName }).from(users);
+    const nameOf = new Map(people.map((u) => [u.id, u.name]));
+    const named = (a: Row | undefined) => (a ? { ...version(a)!, updatedByName: a.updatedBy ? (nameOf.get(a.updatedBy) ?? '') : '' } : null);
     return keys.map((key) => {
       const active = rows.find((r) => r.key === key && r.status === 'Active');
       const proposed = rows.find((r) => r.key === key && r.status === 'Proposed');
-      return { key, active: version(active), proposed: version(proposed), change: active && proposed ? Number(proposed.value) - Number(active.value) : null };
+      return { key, active: named(active), proposed: named(proposed), change: active && proposed ? Number(proposed.value) - Number(active.value) : null };
     });
   });
 
@@ -181,6 +184,46 @@ export function assumptionRoutes(app: FastifyInstance, db: Db) {
       });
       return { changeId: change!.id, discarded: open.length };
     });
+  });
+
+  /**
+   * What adopting proposals would do. With ?keys=a,b only those assumption
+   * proposals are applied (proposed client rates are left out), so a person
+   * can tick changes and see their combined effect. Also gives each open
+   * proposal's effect on its own, and what uses each key.
+   */
+  app.get('/programs/:programId/assumptions/impact', async (req) => {
+    const { programId } = req.params as { programId: string };
+    await allowed(req, programId, 'costs.view');
+    const raw = (req.query as { keys?: string }).keys;
+    const [input, open, lineRefs, itemRefs] = await Promise.all([
+      loadProgramInput(db, programId, 'preview'),
+      db.select({ key: assumptions.key }).from(assumptions).where(and(eq(assumptions.programId, programId), eq(assumptions.status, 'Proposed'), isNull(assumptions.deletedAt))),
+      db.select({ rev: forecastLines.revenueAssumptionKey, margin: forecastLines.marginAssumptionKey }).from(forecastLines).where(and(eq(forecastLines.programId, programId), isNull(forecastLines.deletedAt))),
+      db.select({ key: catalogItems.fallbackMarginKey }).from(catalogItems).where(and(eq(catalogItems.programId, programId), isNull(catalogItems.deletedAt))),
+    ]);
+    const openKeys = open.map((o) => o.key);
+    const selected = raw === undefined ? openKeys : raw.split(',').map((k) => k.trim()).filter((k) => openKeys.includes(k));
+    // Active figures, and a preview with only the chosen assumption proposals.
+    const withOnly = (keys: string[]): ProgramInput => ({
+      ...input,
+      settings: { ...input.settings, assumptionSet: 'preview' },
+      assumptions: input.assumptions.filter((a) => a.status !== 'Proposed' || keys.includes(a.id)),
+      clientRates: input.clientRates.filter((r) => r.lifecycle !== 'Proposed'),
+    });
+    const figures = (r: ProgramResult) => ({ revenueEac: r.kpis.revenueEac, grossProfit: r.kpis.grossProfit, gpPct: r.kpis.gpPct, downsideGrossProfit: r.atCompletion.downside.grossProfit, downsideGpPct: r.kpis.downsideGpPct });
+    const delta = (a: ReturnType<typeof figures>, b: ReturnType<typeof figures>) =>
+      Object.fromEntries(Object.entries(b).map(([k, v]) => [k, v - a[k as keyof typeof a]])) as ReturnType<typeof figures>;
+    const active = figures(calculateProgram(withOnly([])));
+    const preview = figures(calculateProgram(withOnly(selected)));
+    const perKey = Object.fromEntries(openKeys.map((k) => [k, delta(active, figures(calculateProgram(withOnly([k]))))]));
+    const usedBy = (key: string) => ({
+      revenueLines: lineRefs.filter((l) => l.rev === key).length,
+      marginLines: lineRefs.filter((l) => l.margin === key).length,
+      fallbackItems: itemRefs.filter((i) => i.key === key).length,
+    });
+    const allKeys = [...new Set(input.assumptions.map((a) => a.id))];
+    return { selected, active, preview, delta: delta(active, preview), perKey, usedBy: Object.fromEntries(allKeys.map((k) => [k, usedBy(k)])) };
   });
 
   // ------------------------------------------------------------ forecast
