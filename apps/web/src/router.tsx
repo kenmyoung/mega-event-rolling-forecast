@@ -13,6 +13,8 @@ import { SnapshotsPage } from './pages/Snapshots';
 import { RisksPage } from './pages/Risks';
 import { ImportsPage } from './pages/Imports';
 import { SettingsPage } from './pages/Settings';
+import { SetupPage } from './pages/Setup';
+import { NewProgramPage } from './pages/NewProgram';
 import type { CompareLevel } from './api';
 import { VenuePlanPage } from './pages/VenuePlan';
 import { VenuePlansPage } from './pages/VenuePlans';
@@ -30,6 +32,7 @@ const rootRoute = createRootRoute({ component: () => <Outlet /> });
 
 const signInRoute = createRoute({ getParentRoute: () => rootRoute, path: '/sign-in', component: SignInPage });
 const indexRoute = createRoute({ getParentRoute: () => rootRoute, path: '/', component: ProgramPicker });
+const newProgramRoute = createRoute({ getParentRoute: () => rootRoute, path: '/new-program', component: NewProgramPage });
 
 const programRoute = createRoute({
   getParentRoute: () => rootRoute,
@@ -100,7 +103,17 @@ export const importsRoute = createRoute({
 
 export const settingsRoute = createRoute({ getParentRoute: () => programRoute, path: '/settings', component: SettingsPage });
 
-const routeTree = rootRoute.addChildren([signInRoute, indexRoute, programRoute.addChildren([programIndexRoute, cockpitRoute, linesRoute, lineRoute, assumptionsRoute, venuesRoute, venuePlanRoute, snapshotsRoute, risksRoute, importsRoute, settingsRoute])]);
+export type SetupTab = 'venues' | 'lists' | 'team' | 'tiers';
+const SETUP_TABS: SetupTab[] = ['venues', 'lists', 'team', 'tiers'];
+
+export const setupRoute = createRoute({
+  getParentRoute: () => programRoute,
+  path: '/setup',
+  validateSearch: (s: Record<string, unknown>): { tab?: SetupTab } => (SETUP_TABS.includes(s.tab as SetupTab) ? { tab: s.tab as SetupTab } : {}),
+  component: SetupPage,
+});
+
+const routeTree = rootRoute.addChildren([signInRoute, indexRoute, newProgramRoute, programRoute.addChildren([programIndexRoute, cockpitRoute, linesRoute, lineRoute, assumptionsRoute, venuesRoute, venuePlanRoute, snapshotsRoute, risksRoute, importsRoute, settingsRoute, setupRoute])]);
 
 export const router = createRouter({ routeTree, defaultPreload: 'intent' });
 export { programRoute };

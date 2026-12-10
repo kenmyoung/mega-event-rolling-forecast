@@ -66,6 +66,8 @@ export interface Program {
   version: number;
   phasingStart: string;
   phasingMonths: number;
+  /** Tiers a venue plan moves rows to; unset means the 2nd and 3rd quantity tiers. */
+  venuePlanTiers: { submitted?: string; signedOff?: string };
   /** Cost-side settings, sent only to roles that see costs. */
   contingencyBudget?: number;
   managementReservePct?: number;
@@ -207,6 +209,21 @@ export interface ReferenceItem {
   id: string;
   list: string;
   value: string;
+  sortOrder: number;
+  version: number;
+}
+
+export interface Member {
+  userId: string;
+  displayName: string;
+  email: string;
+  role: string;
+}
+
+export interface Person {
+  id: string;
+  email: string;
+  displayName: string;
 }
 
 export interface CatalogItem {
@@ -278,6 +295,8 @@ export interface Venue {
   code: string;
   name: string;
   cluster: string;
+  clusterManagerId: string | null;
+  installationManagerId: string | null;
   isShared: boolean;
   phaseDates: Record<string, string>;
   planStatus: PlanStatus;
