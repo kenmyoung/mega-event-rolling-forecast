@@ -1,10 +1,10 @@
 import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
-import { can, CAPABILITIES, capabilitiesOf, isVenueScoped, memberSchema, programCreateSchema, programUpdateSchema, type Principal } from '@rolling-forecast/domain';
+import { can, CAPABILITIES, capabilitiesOf, isVenueScoped, memberSchema, programCopySchema, programCreateSchema, programUpdateSchema, type Principal } from '@rolling-forecast/domain';
 import { audit, businessFields } from '../audit.js';
 import { principalFor, requireUser } from '../auth.js';
 import type { Db } from '../db/client.js';
-import { programMembers, programs, users } from '../db/schema.js';
+import { assumptions, programMembers, programs, referenceItems, users } from '../db/schema.js';
 import { conflict, forbidden, notFound } from '../http.js';
 
 type ProgramRow = typeof programs.$inferSelect;
@@ -25,6 +25,7 @@ export function serializeProgram(p: ProgramRow, who: Principal | null) {
     asOfDate: p.asOfDate,
     phasingStart: toMonth(p.phasingStart),
     phasingMonths: p.phasingMonths,
+    venuePlanTiers: p.venuePlanTiers,
     version: p.version,
     updatedAt: p.updatedAt,
     access: who === null ? { roles: [], capabilities: [...CAPABILITIES], venueScoped: false } : { roles: who.roles, capabilities: capabilitiesOf(who), venueScoped: isVenueScoped(who) },
@@ -66,8 +67,20 @@ export function programRoutes(app: FastifyInstance, db: Db) {
   app.post('/programs', async (req, reply) => {
     const user = requireUser(req);
     if (!user.isSystemAdmin) throw forbidden('Only a system admin can create a program');
-    const body = programCreateSchema.parse(req.body);
+    const { copyFrom: copyRaw, ...rest } = (req.body ?? {}) as { copyFrom?: unknown };
+    const copy = copyRaw === undefined || copyRaw === null ? null : programCopySchema.parse(copyRaw);
+    const body = programCreateSchema.parse(rest);
     const created = await db.transaction(async (tx) => {
+      const t = tx as Db;
+      let source: ProgramRow | undefined;
+      if (copy) {
+        [source] = await t.select().from(programs).where(and(eq(programs.id, copy.programId), isNull(programs.deletedAt)));
+        if (!source) throw notFound('The program to copy from was not found');
+        if (copy.parts.includes('bands')) {
+          body.bands = source.bands as typeof body.bands;
+          body.venuePlanTiers = source.venuePlanTiers as typeof body.venuePlanTiers;
+        }
+      }
       const [p] = await tx
         .insert(programs)
         .values({
@@ -80,7 +93,21 @@ export function programRoutes(app: FastifyInstance, db: Db) {
           updatedBy: user.id,
         })
         .returning();
-      await audit(tx as Db, { programId: p!.id, actorId: user.id, entity: 'program', entityId: p!.id, action: 'create', after: businessFields(p!) });
+      await audit(t, { programId: p!.id, actorId: user.id, entity: 'program', entityId: p!.id, action: 'create', after: { ...businessFields(p!), copiedFrom: copy ?? undefined } });
+      // The creator runs the new program until they add its team.
+      await t.insert(programMembers).values({ programId: p!.id, userId: user.id, role: 'program_director', createdBy: user.id });
+      if (source && copy?.parts.includes('lists')) {
+        const items = await t.select().from(referenceItems).where(and(eq(referenceItems.programId, source.id), isNull(referenceItems.deletedAt)));
+        if (items.length) await t.insert(referenceItems).values(items.map((r) => ({ programId: p!.id, list: r.list, value: r.value, sortOrder: r.sortOrder, createdBy: user.id, updatedBy: user.id })));
+      }
+      if (source && copy?.parts.includes('assumptions')) {
+        const rows = await t.select().from(assumptions).where(and(eq(assumptions.programId, source.id), eq(assumptions.status, 'Active'), isNull(assumptions.deletedAt)));
+        if (rows.length) {
+          await t.insert(assumptions).values(
+            rows.map((a) => ({ programId: p!.id, key: a.key, versionNo: 1, status: 'Active', value: a.value, driverType: a.driverType, description: a.description, unit: a.unit, confidence: a.confidence, owner: a.owner, createdBy: user.id, updatedBy: user.id })),
+          );
+        }
+      }
       return p!;
     });
     reply.status(201);
@@ -137,6 +164,8 @@ export function programRoutes(app: FastifyInstance, db: Db) {
     const m = memberSchema.parse(req.body);
     const [u] = await db.select({ id: users.id }).from(users).where(eq(users.id, m.userId));
     if (!u) throw notFound('No such user');
+    const [dupe] = await db.select().from(programMembers).where(and(eq(programMembers.programId, programId), eq(programMembers.userId, m.userId), eq(programMembers.role, m.role)));
+    if (dupe) throw conflict('They already have this role');
     await db.transaction(async (tx) => {
       await tx.insert(programMembers).values({ programId, userId: m.userId, role: m.role, createdBy: who.userId });
       await audit(tx as Db, { programId, actorId: who.userId, entity: 'program_member', entityId: `${m.userId}:${m.role}`, action: 'add_member', after: m });
