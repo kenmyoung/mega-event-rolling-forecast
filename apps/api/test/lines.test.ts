@@ -113,9 +113,8 @@ describe('lines', () => {
 });
 
 // Parity: the reference cases' lines and quantities, stored and read back
-// through the API, price exactly as the workbook does. (Commitments and POs
-// arrive in milestone 5, so the rate-card figures are compared here; the
-// engine-level test in assumptions.test.ts covers the full line results.)
+// through the API, price exactly as the workbook does. The full line results,
+// with commitments and POs stored too, are checked in commitments.test.ts.
 const ROOT = join(__dirname, '../../../test-data/reference');
 const cases = existsSync(ROOT) ? readdirSync(ROOT).filter((d) => existsSync(join(ROOT, d, 'input.json'))) : [];
 

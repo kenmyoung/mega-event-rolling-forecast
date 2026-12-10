@@ -27,7 +27,10 @@ export type LogType =
   | 'invalid'
   | 'missing_sheet'
   | 'tiers'
-  | 'excluded';
+  | 'excluded'
+  | 'mapping'
+  | 'changed'
+  | 'over_invoiced';
 
 export interface LogEntry {
   level: LogLevel;

@@ -361,3 +361,53 @@ export const quantityRowUpdateSchema = z
   })
   .partial()
   .extend({ version: z.number().int() });
+
+// ---- Commitments, purchase orders and invoices (CMT-01 to CMT-04) ----
+
+export const COMMITMENT_TYPES = ['Budget Approved', 'Fixed Contract', 'CO Approved', 'CO Pending', 'Invoice'] as const;
+export const PO_STATUSES = ['Open', 'Closed', 'Cancelled'] as const;
+const amount = z.number().finite().min(-1e12).max(1e12);
+
+export const commitmentCreateSchema = z.object({
+  reference: code,
+  lineId: z.string().uuid(),
+  type: z.enum(COMMITMENT_TYPES),
+  amount,
+  date: isoDate.nullable().default(null),
+  note: z.string().trim().max(1000).default(''),
+});
+export const commitmentUpdateSchema = commitmentCreateSchema.omit({ reference: true }).partial().extend({ version: z.number().int() });
+
+export const purchaseOrderCreateSchema = z.object({
+  poNumber: code,
+  supplier: z.string().trim().max(200).default(''),
+  lineId: z.string().uuid(),
+  status: z.enum(PO_STATUSES).default('Open'),
+  amount,
+  sellValueCovered: amount.default(0),
+  issuedOn: isoDate.nullable().default(null),
+  note: z.string().trim().max(1000).default(''),
+});
+export const purchaseOrderUpdateSchema = purchaseOrderCreateSchema.omit({ poNumber: true }).partial().extend({ version: z.number().int() });
+
+export const invoiceCreateSchema = z.object({
+  invoiceNumber: code,
+  amount,
+  invoicedOn: isoDate.nullable().default(null),
+  note: z.string().trim().max(1000).default(''),
+});
+
+/** Mapping for a tabular import of purchase orders, supplier invoices or client commitments. */
+export const RECORD_IMPORT_KINDS = ['purchase_orders', 'supplier_invoices', 'client_commitments'] as const;
+export const recordImportMappingSchema = z.object({
+  kind: z.enum(RECORD_IMPORT_KINDS),
+  sheet: z.string().min(1).max(100),
+  file: z.string().max(255).optional(),
+  headerRow: z.number().int().min(1).max(1000),
+  /** Field name → column letter. Required fields depend on the kind. */
+  columns: z.record(z.string(), column),
+  /** Values for fields with no column, e.g. { status: "Open" }. */
+  defaults: z.record(z.string(), z.union([z.string(), z.number()])).default({}),
+  note: z.string().trim().max(1000).default(''),
+});
+export type RecordImportMapping = z.infer<typeof recordImportMappingSchema>;
