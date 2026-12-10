@@ -343,3 +343,20 @@ tr.detail-row > td { background: #fafaf7; padding: 16px 20px; }
 .facts dd { margin: 0; }
 .status-select { min-height: 30px; }
 .nowrap { white-space: nowrap; }
+
+/* Program setup */
+.inline-form { padding: 12px 0; }
+.lists-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 20px; align-items: start; }
+.chip-list { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; }
+.chip-x { border: 0; background: none; color: inherit; opacity: 0.6; font-size: 14px; line-height: 1; padding: 0 0 0 2px; cursor: pointer; }
+.chip-x:hover { opacity: 1; color: var(--risk-ink); }
+.band-table { width: 100%; }
+.band-table .field { width: 100%; min-width: 120px; }
+.band-table .field.num { width: 64px; min-width: 0; text-align: right; }
+.band-table td, .band-table th { padding-left: 4px; padding-right: 4px; }
+.tiers-grid { grid-template-columns: repeat(auto-fill, minmax(440px, 1fr)); }
+.copy-from { border: 1px solid var(--line); border-radius: 10px; padding: 12px 16px 16px; margin: 0; display: flex; flex-direction: column; gap: 12px; }
+.copy-from legend { font-size: 13px; font-weight: 600; color: var(--ink-3); padding: 0 6px; }
+.checks { display: flex; flex-direction: column; gap: 8px; }
+.check-row { display: flex; gap: 10px; align-items: flex-start; font-size: 14px; }
+.check-row input { margin-top: 3px; }

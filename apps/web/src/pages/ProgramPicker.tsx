@@ -19,7 +19,8 @@ export function ProgramPicker() {
       <div className="card">
         <h1 style={{ fontSize: 22 }}>Choose a program</h1>
         {programs.error ? <ErrorBox error={programs.error} /> : null}
-        {programs.data?.length === 0 && <p className="small">You are not a member of any program yet. Ask a Program Director to add you.</p>}
+        {programs.data?.length === 0 && !me.data?.isSystemAdmin && <p className="small">You are not a member of any program yet. Ask a Program Director to add you.</p>}
+        {programs.data?.length === 0 && me.data?.isSystemAdmin && <p className="small">No programs yet.</p>}
         <div className="user-list">
           {programs.data?.map((p) => (
             <Link key={p.id} to={p.access.capabilities.includes('costs.view') ? '/p/$programId/cockpit' : '/p/$programId/lines'} params={{ programId: p.id }} className="user-option" style={{ textDecoration: 'none' }}>
@@ -32,6 +33,11 @@ export function ProgramPicker() {
             </Link>
           ))}
         </div>
+        {me.data?.isSystemAdmin && (
+          <Link to="/new-program" className="btn primary" style={{ marginTop: 16 }}>
+            New program
+          </Link>
+        )}
       </div>
     </div>
   );

@@ -92,6 +92,19 @@ export const deleteSchema = z.object({ reason: z.string().trim().min(3).max(500)
 
 export const memberSchema = z.object({ userId: z.string().uuid(), role: z.enum(ROLES) });
 
+/** A person who can be added to programs. With Microsoft sign-in they are matched by email on first sign-in. */
+export const userCreateSchema = z.object({
+  email: z.string().trim().toLowerCase().email(),
+  displayName: z.string().trim().min(1).max(200),
+});
+
+/** Parts of an existing program's setup a new program can start from. */
+export const PROGRAM_COPY_PARTS = ['bands', 'lists', 'assumptions'] as const;
+export const programCopySchema = z.object({
+  programId: z.string().uuid(),
+  parts: z.array(z.enum(PROGRAM_COPY_PARTS)).min(1),
+});
+
 // ---- Catalog and rate cards (RCT-01 to RCT-08) ----
 
 const code = z.string().trim().min(1).max(64);

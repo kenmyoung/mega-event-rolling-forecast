@@ -4,7 +4,7 @@ import { can, deleteSchema, isVenueScoped, referenceCreateSchema, venueCreateSch
 import { audit, businessFields } from '../audit.js';
 import { principalFor } from '../auth.js';
 import type { Db } from '../db/client.js';
-import { referenceItems, venues } from '../db/schema.js';
+import { forecastLines, referenceItems, venues } from '../db/schema.js';
 import { conflict, forbidden, notFound } from '../http.js';
 
 type VenueRow = typeof venues.$inferSelect;
@@ -80,6 +80,8 @@ export function venueRoutes(app: FastifyInstance, db: Db) {
     await db.transaction(async (tx) => {
       const [before] = await tx.select().from(venues).where(and(eq(venues.id, venueId), eq(venues.programId, programId), isNull(venues.deletedAt)));
       if (!before) throw notFound('Venue not found');
+      const [inUse] = await tx.select({ n: sql<number>`count(*)::int` }).from(forecastLines).where(and(eq(forecastLines.venueId, venueId), isNull(forecastLines.deletedAt)));
+      if (inUse && inUse.n > 0) throw conflict(`This venue has ${inUse.n} forecast ${inUse.n === 1 ? 'line' : 'lines'}. Move or delete them first.`);
       const [after] = await tx
         .update(venues)
         .set({ deletedAt: new Date(), deletedBy: who.userId, deleteReason: reason, version: sql`${venues.version} + 1` })

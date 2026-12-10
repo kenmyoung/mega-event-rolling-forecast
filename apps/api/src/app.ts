@@ -17,6 +17,7 @@ import { snapshotRoutes } from './routes/snapshots.js';
 import { riskRoutes } from './routes/risks.js';
 import { rateRoutes } from './routes/rates.js';
 import { venueRoutes } from './routes/venues.js';
+import { userRoutes } from './routes/users.js';
 
 export interface AppOptions {
   db: Db;
@@ -50,6 +51,7 @@ export async function buildApp(opts: AppOptions) {
 
   programRoutes(app, db);
   venueRoutes(app, db);
+  userRoutes(app, db);
   rateRoutes(app, db);
   importRoutes(app, db);
   assumptionRoutes(app, db);
