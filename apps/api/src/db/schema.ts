@@ -298,3 +298,58 @@ export const imports = pgTable(
   },
   (t) => [index('imports_program').on(t.programId, t.createdAt)],
 );
+
+// ---- Forecast lines and quantities (FCL-01 to FCL-05) ----
+
+export const forecastLines = pgTable(
+  'forecast_lines',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    programId: uuid('program_id').notNull().references(() => programs.id),
+    code: text('code').notNull(),
+    venueId: uuid('venue_id').notNull().references(() => venues.id),
+    workstream: text('workstream').notNull(),
+    category: text('category').notNull(),
+    subcategory: text('subcategory').notNull().default(''),
+    owner: text('owner').notNull().default(''),
+    /** 'YYYY-MM' */
+    startMonth: text('start_month'),
+    endMonth: text('end_month'),
+    model: text('model').notNull().default('Rate card'), // Rate card | Fixed
+    revenueAssumptionKey: text('revenue_assumption_key').notNull().default(''),
+    marginAssumptionKey: text('margin_assumption_key').notNull().default(''),
+    note: text('note').notNull().default(''),
+    ...audited(),
+  },
+  (t) => [
+    uniqueIndex('forecast_lines_code_live').on(t.programId, t.code).where(sql`${t.deletedAt} is null`),
+    index('forecast_lines_venue').on(t.venueId),
+  ],
+);
+
+/** Print, labor and equipment quantities against a line. */
+export const quantityRows = pgTable(
+  'quantity_rows',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    programId: uuid('program_id').notNull().references(() => programs.id),
+    lineId: uuid('line_id').notNull().references(() => forecastLines.id),
+    discipline: text('discipline').notNull(), // print | labor | equipment
+    /** Catalog item or mix code (print), role code (labor) or machine code (equipment). */
+    code: text('code').notNull(),
+    tier: text('tier').notNull(),
+    /** Print: quantity in the item's unit. */
+    quantity: numeric('quantity'),
+    /** Labor: crew size; equipment: units. */
+    count: numeric('count'),
+    /** Labor and equipment: days. */
+    days: numeric('days'),
+    phase: text('phase').notNull().default(''),
+    billable: boolean('billable').notNull().default(true),
+    uplift: numeric('uplift').notNull().default('0'),
+    note: text('note').notNull().default(''),
+    sortOrder: integer('sort_order').notNull().default(0),
+    ...audited(),
+  },
+  (t) => [index('quantity_rows_line').on(t.lineId), index('quantity_rows_program').on(t.programId)],
+);

@@ -1,0 +1,88 @@
+// Reads forecast lines and quantity rows into the engine's shapes, and loads
+// engine-shaped lines and rows into the database (used by tests and seeds).
+
+import { and, eq, isNull } from 'drizzle-orm';
+import type { EquipmentRow, ForecastLine, LaborRow, PrintRow } from '@rolling-forecast/engine';
+import type { Db } from '../db/client.js';
+import { forecastLines, quantityRows, venues } from '../db/schema.js';
+
+export interface ForecastData {
+  lines: ForecastLine[];
+  printRows: PrintRow[];
+  laborRows: LaborRow[];
+  equipmentRows: EquipmentRow[];
+}
+
+const num = (v: string | null) => (v === null ? 0 : Number(v));
+
+export async function readForecastData(db: Db, programId: string) {
+  const [lineRows, rows, venueRows] = await Promise.all([
+    db.select().from(forecastLines).where(and(eq(forecastLines.programId, programId), isNull(forecastLines.deletedAt))),
+    db.select().from(quantityRows).where(and(eq(quantityRows.programId, programId), isNull(quantityRows.deletedAt))),
+    db.select().from(venues).where(eq(venues.programId, programId)),
+  ]);
+  const venueName = new Map(venueRows.map((v) => [v.id, v.name]));
+  const lineCode = new Map(lineRows.map((l) => [l.id, l.code]));
+  const live = rows.filter((r) => lineCode.has(r.lineId)).sort((a, b) => a.sortOrder - b.sortOrder);
+  const data: ForecastData = {
+    lines: lineRows.map((l) => ({
+      id: l.code,
+      venue: venueName.get(l.venueId) ?? '',
+      workstream: l.workstream,
+      category: l.category,
+      subcategory: l.subcategory,
+      owner: l.owner,
+      startMonth: l.startMonth,
+      endMonth: l.endMonth,
+      model: l.model as ForecastLine['model'],
+      revenueAssumptionId: l.revenueAssumptionKey,
+      marginAssumptionId: l.marginAssumptionKey,
+    })),
+    printRows: live.filter((r) => r.discipline === 'print').map((r) => ({ lineId: lineCode.get(r.lineId)!, code: r.code, quantity: num(r.quantity), tier: r.tier })),
+    laborRows: live
+      .filter((r) => r.discipline === 'labor')
+      .map((r) => ({ lineId: lineCode.get(r.lineId)!, phase: r.phase, roleCode: r.code, crew: num(r.count), days: num(r.days), billable: r.billable, uplift: num(r.uplift), tier: r.tier })),
+    equipmentRows: live
+      .filter((r) => r.discipline === 'equipment')
+      .map((r) => ({ lineId: lineCode.get(r.lineId)!, code: r.code, units: num(r.count), days: num(r.days), tier: r.tier })),
+  };
+  return { data, lines: lineRows, rows: live, venues: venueRows };
+}
+
+/**
+ * Loads engine-shaped lines and rows. Venues are matched by name and created
+ * when missing. Run inside a transaction.
+ */
+export async function loadForecastData(tx: Db, programId: string, actorId: string | null, data: ForecastData) {
+  const by = { createdBy: actorId, updatedBy: actorId };
+  const existing = await tx.select().from(venues).where(and(eq(venues.programId, programId), isNull(venues.deletedAt)));
+  const venueId = new Map(existing.map((v) => [v.name, v.id]));
+  for (const name of new Set(data.lines.map((l) => l.venue))) {
+    if (venueId.has(name)) continue;
+    const [v] = await tx.insert(venues).values({ programId, code: name.slice(0, 32), name, ...by }).returning();
+    venueId.set(name, v!.id);
+  }
+  const lineId = new Map<string, string>();
+  for (const l of data.lines) {
+    const [row] = await tx
+      .insert(forecastLines)
+      .values({
+        programId, code: l.id, venueId: venueId.get(l.venue)!, workstream: l.workstream, category: l.category, subcategory: l.subcategory,
+        owner: l.owner ?? '', startMonth: l.startMonth, endMonth: l.endMonth, model: l.model,
+        revenueAssumptionKey: l.revenueAssumptionId, marginAssumptionKey: l.marginAssumptionId, ...by,
+      })
+      .returning();
+    lineId.set(l.id, row!.id);
+  }
+  const rows = [
+    ...data.printRows.map((r) => ({ discipline: 'print', lineId: lineId.get(r.lineId)!, code: r.code, tier: String(r.tier), quantity: String(r.quantity) })),
+    ...data.laborRows.map((r) => ({
+      discipline: 'labor', lineId: lineId.get(r.lineId)!, code: r.roleCode, tier: String(r.tier), count: String(r.crew), days: String(r.days),
+      phase: r.phase ?? '', billable: r.billable, uplift: String(r.uplift),
+    })),
+    ...data.equipmentRows.map((r) => ({ discipline: 'equipment', lineId: lineId.get(r.lineId)!, code: r.code, tier: String(r.tier), count: String(r.units), days: String(r.days) })),
+  ].filter((r) => r.lineId);
+  for (let i = 0; i < rows.length; i += 500) {
+    await tx.insert(quantityRows).values(rows.slice(i, i + 500).map((r, j) => ({ ...r, programId, sortOrder: i + j, ...by })));
+  }
+}

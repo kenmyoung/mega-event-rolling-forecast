@@ -37,15 +37,19 @@ export type Capability =
   /** Propose changes to assumptions. */
   | 'assumptions.propose'
   /** Adopt or discard proposed assumptions, making them the live forecast. */
-  | 'assumptions.adopt';
+  | 'assumptions.adopt'
+  /** Create and change forecast lines. */
+  | 'lines.manage'
+  /** Enter quantities. Venue roles may do this for their assigned venues only. */
+  | 'quantities.edit';
 
 const MATRIX: Record<Role, Capability[]> = {
   steering_committee: ['program.read', 'program.manage', 'costs.view', 'assumptions.adopt'],
-  program_director: ['program.read', 'program.manage', 'venues.manage', 'reference.manage', 'members.manage', 'costs.view', 'rates.manage', 'assumptions.propose', 'assumptions.adopt'],
-  finance_lead: ['program.read', 'costs.view', 'rates.manage', 'assumptions.propose', 'assumptions.adopt'],
-  area_manager: ['program.read', 'costs.view', 'assumptions.propose'],
-  venue_cluster_manager: ['program.read'],
-  installation_manager: ['program.read'],
+  program_director: ['program.read', 'program.manage', 'venues.manage', 'reference.manage', 'members.manage', 'costs.view', 'rates.manage', 'assumptions.propose', 'assumptions.adopt', 'lines.manage', 'quantities.edit'],
+  finance_lead: ['program.read', 'costs.view', 'rates.manage', 'assumptions.propose', 'assumptions.adopt', 'lines.manage', 'quantities.edit'],
+  area_manager: ['program.read', 'costs.view', 'assumptions.propose', 'lines.manage', 'quantities.edit'],
+  venue_cluster_manager: ['program.read', 'quantities.edit'],
+  installation_manager: ['program.read', 'quantities.edit'],
   executive_viewer: ['program.read'],
 };
 
