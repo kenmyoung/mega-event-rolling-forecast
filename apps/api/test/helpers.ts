@@ -17,13 +17,18 @@ export async function setup() {
   const users = (await app.inject({ url: '/auth/dev-users' })).json() as { id: string; email: string }[];
   const userId = (email: string) => users.find((u) => u.email === email)!.id;
 
-  /** Signs in as a demo user and returns a request helper carrying their cookie. */
-  async function as(email: string) {
+  /** A session cookie for a demo user. */
+  async function cookie(email: string) {
     const res = await app.inject({ method: 'POST', url: '/auth/dev-login', payload: { userId: userId(email) } });
-    const cookie = res.cookies.find((c) => c.name === 'rf_session')!;
-    return (method: 'GET' | 'POST' | 'PATCH' | 'DELETE', url: string, payload?: unknown) =>
-      app.inject({ method, url, payload: payload as any, cookies: { rf_session: cookie.value } });
+    return res.cookies.find((c) => c.name === 'rf_session')!.value;
   }
 
-  return { app, db, client, programId: seeded.programId!, userId, as, close: async () => { await app.close(); await client.close(); } };
+  /** Signs in as a demo user and returns a request helper carrying their cookie. */
+  async function as(email: string) {
+    const value = await cookie(email);
+    return (method: 'GET' | 'POST' | 'PATCH' | 'DELETE', url: string, payload?: unknown) =>
+      app.inject({ method, url, payload: payload as any, cookies: { rf_session: value } });
+  }
+
+  return { app, db, client, programId: seeded.programId!, userId, as, cookie, close: async () => { await app.close(); await client.close(); } };
 }

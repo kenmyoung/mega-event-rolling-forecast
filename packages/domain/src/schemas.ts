@@ -173,3 +173,106 @@ export const assumptionCreateSchema = z.object({
   confidence: z.string().trim().max(40).default(''),
   owner: z.string().trim().max(100).default(''),
 });
+
+// ---- Rate-card import (RCT-04, INT-01) ----
+
+/** A regular expression, checked for validity. */
+const pattern = z.string().max(200).refine((p) => { try { new RegExp(p); return true; } catch { return false; } }, 'Not a valid pattern');
+
+/** A spreadsheet column letter, e.g. "A" or "AB". */
+const column = z.string().trim().toUpperCase().regex(/^[A-Z]{1,3}$/, 'Use a column letter, e.g. "F"');
+
+export const rateCardSheetMappingSchema = z
+  .object({
+    sheet: z.string().min(1).max(100),
+    /** File the sheet is in, when the import has several files. Defaults to the first file with this sheet. */
+    file: z.string().max(255).optional(),
+    /** Shown in the load log, e.g. the card's name. Defaults to the sheet name. */
+    label: z.string().trim().max(100).default(''),
+    /** 1-based row holding the column headings; data starts below it. */
+    headerRow: z.number().int().min(1).max(1000),
+    kind: z.enum(['client', 'supplier']).default('client'),
+    /** Supplier name, for supplier cards. */
+    supplier: z.string().trim().max(200).default(''),
+    supplierStatus: z.enum(['Quoted', 'Signed']).default('Quoted'),
+    columns: z.object({
+      code: column,
+      /** One or more columns, joined with " – " to form the description. */
+      description: z.union([column.transform((c) => [c]), z.array(column).max(6)]).default([]),
+      unit: column.optional(),
+      discipline: column.optional(),
+      share: column.optional(),
+      /** Quantity band column (e.g. "1 to 999"), used to describe volume tiers in the load log. */
+      tier: column.optional(),
+    }),
+    /** Only cells matching this pattern count as item codes; other text in the code column is a heading. */
+    codePattern: pattern.optional(),
+    /** Codes matching this pattern are skipped and noted in the load log (e.g. surcharges handled elsewhere). */
+    exclude: pattern.optional(),
+    /** Treat a price of 0 as "not offered" rather than a free item. */
+    zeroMeansNotOffered: z.boolean().default(true),
+    /** Values used where a column is not mapped or a cell is empty. Only used for new items. */
+    defaults: z
+      .object({
+        discipline: z.string().trim().max(100).default(''),
+        unit: z.string().trim().max(40).default(''),
+        side: z.enum(ITEM_SIDES).default('Sell'),
+        fallbackMarginKey: z.string().trim().max(64).default(''),
+      })
+      .default({}),
+    /** Overrides for new items whose code matches a pattern, applied in order (later rules win). */
+    rules: z
+      .array(
+        z.object({
+          match: pattern,
+          discipline: z.string().trim().max(100).optional(),
+          unit: z.string().trim().max(40).optional(),
+          side: z.enum(ITEM_SIDES).optional(),
+          fallbackMarginKey: z.string().trim().max(64).optional(),
+        }),
+      )
+      .max(50)
+      .default([]),
+    /**
+     * One or more price columns. Each extra column becomes a linked variant item
+     * whose code is the row's code plus the suffix (e.g. "-RENT").
+     */
+    rates: z
+      .array(
+        z.object({
+          column,
+          suffix: z.string().trim().max(20).default(''),
+          variant: z.string().trim().max(100).default(''),
+          /** Unit for this price column when it differs from the row's unit. */
+          unit: z.string().trim().max(40).optional(),
+          /** Where this column has no price, use this one instead; that column's own variant is then not loaded for the row. */
+          orColumn: column.optional(),
+          /** Skip this price where it equals the row's main (unsuffixed) price, e.g. a Sunday rate equal to the weekday rate. */
+          onlyIfDifferent: z.boolean().default(false),
+          /** New items from this column use this fallback margin instead of the sheet default. */
+          fallbackMarginKey: z.string().trim().max(64).optional(),
+        }),
+      )
+      .min(1)
+      .max(20)
+      .refine((r) => new Set(r.map((x) => x.suffix)).size === r.length, 'Each price column needs its own code suffix'),
+  })
+  .refine((s) => s.kind === 'client' || s.supplier.length > 0, { message: 'Supplier cards need a supplier name', path: ['supplier'] });
+
+export const rateCardMappingSchema = z.object({
+  /** Agreement status for rates loaded from this file. */
+  agreement: z.enum(CLIENT_AGREEMENTS).default('Submitted'),
+  /**
+   * A code repeated within one sheet with different values: load the repeat
+   * under a suffixed code ("-B", "-C"…) or keep only the first.
+   */
+  onDuplicate: z.enum(['suffix', 'first']).default('suffix'),
+  /** Round loaded prices to this many decimal places. Leave out to load prices exactly as in the file. */
+  roundTo: z.number().int().min(0).max(6).optional(),
+  /** Sheets in priority order: where two client sheets price the same code differently, the earlier one wins. */
+  sheets: z.array(rateCardSheetMappingSchema).min(1).max(20),
+  note: z.string().trim().max(1000).default(''),
+});
+export type RateCardMapping = z.infer<typeof rateCardMappingSchema>;
+
+export const importCommitSchema = z.object({ version: z.number().int() });

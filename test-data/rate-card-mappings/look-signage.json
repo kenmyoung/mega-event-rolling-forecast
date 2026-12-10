@@ -1,0 +1,284 @@
+{
+  "agreement": "Submitted",
+  "onDuplicate": "suffix",
+  "note": "Look and Signage rate cards",
+  "sheets": [
+    {
+      "file": "look.xlsx",
+      "sheet": "1. Custom Look Materials",
+      "label": "Look (Appx B)",
+      "headerRow": 5,
+      "columns": {
+        "code": "A",
+        "description": [
+          "B",
+          "C",
+          "D"
+        ],
+        "unit": "F"
+      },
+      "defaults": {
+        "discipline": "Print",
+        "fallbackMarginKey": "M-LOOK-PROD"
+      },
+      "rates": [
+        {
+          "column": "H"
+        },
+        {
+          "column": "K",
+          "suffix": "-RENT",
+          "variant": "Rental"
+        },
+        {
+          "column": "Q",
+          "suffix": "-ECO",
+          "variant": "Eco"
+        },
+        {
+          "column": "T",
+          "suffix": "-ECO-RENT",
+          "variant": "Eco rental"
+        }
+      ],
+      "codePattern": "^[A-Z]{2,5}-[A-Z]{2,5}-[0-9]+",
+      "exclude": "^LOK-SUR-"
+    },
+    {
+      "file": "look.xlsx",
+      "sheet": "2. KOP Look",
+      "label": "Look (Appx B)",
+      "headerRow": 5,
+      "columns": {
+        "code": "A",
+        "description": [
+          "B",
+          "C"
+        ],
+        "unit": "I",
+        "tier": "J"
+      },
+      "defaults": {
+        "discipline": "Print",
+        "fallbackMarginKey": "M-LOOK-PROD"
+      },
+      "rates": [
+        {
+          "column": "K"
+        },
+        {
+          "column": "M",
+          "suffix": "-RENT",
+          "variant": "Rental"
+        },
+        {
+          "column": "N",
+          "suffix": "-ECO",
+          "variant": "Eco"
+        },
+        {
+          "column": "P",
+          "suffix": "-ECO-RENT",
+          "variant": "Eco rental"
+        },
+        {
+          "column": "Q",
+          "suffix": "-INST",
+          "variant": "Install",
+          "fallbackMarginKey": "M-CREW"
+        }
+      ],
+      "codePattern": "^[A-Z]{2,5}-[A-Z]{2,5}-[0-9]+"
+    },
+    {
+      "file": "look.xlsx",
+      "sheet": "4. Staffing and Resources",
+      "label": "Look (Appx B)",
+      "headerRow": 5,
+      "columns": {
+        "code": "A",
+        "description": [
+          "B"
+        ]
+      },
+      "defaults": {
+        "discipline": "Labor",
+        "unit": "man-day",
+        "side": "Both",
+        "fallbackMarginKey": "M-CREW"
+      },
+      "rules": [
+        {
+          "match": "^LNS-STAF-00[1-8]",
+          "fallbackMarginKey": "M-PM"
+        }
+      ],
+      "rates": [
+        {
+          "column": "F"
+        },
+        {
+          "column": "G",
+          "suffix": "-SUN",
+          "variant": "Sunday / holiday",
+          "onlyIfDifferent": true
+        },
+        {
+          "column": "H",
+          "suffix": "-NGT",
+          "variant": "Overnight",
+          "onlyIfDifferent": true
+        }
+      ],
+      "codePattern": "^[A-Z]{2,5}-[A-Z]{2,5}-[0-9]+"
+    },
+    {
+      "file": "signage.xlsx",
+      "sheet": "1. Signage Structure & Graphic",
+      "label": "Signage (Appx E)",
+      "headerRow": 5,
+      "columns": {
+        "code": "A",
+        "description": [
+          "C",
+          "D"
+        ],
+        "unit": "K",
+        "tier": "L"
+      },
+      "defaults": {
+        "discipline": "Print",
+        "fallbackMarginKey": "M-SIG-PROD"
+      },
+      "rates": [
+        {
+          "column": "N"
+        },
+        {
+          "column": "O",
+          "suffix": "-INST",
+          "variant": "Install",
+          "fallbackMarginKey": "M-CREW"
+        },
+        {
+          "column": "U",
+          "suffix": "-RENT",
+          "variant": "Rental"
+        }
+      ],
+      "codePattern": "^[A-Z]{2,5}-[A-Z]{2,5}-[0-9]+",
+      "exclude": "^SIG-SUR-"
+    },
+    {
+      "file": "signage.xlsx",
+      "sheet": "2. Material Unit Rates",
+      "label": "Signage (Appx E)",
+      "headerRow": 5,
+      "columns": {
+        "code": "A",
+        "description": [
+          "C",
+          "D",
+          "E"
+        ],
+        "unit": "F"
+      },
+      "defaults": {
+        "discipline": "Print",
+        "fallbackMarginKey": "M-SIG-PROD"
+      },
+      "rates": [
+        {
+          "column": "G"
+        },
+        {
+          "column": "P",
+          "suffix": "-RENT",
+          "variant": "Rental"
+        }
+      ],
+      "codePattern": "^[A-Z]{2,5}-[A-Z]{2,5}-[0-9]+"
+    },
+    {
+      "file": "signage.xlsx",
+      "sheet": "3.Vehicles & Handling Equipment",
+      "label": "Signage (Appx E)",
+      "headerRow": 5,
+      "columns": {
+        "code": "A",
+        "description": [
+          "B",
+          "C"
+        ]
+      },
+      "defaults": {
+        "discipline": "Machinery",
+        "unit": "machine-day",
+        "side": "Both",
+        "fallbackMarginKey": "M-MACH"
+      },
+      "rates": [
+        {
+          "column": "F",
+          "orColumn": "E"
+        },
+        {
+          "column": "E",
+          "suffix": "-DEL",
+          "variant": "Delivery",
+          "unit": "each"
+        }
+      ],
+      "codePattern": "^[A-Z]{2,5}-[A-Z]{2,5}-[0-9]+",
+      "rules": [
+        {
+          "match": "^LNS-TOL-",
+          "unit": "each"
+        }
+      ]
+    },
+    {
+      "file": "signage.xlsx",
+      "sheet": "4. Staffing and Resources",
+      "label": "Signage (Appx E)",
+      "headerRow": 6,
+      "columns": {
+        "code": "A",
+        "description": [
+          "B"
+        ]
+      },
+      "defaults": {
+        "discipline": "Labor",
+        "unit": "man-day",
+        "side": "Both",
+        "fallbackMarginKey": "M-CREW"
+      },
+      "rules": [
+        {
+          "match": "^LNS-STAF-00[1-8]",
+          "fallbackMarginKey": "M-PM"
+        }
+      ],
+      "rates": [
+        {
+          "column": "F"
+        },
+        {
+          "column": "G",
+          "suffix": "-SUN",
+          "variant": "Sunday / holiday",
+          "onlyIfDifferent": true
+        },
+        {
+          "column": "H",
+          "suffix": "-NGT",
+          "variant": "Overnight",
+          "onlyIfDifferent": true
+        }
+      ],
+      "codePattern": "^[A-Z]{2,5}-[A-Z]{2,5}-[0-9]+"
+    }
+  ],
+  "roundTo": 4
+}

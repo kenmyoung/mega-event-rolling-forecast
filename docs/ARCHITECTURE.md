@@ -76,7 +76,7 @@ Each milestone ends with something running on real program data.
 |---|---|---|---|
 | 0 | **Calculation engine** (done) | §5, CAL-00, NFR-05, NFR-11 | Parity with v3 on all lines, items and dashboard figures |
 | 1 | **Foundations** (done; Entra sign-in deferred until hosting): repo CI, database schema, Entra sign-in, roles, audit log, program + venues + reference lists | PRG-01–04, NFR-01–04, INT-04 | A user signs in and sees only their program and venues |
-| 2 | **Catalog and rate cards** (2a in review: data model, API, versioning; 2b next: Excel import): catalog, versioned client rates, Excel import with load log, supplier rates, fallback margins | RCT-01–05, RCT-07, INT-01 | The v3 rate cards load through the importer with the same load log |
+| 2 | **Catalog and rate cards** (2a done; 2b in review: Excel import, see RATE_CARD_IMPORT.md): catalog, versioned client rates, Excel import with load log, supplier rates, fallback margins | RCT-01–05, RCT-07, INT-01 | The v3 rate cards load through the importer with the same load log |
 | 3 | Assumptions: versioning, preview, adopt | ASM-01–04, RPT-10 | Preview and adopt work end to end, as in the prototype |
 | 4 | Forecast lines and quantities for one venue | FCL-01–05 | One venue's print, labor and equipment rows priced live |
 | 5 | Commitments and POs by file import | CMT-01–04 | Forecast matches the workbook for the same data |

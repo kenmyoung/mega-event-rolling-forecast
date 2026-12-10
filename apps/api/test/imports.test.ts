@@ -1,0 +1,278 @@
+import ExcelJS from 'exceljs';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { rateCardMappingSchema } from '@rolling-forecast/domain';
+import { planRateCard, readPrice, type CurrentRates } from '../src/imports/rate-card.js';
+import { readWorkbook } from '../src/imports/workbook.js';
+import { setup } from './helpers.js';
+
+// Fictional rate cards built in memory. Layouts mimic what real cards do:
+// title rows above the header, section headings in the code column, variant
+// price columns, volume-tier rows with a merged code cell, "N/A", "No Bid".
+
+type Row = (string | number | null)[];
+async function workbook(sheets: Record<string, { rows: Row[]; merges?: string[] }>) {
+  const wb = new ExcelJS.Workbook();
+  for (const [name, { rows, merges }] of Object.entries(sheets)) {
+    const ws = wb.addWorksheet(name);
+    for (const r of rows) ws.addRow(r);
+    for (const m of merges ?? []) ws.mergeCells(m);
+  }
+  return Buffer.from(await wb.xlsx.writeBuffer());
+}
+
+const PRINT_CARD = {
+  rows: [
+    ['Print rate card'],
+    [],
+    ['Code', 'Product', 'Finish', 'Unit', 'Band', 'Price', 'Rental', 'Eco price'],
+    ['PANELS'],
+    ['PNL-001', 'Rigid panel', 'Clean cut', 'm²', null, 50, 0, 'N/A'],
+    ['PNL-002', 'Rigid panel', 'Die cut', 'm²', null, '$55.50', 20, 60],
+    ['PNL-003', 'Foam board', 'Clean cut', 'm²', null, 'No Bid', null, null],
+    ['PNL-002', 'Rigid panel', 'Contour cut', 'm²', null, 58, null, null],
+    ['PNL-001', 'Rigid panel', 'Clean cut', 'm²', null, 50, null, null],
+    ['FENCES'],
+    ['FEN-001', 'Fence wrap', 'Hemmed', 'each', '1 to 99', 200, null, 300],
+    [null, null, null, null, '100 to 499', 190, null, 290],
+    [null, null, null, null, '500+', 180, null, 280],
+    ['SUR-001', 'Late order surcharge', null, '%', null, '01.05.30', null, null],
+  ] as Row[],
+  merges: ['A11:A13'],
+};
+
+const LABOR_CARD = {
+  rows: [
+    ['Code', 'Role', 'Day rate', 'Sunday rate', 'One-off price'],
+    ['CRW-001', 'Installer', 600, 600, 'N/A'],
+    ['CRW-002', 'Supervisor', 800, 950, 'N/A'],
+    ['KIT-001', 'Toolkit', 'N/A', 'N/A', 250],
+  ] as Row[],
+};
+
+const LABOR_CARD_2 = {
+  rows: [
+    ['Code', 'Role', 'Day rate', 'Sunday rate', 'One-off price'],
+    ['CRW-001', 'Installer', 600, 600, null],
+    ['CRW-002', 'Supervisor', 820, 950, null],
+    ['CRW-003', 'Rigger', 900, null, null],
+  ] as Row[],
+};
+
+const mapping = (overrides: Record<string, unknown> = {}) =>
+  rateCardMappingSchema.parse({
+    agreement: 'Submitted',
+    sheets: [
+      {
+        file: 'print.xlsx', sheet: 'Print', label: 'Print card', headerRow: 3,
+        columns: { code: 'A', description: ['B', 'C'], unit: 'D', tier: 'E' },
+        codePattern: '^[A-Z]{3}-\\d+$', exclude: '^SUR-',
+        defaults: { discipline: 'Print', fallbackMarginKey: 'M-PRINT' },
+        rates: [{ column: 'F' }, { column: 'G', suffix: '-RENT', variant: 'Rental' }, { column: 'H', suffix: '-ECO', variant: 'Eco' }],
+      },
+      {
+        file: 'labor.xlsx', sheet: 'Labor', label: 'Labor card A', headerRow: 1,
+        columns: { code: 'A', description: 'B' },
+        defaults: { discipline: 'Labor', unit: 'man-day', side: 'Both', fallbackMarginKey: 'M-LABOR' },
+        rules: [{ match: '^KIT-', unit: 'each', fallbackMarginKey: 'M-EQUIP' }],
+        rates: [{ column: 'C', orColumn: 'E' }, { column: 'D', suffix: '-SUN', variant: 'Sunday', onlyIfDifferent: true }, { column: 'E', suffix: '-ONE', variant: 'One-off' }],
+      },
+      {
+        file: 'labor-2.xlsx', sheet: 'Labor', label: 'Labor card B', headerRow: 1,
+        columns: { code: 'A', description: 'B' },
+        defaults: { discipline: 'Labor', unit: 'man-day', side: 'Both', fallbackMarginKey: 'M-LABOR' },
+        rates: [{ column: 'C' }, { column: 'D', suffix: '-SUN', variant: 'Sunday', onlyIfDifferent: true }],
+      },
+    ],
+    ...overrides,
+  });
+
+const empty = (): CurrentRates => ({ items: new Map(), activeClient: new Map(), proposedClient: new Map(), supplierRates: new Map(), suppliers: new Set() });
+
+async function allSheets() {
+  return [
+    ...(await readWorkbook(await workbook({ Print: PRINT_CARD }), 'print.xlsx')),
+    ...(await readWorkbook(await workbook({ Labor: LABOR_CARD }), 'labor.xlsx')),
+    ...(await readWorkbook(await workbook({ Labor: LABOR_CARD_2 }), 'labor-2.xlsx')),
+  ];
+}
+
+describe('reading prices', () => {
+  it('reads numbers, currency text, not-applicable and no-bid values', () => {
+    expect(readPrice(12.5)).toEqual({ kind: 'number', value: 12.5 });
+    expect(readPrice('$1,320.00')).toEqual({ kind: 'number', value: 1320 });
+    expect(readPrice('N/A')).toEqual({ kind: 'empty' });
+    expect(readPrice(null)).toEqual({ kind: 'empty' });
+    expect(readPrice('No Bid')).toEqual({ kind: 'other', raw: 'No Bid' });
+  });
+});
+
+describe('planning an import', () => {
+  it('produces the expected items, rates and load log', async () => {
+    const plan = planRateCard(await allSheets(), mapping(), empty());
+    const rate = (code: string) => plan.clientRates.find((r) => r.code === code)?.rate;
+    const types = (t: string) => plan.log.filter((l) => l.type === t);
+
+    // Main and variant prices; 0 and N/A are "not offered".
+    expect(rate('PNL-001')).toBe(50);
+    expect(rate('PNL-001-RENT')).toBeUndefined();
+    expect(rate('PNL-001-ECO')).toBeUndefined();
+    expect(rate('PNL-002')).toBe(55.5);
+    expect(rate('PNL-002-RENT')).toBe(20);
+    const eco = plan.newItems.find((i) => i.code === 'PNL-002-ECO')!;
+    expect(eco).toMatchObject({ parentCode: 'PNL-002', variant: 'Eco', description: 'Rigid panel – Die cut', fallbackMarginKey: 'M-PRINT' });
+
+    // No bid: logged, not loaded.
+    expect(rate('PNL-003')).toBeUndefined();
+    expect(types('no_bid').map((l) => l.message)).toEqual(["No bid / no price: PNL-003 (Print card) Foam board – Clean cut – value 'No Bid' – not loaded"]);
+
+    // A repeated code with different values loads under a suffix; an identical repeat is merged.
+    expect(rate('PNL-002-B')).toBe(58);
+    expect(types('duplicate_code')[0]!.message).toBe("Duplicate code PNL-002 on Print card ('Rigid panel – Contour cut') loaded as PNL-002-B");
+    expect(types('duplicate_identical')).toHaveLength(1);
+
+    // Volume tiers on rows under a merged code cell: first tier loaded, tiers logged.
+    expect(rate('FEN-001')).toBe(200);
+    expect(rate('FEN-001-ECO')).toBe(300);
+    expect(types('tiers').map((l) => l.code)).toEqual(['FEN-001', 'FEN-001-ECO']);
+    expect(types('tiers')[0]!.message).toBe('Volume tiers on FEN-001: 1 to 99 = 200; 100 to 499 = 190; 500+ = 180 – first tier loaded');
+
+    // Headings ignored, excluded codes noted.
+    expect(plan.newItems.some((i) => i.code === 'PANELS' || i.code === 'FENCES')).toBe(false);
+    expect(types('excluded').map((l) => l.code)).toEqual(['SUR-001']);
+
+    // Sunday rate only where it differs; a one-off price used where the day rate is not applicable.
+    expect(rate('CRW-001-SUN')).toBeUndefined();
+    expect(rate('CRW-002-SUN')).toBe(950);
+    expect(rate('KIT-001')).toBe(250);
+    expect(rate('KIT-001-ONE')).toBeUndefined();
+    expect(plan.newItems.find((i) => i.code === 'KIT-001')).toMatchObject({ unit: 'each', fallbackMarginKey: 'M-EQUIP', side: 'Both' });
+
+    // Across cards: the earlier card wins; same prices merge quietly at info level.
+    expect(rate('CRW-002')).toBe(800);
+    expect(types('conflict').map((l) => l.message)).toEqual(['CRW-002: Labor card A (800) vs Labor card B (820) – Labor card A value loaded']);
+    expect(types('same_on_cards').map((l) => l.code)).toEqual(['CRW-001', 'CRW-002-SUN']);
+    expect(rate('CRW-003')).toBe(900);
+
+    expect(plan.summary).toMatchObject({ errors: 0, noBids: 1, duplicates: 1, conflicts: 1, proposedRates: 0 });
+    expect(plan.clientRates.every((r) => r.mode === 'active')).toBe(true);
+  });
+
+  it('keeps only the first row of a duplicate when asked', async () => {
+    const plan = planRateCard(await allSheets(), mapping({ onDuplicate: 'first' }), empty());
+    expect(plan.clientRates.find((r) => r.code === 'PNL-002-B')).toBeUndefined();
+    expect(plan.clientRates.find((r) => r.code === 'PNL-002')?.rate).toBe(55.5);
+  });
+
+  it('proposes changed prices, skips unchanged ones and rounds when asked', async () => {
+    const current = empty();
+    current.items.set('PNL-001', { side: 'Sell' }).set('PNL-002', { side: 'Sell' }).set('CMP-9', { side: 'Cost' });
+    current.activeClient.set('PNL-001', 50).set('PNL-002', 55.4999);
+    const plan = planRateCard(await allSheets(), mapping({ roundTo: 2 }), current);
+    expect(plan.clientRates.find((r) => r.code === 'PNL-001')).toBeUndefined();
+    expect(plan.clientRates.find((r) => r.code === 'PNL-002')).toEqual({ code: 'PNL-002', rate: 55.5, mode: 'proposed', from: 55.4999, replacesProposal: null });
+    expect(plan.summary.unchanged).toBeGreaterThanOrEqual(1);
+  });
+
+  it('reports a missing sheet and refuses client rates on cost-only items', async () => {
+    const current = empty();
+    current.items.set('PNL-001', { side: 'Cost' });
+    const m = mapping();
+    const plan = planRateCard(await allSheets(), { ...m, sheets: [...m.sheets, { ...m.sheets[0]!, sheet: 'Nope' }] }, current);
+    expect(plan.log.filter((l) => l.level === 'error').map((l) => l.type).sort()).toEqual(['cost_item', 'missing_sheet']);
+    expect(plan.summary.errors).toBe(2);
+  });
+});
+
+describe('import API', () => {
+  let ctx: Awaited<ReturnType<typeof setup>>;
+  beforeAll(async () => { ctx = await setup(); });
+  afterAll(async () => { await ctx.close(); });
+  const url = (p: string) => `/programs/${ctx.programId}${p}`;
+  const XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+
+  async function upload(as: string, file: Buffer, fileName: string, importId?: string) {
+    return ctx.app.inject({
+      method: 'POST',
+      url: url(importId ? `/imports/${importId}/files?fileName=${fileName}` : `/imports/rate-card?fileName=${fileName}`),
+      headers: { 'content-type': XLSX },
+      payload: file,
+      cookies: { rf_session: await ctx.cookie(as) },
+    });
+  }
+
+  it('refuses roles without rates.manage', async () => {
+    for (const who of ['cluster@example.com', 'production@example.com']) {
+      const res = await upload(who, await workbook({ Print: PRINT_CARD }), 'print.xlsx');
+      expect(res.statusCode, who).toBe(403);
+    }
+  });
+
+  it('rejects a file that is not a workbook', async () => {
+    const res = await upload('finance@example.com', Buffer.from('not a workbook'), 'x.xlsx');
+    expect(res.statusCode).toBe(400);
+  });
+
+  it('uploads several files, previews, commits, and re-imports with proposals only for changes', async () => {
+    const finance = await ctx.as('finance@example.com');
+    const first = await upload('finance@example.com', await workbook({ Print: PRINT_CARD }), 'print.xlsx');
+    expect(first.statusCode).toBe(201);
+    const imp = first.json();
+    expect(imp.sheets[0]).toMatchObject({ name: 'Print', headerRow: 3 });
+    expect(imp.sheets[0].columns.slice(0, 2)).toEqual([{ letter: 'A', heading: 'Code' }, { letter: 'B', heading: 'Product' }]);
+    await upload('finance@example.com', await workbook({ Labor: LABOR_CARD }), 'labor.xlsx', imp.id);
+    const added = await upload('finance@example.com', await workbook({ Labor: LABOR_CARD_2 }), 'labor-2.xlsx', imp.id);
+    expect(added.json().sheets.map((s: any) => s.file)).toEqual(['print.xlsx', 'labor.xlsx', 'labor-2.xlsx']);
+
+    const preview = await finance('POST', url(`/imports/${imp.id}/preview`), mapping());
+    expect(preview.statusCode).toBe(200);
+    const p = preview.json();
+    expect(p.summary).toMatchObject({ errors: 0, conflicts: 1, noBids: 1 });
+    expect(p.log.length).toBeGreaterThan(5);
+
+    // Nothing written before commit.
+    expect((await finance('GET', url('/catalog'))).json().some((i: any) => i.code === 'FEN-001')).toBe(false);
+
+    const commit = await finance('POST', url(`/imports/${imp.id}/commit`), { version: p.version });
+    expect(commit.statusCode).toBe(200);
+    expect(commit.json()).toMatchObject({ status: 'committed' });
+    const items = new Map((await finance('GET', url('/catalog'))).json().map((i: any) => [i.code, i]));
+    expect(items.get('FEN-001')).toMatchObject({ clientRate: 200, clientAgreement: 'Submitted', unit: 'each' });
+    expect(items.get('PNL-002-B')).toMatchObject({ clientRate: 58, parentCode: 'PNL-002' });
+    expect(items.get('KIT-001')).toMatchObject({ clientRate: 250, fallbackMarginKey: 'M-EQUIP' });
+    expect((await finance('GET', url('/rate-changes'))).json()[0]).toMatchObject({ kind: 'import' });
+    // A committed import cannot be committed again.
+    expect((await finance('POST', url(`/imports/${imp.id}/commit`), { version: commit.json().version })).statusCode).toBe(409);
+
+    // Second round: one price changed. The previous mapping is suggested.
+    const changed = { rows: PRINT_CARD.rows.map((r) => (r[0] === 'PNL-001' ? [...r.slice(0, 5), 52, ...r.slice(6)] : r)), merges: PRINT_CARD.merges };
+    const again = (await upload('finance@example.com', await workbook({ Print: changed }), 'print-v2.xlsx')).json();
+    await upload('finance@example.com', await workbook({ Labor: LABOR_CARD }), 'labor-v2.xlsx', again.id);
+    const third = (await upload('finance@example.com', await workbook({ Labor: LABOR_CARD_2 }), 'labor-2-v2.xlsx', again.id)).json();
+    expect(third.suggestedMapping.sheets.map((s: any) => s.file)).toEqual(['print-v2.xlsx', 'labor-v2.xlsx', 'labor-2-v2.xlsx']);
+    const p2 = (await finance('POST', url(`/imports/${again.id}/preview`), third.suggestedMapping)).json();
+    expect(p2.summary).toMatchObject({ newItems: 0, activeRates: 0, proposedRates: 1 });
+    expect(p2.clientRates).toEqual([{ code: 'PNL-001', rate: 52, mode: 'proposed', from: 50, replacesProposal: null }]);
+
+    // A change made after the preview makes the preview stale.
+    const items2 = new Map((await finance('GET', url('/catalog'))).json().map((i: any) => [i.code, i]));
+    await finance('POST', url('/client-rates/proposals'), { items: [{ itemId: (items2.get('PNL-001') as any).id, rate: 51 }] });
+    const stale = await finance('POST', url(`/imports/${again.id}/commit`), { version: p2.version });
+    expect(stale.statusCode).toBe(409);
+    expect(stale.json().error).toMatch(/Preview again/);
+
+    const p3 = (await finance('POST', url(`/imports/${again.id}/preview`), third.suggestedMapping)).json();
+    expect((await finance('POST', url(`/imports/${again.id}/commit`), { version: p3.version })).statusCode).toBe(200);
+    const history = (await finance('GET', url(`/catalog/${(items2.get('PNL-001') as any).id}/client-rates`))).json();
+    expect(history.map((h: any) => [h.lifecycle, h.rate])).toEqual([['Proposed', 52], ['Superseded', 51], ['Active', 50]]);
+  });
+
+  it('will not commit a preview whose load log has errors', async () => {
+    const finance = await ctx.as('finance@example.com');
+    const imp = (await upload('finance@example.com', await workbook({ Print: PRINT_CARD }), 'print.xlsx')).json();
+    const m = mapping();
+    const p = (await finance('POST', url(`/imports/${imp.id}/preview`), { ...m, sheets: [m.sheets[0], { ...m.sheets[1], file: 'missing.xlsx' }] })).json();
+    expect(p.summary.errors).toBe(1);
+    expect((await finance('POST', url(`/imports/${imp.id}/commit`), { version: p.version })).statusCode).toBe(422);
+    expect((await finance('POST', url(`/imports/${imp.id}/discard`))).json()).toMatchObject({ status: 'discarded' });
+  });
+});
