@@ -1,0 +1,296 @@
+// One forecast line: its totals, a certainty grid (quantity tier × rate
+// status) that filters the rows, and a trace showing where a row's number
+// comes from. Venue roles see client-side figures only.
+
+import { Link } from '@tanstack/react-router';
+import { useEffect, useMemo, useState } from 'react';
+import type { LineRow } from '../api';
+import { useProgram } from '../components/Shell';
+import { ErrorBox, Kpi, Skeletons } from '../components/ui';
+import { cellColors, cellFirmness } from '../firmness-grid';
+import { money, monthRange, number, pct } from '../format';
+import { useLine } from '../queries';
+import { lineRoute } from '../router';
+
+const DISCIPLINE = { print: 'Print', labor: 'Labor', equipment: 'Equipment' } as const;
+
+function quantityText(r: LineRow): string {
+  if (r.discipline === 'labor') return `${number(r.crew ?? 0, 2)} crew × ${number(r.days ?? 0, 2)} days`;
+  if (r.discipline === 'equipment') return `${number(r.units ?? 0, 2)} units × ${number(r.days ?? 0, 2)} days`;
+  return `${number(r.quantity ?? 0, 2)} ${r.unit}`;
+}
+
+export function LineDetailPage() {
+  const { programId, preview, program, can } = useProgram();
+  const { lineId } = lineRoute.useParams();
+  const q = useLine(programId, lineId, preview);
+  const seesCosts = can('costs.view');
+  const cur = program?.currency ?? 'USD';
+  const [cell, setCell] = useState<{ tier: string; status: string } | null>(null);
+  const [picked, setPicked] = useState<string | null>(null);
+  const line = q.data;
+
+  const tiers = program?.bands.quantity ?? [];
+  const statuses = program?.bands.clientRate ?? [];
+  const rows = line?.rows ?? [];
+  const grid = useMemo(() => {
+    const g = new Map<string, number>();
+    for (const r of rows) g.set(`${r.tier}|${r.clientStatus}`, (g.get(`${r.tier}|${r.clientStatus}`) ?? 0) + r.revenue);
+    return g;
+  }, [rows]);
+  const unplaced = rows.filter((r) => !tiers.some((t) => t.tier === r.tier) || !statuses.some((s) => s.tier === r.clientStatus));
+  const shown = cell ? rows.filter((r) => r.tier === cell.tier && r.clientStatus === cell.status) : rows;
+  const selected = rows.find((r) => r.id === picked) ?? shown[0];
+  useEffect(() => setPicked(null), [lineId]);
+
+  if (q.error) return <ErrorBox error={q.error} />;
+  if (!line) return <Skeletons />;
+
+  const title = [line.venue, line.workstream, line.category, line.subcategory].filter(Boolean).join(' · ');
+  const back = preview ? { preview: true } : {};
+
+  return (
+    <>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+        <nav aria-label="Breadcrumb" className="breadcrumb">
+          {seesCosts && (
+            <>
+              <Link to="/p/$programId/cockpit" params={{ programId }} search={back}>
+                Cockpit
+              </Link>
+              <span aria-hidden="true">/</span>
+            </>
+          )}
+          <Link to="/p/$programId/lines" params={{ programId }} search={{ ...back, venue: line.venueId }}>
+            {line.venue}
+          </Link>
+          <span aria-hidden="true">/</span>
+          <span>{[line.workstream, line.category, line.subcategory].filter(Boolean).join(' · ')}</span>
+        </nav>
+        <div className="page-head">
+          <h1 style={{ fontSize: 26 }}>{title}</h1>
+          <span className="hint">
+            Line {line.code} · {line.model} model{line.owner ? ` · Owner: ${line.owner}` : ''} · {monthRange(line.startMonth, line.endMonth)}
+          </span>
+        </div>
+      </div>
+
+      <section aria-label="Line totals" className="grid-4">
+        <Kpi label="Revenue EAC" value={money(line.revenueEac, cur)} note={`Basis: ${line.revenueBasis}`} />
+        {seesCosts ? (
+          <>
+            <Kpi label="Cost EAC" value={money(line.costEac ?? 0, cur)} note={`${money(line.committedCost ?? 0, cur)} committed · ${money(line.etc ?? 0, cur)} to complete`} />
+            <Kpi label="Gross profit" value={money(line.grossProfit ?? 0, cur)} note={`${pct(line.gpPct ?? 0)} margin · an output, never typed`} />
+          </>
+        ) : (
+          <>
+            <Kpi label="Rate-card revenue" value={money(line.rateCardRevenue, cur)} note="Quantities × client rates" />
+            <Kpi label="At agreed rates" value={money(line.rateCardRevenueAgreed, cur)} note="Part the client has agreed" />
+          </>
+        )}
+        <Kpi label="Downside / upside revenue" value={`${money(line.downsideRevenue, cur)} – ${money(line.upsideRevenue, cur)}`} note="From quantity and rate bands" small />
+      </section>
+
+      {rows.length === 0 ? (
+        <div className="card">
+          <div className="empty">This line has no quantity rows. Its revenue comes from {line.revenueBasis.toLowerCase()}.</div>
+        </div>
+      ) : (
+        <section className="grid-3" style={{ gridTemplateColumns: 'repeat(5, minmax(0, 1fr))' }}>
+          <div className="stack" style={{ gridColumn: 'span 3' }}>
+            <div className="card">
+              <div className="card-head">
+                <h2>Certainty grid: how firm is the quantity, how firm is the rate?</h2>
+                {cell && (
+                  <button type="button" className="btn small" onClick={() => setCell(null)}>
+                    Clear filter
+                  </button>
+                )}
+              </div>
+              <div className="cgrid" style={{ ['--cols' as string]: statuses.length }}>
+                <span />
+                {statuses.map((s) => (
+                  <span key={s.tier} className="h">
+                    Rate: {s.tier}
+                  </span>
+                ))}
+                {[...tiers].reverse().map((t) => {
+                  const ti = tiers.indexOf(t);
+                  return (
+                    <Row key={t.tier}>
+                      <span className="h">{t.tier}</span>
+                      {statuses.map((s, si) => {
+                        const v = grid.get(`${t.tier}|${s.tier}`) ?? 0;
+                        const on = cell?.tier === t.tier && cell.status === s.tier;
+                        const col = v ? cellColors(cellFirmness(ti, tiers.length, si, statuses.length)) : { bg: '#F6F6F3', ink: '#9EA3AD' };
+                        return (
+                          <button
+                            key={s.tier}
+                            type="button"
+                            aria-pressed={on}
+                            disabled={!v}
+                            aria-label={`Quantity ${t.tier}, rate ${s.tier}: ${money(v, cur)}`}
+                            onClick={() => setCell(on ? null : { tier: t.tier, status: s.tier })}
+                            style={{ background: col.bg, color: col.ink }}
+                          >
+                            {v ? money(v, cur) : '–'}
+                          </button>
+                        );
+                      })}
+                    </Row>
+                  );
+                })}
+              </div>
+              <p className="small">
+                Darker = firmer. Bottom right is locked; top left is the softest money. Click a cell to filter the rows below.
+                {unplaced.length > 0 && ` ${unplaced.length} rows have no rate status yet (missing client rate) and are not in the grid.`}
+              </p>
+            </div>
+
+            <div className="card flush">
+              <div className="card-head">
+                <h2>Quantity rows</h2>
+                <span className="hint">
+                  {shown.length} row{shown.length === 1 ? '' : 's'} · click a row to trace it
+                </span>
+              </div>
+              <div className="table-wrap">
+                <table className="data" style={{ minWidth: 600 }}>
+                  <thead>
+                    <tr>
+                      <th scope="col">Item</th>
+                      <th scope="col" className="r">
+                        Billable qty
+                      </th>
+                      <th scope="col" className="r">
+                        Client rate
+                      </th>
+                      <th scope="col">Firmness</th>
+                      <th scope="col" className="r">
+                        Revenue
+                      </th>
+                      {seesCosts && (
+                        <th scope="col" className="r">
+                          Cost
+                        </th>
+                      )}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {shown.map((r) => (
+                      <tr key={r.id} className={selected?.id === r.id ? 'selected' : undefined}>
+                        <td>
+                          <button type="button" onClick={() => setPicked(r.id)} aria-pressed={selected?.id === r.id} style={{ background: 'none', border: 0, padding: 0, textAlign: 'left', color: 'var(--ink)', fontSize: 13, minHeight: 32 }}>
+                            <strong style={{ fontWeight: 600 }}>{r.description || r.code}</strong>
+                            <span className="sub">
+                              {r.code} · {DISCIPLINE[r.discipline]}
+                              {r.phase ? ` · ${r.phase}` : ''}
+                            </span>
+                          </button>
+                        </td>
+                        <td className="r">{number(r.billableQuantity, 2)}</td>
+                        <td className="r">{money(r.clientRate, cur, { compact: false })}</td>
+                        <td>
+                          <span style={{ fontSize: 12, color: 'var(--ink-3)' }}>
+                            {r.tier} · {r.clientStatus || 'No rate'}
+                          </span>
+                        </td>
+                        <td className="r" style={{ fontWeight: 600 }}>
+                          {money(r.revenue, cur)}
+                        </td>
+                        {seesCosts && <td className="r">{money(r.cost ?? 0, cur)}</td>}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+
+          {selected && <Trace r={selected} currency={cur} seesCosts={seesCosts} bands={program!.bands} />}
+        </section>
+      )}
+    </>
+  );
+}
+
+function Row({ children }: { children: React.ReactNode }) {
+  return <>{children}</>;
+}
+
+function Trace({ r, currency, seesCosts, bands }: { r: LineRow; currency: string; seesCosts: boolean; bands: NonNullable<ReturnType<typeof useProgram>['program']>['bands'] }) {
+  const qBand = bands.quantity.find((b) => b.tier === r.tier);
+  const rBand = bands.clientRate.find((b) => b.tier === r.clientStatus);
+  const band = (b?: { low: number; high: number }) => (b ? `${pct(b.low, 0, { sign: true })} / ${pct(b.high, 0, { sign: true })}` : 'no band');
+  const m = (v: number) => money(v, currency, { compact: false });
+  return (
+    <aside aria-label="Trace" className="card" style={{ gridColumn: 'span 2', position: 'sticky', top: 16 }}>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+        <span className="small">Where this number comes from</span>
+        <h2 style={{ fontSize: 18 }}>{r.description || r.code}</h2>
+        <span className="kpi-value">{m(r.revenue)}</span>
+      </div>
+      <ol className="trace">
+        <li>
+          <span className="step" aria-hidden="true">
+            1
+          </span>
+          <div>
+            <strong style={{ fontWeight: 600 }}>
+              Quantity: {quantityText(r)} = {number(r.billableQuantity, 2)} billable
+            </strong>
+            <br />
+            <span className="muted">
+              Tier {r.tier} (band {band(qBand)}){r.discipline === 'labor' && r.billable === false ? ' · not billable' : ''}
+              {r.discipline === 'labor' && r.uplift ? ` · uplift ${pct(r.uplift, 0)}` : ''}
+            </span>
+          </div>
+        </li>
+        <li>
+          <span className="step" aria-hidden="true">
+            2
+          </span>
+          <div>
+            <strong style={{ fontWeight: 600 }}>
+              Client rate: {m(r.clientRate)} per {r.unit || 'unit'}
+            </strong>
+            <br />
+            <span className="muted">
+              {r.code} on the client rate card · {r.clientStatus || 'no rate yet'} (band {band(rBand)})
+            </span>
+          </div>
+        </li>
+        <li>
+          <span className="step" aria-hidden="true">
+            3
+          </span>
+          <div>
+            <strong style={{ fontWeight: 600 }}>Revenue: {m(r.revenue)}</strong>
+            <br />
+            <span className="muted">
+              Range {m(r.downsideRevenue)} to {m(r.upsideRevenue)} from the two bands
+            </span>
+          </div>
+        </li>
+        {seesCosts && (
+          <li>
+            <span className="step" aria-hidden="true">
+              4
+            </span>
+            <div>
+              <strong style={{ fontWeight: 600 }}>
+                Cost: {m(r.cost ?? 0)} at {m(r.costRate ?? 0)} per {r.unit || 'unit'}
+              </strong>
+              <br />
+              <span className="muted">
+                Supplier basis {r.supplierBasis || 'none'}
+                {r.check && r.check !== 'OK' ? ` · check: ${r.check}` : ''}
+              </span>
+            </div>
+          </li>
+        )}
+      </ol>
+      {r.note && <div className="callout">{r.note}</div>}
+    </aside>
+  );
+}

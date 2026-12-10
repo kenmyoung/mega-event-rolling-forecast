@@ -10,8 +10,8 @@ The app is generic. Each event is a *program*, configured entirely through data:
 |---|---|
 | `packages/engine` | Calculation engine (requirements §5). Matches the v3 reference workbook on every line, item and dashboard figure. |
 | `packages/domain` | Roles, permissions and input schemas shared by API and web. |
-| `apps/api` | Milestone 1: PostgreSQL schema, developer sign-in, roles, audit trail, programs, venues, reference lists. Milestone 2a: catalog, versioned client rates (propose, adopt, mark Agreed), supplier rates, recipes, mixes, fallback margins, costs resolved live by the engine. Milestone 2b: Excel rate-card import with mapping, preview, load log and commit ([docs/RATE_CARD_IMPORT.md](docs/RATE_CARD_IMPORT.md)). Milestone 3: assumption versions (propose, adopt, discard) and forecast preview (Active vs Active + Proposed). Milestone 4: forecast lines with print, labor and equipment quantities, priced live; venue roles limited to their venues at client rates. Milestone 5: client commitments, purchase orders and supplier invoices, entered by hand or imported from Excel or CSV with a column mapping ([docs/FINANCE_IMPORT.md](docs/FINANCE_IMPORT.md)), feeding committed cost and revenue basis live. |
-| `apps/web` | Not started. The interaction prototype is the design reference. |
+| `apps/api` | Milestone 1: PostgreSQL schema, developer sign-in, roles, audit trail, programs, venues, reference lists. Milestone 2a: catalog, versioned client rates (propose, adopt, mark Agreed), supplier rates, recipes, mixes, fallback margins, costs resolved live by the engine. Milestone 2b: Excel rate-card import with mapping, preview, load log and commit ([docs/RATE_CARD_IMPORT.md](docs/RATE_CARD_IMPORT.md)). Milestone 3: assumption versions (propose, adopt, discard) and forecast preview (Active vs Active + Proposed). Milestone 4: forecast lines with print, labor and equipment quantities, priced live; venue roles limited to their venues at client rates. Milestone 5: client commitments, purchase orders and supplier invoices, entered by hand or imported from Excel or CSV with a column mapping ([docs/FINANCE_IMPORT.md](docs/FINANCE_IMPORT.md)), feeding committed cost and revenue basis live. Milestone 6: cockpit endpoint (KPIs, firmness, GP range, breakdowns, phasing, needs attention). |
+| `apps/web` | React web app following the interaction prototype. Milestone 6: sign-in, cockpit (headline KPIs, how firm revenue and cost are, GP range, by venue and workstream, monthly phasing, needs attention), forecast lines, and line detail with certainty grid and trace. Preview mode works throughout. Assumptions, venue plans, risk and snapshots follow. |
 
 ## Local development
 
@@ -22,8 +22,10 @@ Everything runs on your own machine; no cloud account is needed until the app is
 ```bash
 pnpm install
 pnpm setup       # starts PostgreSQL in Docker, creates the tables, loads demo data
-pnpm dev         # API on http://127.0.0.1:3001
+pnpm dev         # web app on http://localhost:5173, API on http://127.0.0.1:3001
 ```
+
+Open http://localhost:5173 and pick a demo user. Each user shows the app as their role sees it; a venue cluster manager, for example, sees only their venues' lines, at client rates.
 
 Try it:
 
@@ -32,7 +34,7 @@ curl http://127.0.0.1:3001/health
 curl http://127.0.0.1:3001/auth/dev-users      # demo users, one per role
 ```
 
-Sign in by posting a user's id to `/auth/dev-login`. The session is a cookie, so use `curl -c cookies -b cookies …` or the web app (coming next).
+To call the API directly, sign in by posting a user's id to `/auth/dev-login`. The session is a cookie, so use `curl -c cookies -b cookies …`.
 
 **Demo data** (`apps/api/seed/demo.json`) is fictional: one program, four venues, and a user for every role, so you can see what each role is allowed to see.
 
@@ -44,6 +46,7 @@ Settings live in `apps/api/.env` (copy `.env.example`). The defaults match `dock
 |---|---|
 | `pnpm test` | Engine parity tests, domain tests and API tests (API tests use an in-memory Postgres, no Docker needed) |
 | `pnpm typecheck` | Type-checks every package |
+| `pnpm build` | Production build of the web app |
 | `pnpm db:up` / `pnpm db:down` | Start / stop the local database |
 | `pnpm db:migrate` | Apply database migrations |
 | `pnpm db:seed` | Load the demo data (safe to repeat) |

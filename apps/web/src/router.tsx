@@ -1,0 +1,66 @@
+// Routes: sign-in, then everything inside a program. Preview mode lives in
+// the URL (?preview=1) so a preview view can be shared and survives reloads.
+
+import { createRootRoute, createRoute, createRouter, Navigate, Outlet } from '@tanstack/react-router';
+import { Shell } from './components/Shell';
+import { CockpitPage } from './pages/Cockpit';
+import { LineDetailPage } from './pages/LineDetail';
+import { LinesPage } from './pages/Lines';
+import { ProgramPicker } from './pages/ProgramPicker';
+import { SignInPage } from './pages/SignIn';
+
+export interface ProgramSearch {
+  preview?: boolean;
+}
+export interface LinesSearch extends ProgramSearch {
+  venue?: string;
+  workstream?: string;
+  q?: string;
+}
+
+const rootRoute = createRootRoute({ component: () => <Outlet /> });
+
+const signInRoute = createRoute({ getParentRoute: () => rootRoute, path: '/sign-in', component: SignInPage });
+const indexRoute = createRoute({ getParentRoute: () => rootRoute, path: '/', component: ProgramPicker });
+
+const programRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/p/$programId',
+  validateSearch: (s: Record<string, unknown>): ProgramSearch => (s.preview === true || s.preview === 1 || s.preview === '1' || s.preview === 'true' ? { preview: true } : {}),
+  component: Shell,
+});
+
+const programIndexRoute = createRoute({
+  getParentRoute: () => programRoute,
+  path: '/',
+  component: function ProgramHome() {
+    const { programId } = programIndexRoute.useParams();
+    return <Navigate to="/p/$programId/cockpit" params={{ programId }} search={(s: ProgramSearch) => s} replace />;
+  },
+});
+
+export const cockpitRoute = createRoute({ getParentRoute: () => programRoute, path: '/cockpit', component: CockpitPage });
+
+export const linesRoute = createRoute({
+  getParentRoute: () => programRoute,
+  path: '/lines',
+  validateSearch: (s: Record<string, unknown>): LinesSearch => ({
+    ...(s.venue ? { venue: String(s.venue) } : {}),
+    ...(s.workstream ? { workstream: String(s.workstream) } : {}),
+    ...(s.q ? { q: String(s.q) } : {}),
+  }),
+  component: LinesPage,
+});
+
+export const lineRoute = createRoute({ getParentRoute: () => programRoute, path: '/lines/$lineId', component: LineDetailPage });
+
+const routeTree = rootRoute.addChildren([signInRoute, indexRoute, programRoute.addChildren([programIndexRoute, cockpitRoute, linesRoute, lineRoute])]);
+
+export const router = createRouter({ routeTree, defaultPreload: 'intent' });
+export { programRoute };
+
+declare module '@tanstack/react-router' {
+  interface Register {
+    router: typeof router;
+  }
+}

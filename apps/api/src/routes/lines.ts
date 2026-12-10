@@ -3,7 +3,7 @@
 // Venue roles see and edit only their assigned venues' lines, at client rates:
 // their serializers have no cost, margin or supplier fields (NFR-01, NFR-02).
 
-import { and, eq, isNull, or, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNull, or, sql } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import {
   can,
@@ -179,10 +179,18 @@ export function lineRoutes(app: FastifyInstance, db: Db) {
     const seesCosts = can(who, 'costs.view');
     const { stored, pricedRow, lineResult, venueName } = await priced(programId, set === 'preview' ? 'preview' : 'active');
     const rows = stored.rows.filter((r) => r.lineId === line.id);
+    const codes = [...new Set(rows.map((r) => r.code))];
+    const [items, mixes] = codes.length
+      ? await Promise.all([
+          db.select({ code: catalogItems.code, description: catalogItems.description, unit: catalogItems.unit }).from(catalogItems).where(and(eq(catalogItems.programId, programId), isNull(catalogItems.deletedAt), inArray(catalogItems.code, codes))),
+          db.select({ code: mixProfiles.code, description: mixProfiles.description, unit: mixProfiles.unit }).from(mixProfiles).where(and(eq(mixProfiles.programId, programId), isNull(mixProfiles.deletedAt), inArray(mixProfiles.code, codes))),
+        ])
+      : [[], []];
+    const described = new Map([...mixes, ...items].map((i) => [i.code, { description: i.description, unit: i.unit }]));
     return {
       ...lineFields(line, venueName.get(line.venueId) ?? ''),
       ...(seesCosts ? costFigures(line, lineResult.get(line.code)) : clientFigures(lineResult.get(line.code))),
-      rows: rows.map((r) => ({ ...rowFields(r), ...(seesCosts ? costRow(pricedRow.get(r.id)) : clientRow(pricedRow.get(r.id))) })),
+      rows: rows.map((r) => ({ ...rowFields(r), description: described.get(r.code)?.description ?? '', unit: described.get(r.code)?.unit ?? '', ...(seesCosts ? costRow(pricedRow.get(r.id)) : clientRow(pricedRow.get(r.id))) })),
     };
   });
 

@@ -1,0 +1,100 @@
+// The program cockpit (RPT-01 to RPT-05, RPT-09): headline KPIs, how firm
+// revenue and cost are, the GP range, breakdowns by venue and workstream,
+// monthly phasing and what needs attention. Costs are shown, so it needs
+// costs.view; venue roles use their venue plans instead.
+
+import { and, eq, isNull, sql } from 'drizzle-orm';
+import type { FastifyInstance } from 'fastify';
+import { can } from '@rolling-forecast/domain';
+import { calculateProgram, type LineResult } from '@rolling-forecast/engine';
+import { principalFor } from '../auth.js';
+import type { Db } from '../db/client.js';
+import { assumptions, clientRates } from '../db/schema.js';
+import { readCommitmentData } from '../forecast/commitments-data.js';
+import { loadProgramInput } from '../forecast/input.js';
+import { readForecastData } from '../forecast/lines-data.js';
+import { forbidden } from '../http.js';
+
+/** Revenue firmness, firmest first. Each is a sum of engine revenue-ladder parts. */
+const FIRMNESS = [
+  { key: 'locked', parts: ['revInvoiced', 'revFixedContract', 'revRateCardAgreed'] },
+  { key: 'priced', parts: ['revRateCardNotAgreed'] },
+  { key: 'budget', parts: ['revBudgetApproved'] },
+  { key: 'assumption', parts: ['revAssumption'] },
+] as const;
+
+function firmness(lines: LineResult[]) {
+  return Object.fromEntries(
+    FIRMNESS.map((f) => [f.key, lines.reduce((s, l) => s + f.parts.reduce((t, p) => t + ((l as unknown as Record<string, number>)[p] ?? 0), 0), 0)]),
+  ) as Record<(typeof FIRMNESS)[number]['key'], number>;
+}
+
+function totals(lines: LineResult[]) {
+  const revenueEac = lines.reduce((s, l) => s + l.revenueEac, 0);
+  const costEac = lines.reduce((s, l) => s + l.costEac, 0);
+  const grossProfit = revenueEac - costEac;
+  return { revenueEac, costEac, grossProfit, gpPct: revenueEac ? grossProfit / revenueEac : 0, firmness: firmness(lines), lines: lines.length };
+}
+
+export function cockpitRoutes(app: FastifyInstance, db: Db) {
+  app.get('/programs/:programId/cockpit', async (req) => {
+    const { programId } = req.params as { programId: string };
+    const who = await principalFor(db, req, programId);
+    if (!can(who, 'costs.view')) throw forbidden();
+    const set = (req.query as { set?: string }).set === 'preview' ? 'preview' : 'active';
+
+    const [input, stored, committed, proposedAssumptions, proposedRates] = await Promise.all([
+      loadProgramInput(db, programId, set),
+      readForecastData(db, programId),
+      readCommitmentData(db, programId),
+      db.select({ n: sql<number>`count(*)::int` }).from(assumptions).where(and(eq(assumptions.programId, programId), eq(assumptions.status, 'Proposed'), isNull(assumptions.deletedAt))),
+      db.select({ n: sql<number>`count(*)::int` }).from(clientRates).where(and(eq(clientRates.programId, programId), eq(clientRates.lifecycle, 'Proposed'), isNull(clientRates.deletedAt))),
+    ]);
+    const r = calculateProgram(input);
+    const byCode = new Map(r.lines.map((l) => [l.id, l]));
+
+    const venues = stored.venues
+      .filter((v) => !v.deletedAt)
+      .map((v) => {
+        const lines = stored.lines.filter((l) => l.venueId === v.id).map((l) => byCode.get(l.code)).filter((l): l is LineResult => !!l);
+        return { id: v.id, code: v.code, name: v.name, cluster: v.cluster, isShared: v.isShared, ...totals(lines) };
+      })
+      .filter((v) => v.lines > 0)
+      .sort((a, b) => Number(a.isShared) - Number(b.isShared) || b.revenueEac - a.revenueEac);
+
+    const workstreams = [...new Set(stored.lines.map((l) => l.workstream))]
+      .map((name) => ({ name, ...totals(stored.lines.filter((l) => l.workstream === name).map((l) => byCode.get(l.code)).filter((l): l is LineResult => !!l)) }))
+      .sort((a, b) => b.revenueEac - a.revenueEac);
+
+    const overInvoiced = committed.pos.filter((p) => p.status !== 'Cancelled' && (committed.invoiced.get(p.id) ?? 0) > Number(p.amount)).length;
+    const flaggedLines = r.lines.filter((l) => l.check !== 'OK').map((l) => ({ code: l.id, check: l.check }));
+
+    return {
+      set,
+      asOfDate: input.settings.asOfDate,
+      currency: input.settings.currency,
+      kpis: r.kpis,
+      atCompletion: r.atCompletion,
+      contingency: r.contingency,
+      managementReservePct: input.settings.managementReservePct,
+      firmness: firmness(r.lines),
+      revenueLadder: r.revenueLadder,
+      costLadder: r.costLadder,
+      revenueGrid: r.revenueGrid,
+      costGrid: r.costGrid,
+      venues,
+      workstreams,
+      phasing: r.phasing,
+      proposals: { assumptions: proposedAssumptions[0]!.n, clientRates: proposedRates[0]!.n },
+      attention: {
+        itemsOnFallback: r.health.itemsOnFallback,
+        pendingCOs: r.health.pendingCOs,
+        linesFlagged: r.health.linesFlagged,
+        rowsFlagged: r.health.rowsFlagged,
+        unphasedEac: r.health.unphasedEac,
+        overInvoicedPOs: overInvoiced,
+        flaggedLines: flaggedLines.slice(0, 20),
+      },
+    };
+  });
+}

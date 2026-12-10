@@ -52,7 +52,7 @@ Roles from the requirements: Steering Committee, Program Director, Finance / Com
 ### Web app
 
 - React + TypeScript + Vite, TanStack Query for server state, TanStack Router.
-- Grids: Glide Data Grid or AG Grid Community for large editable tables and the venue day-by-day grid. **(decide)**
+- Grids: read-only tables are plain HTML tables. Glide Data Grid or AG Grid Community for large editable tables and the venue day-by-day grid. **(decide when venue planning starts)**
 - Charts follow the prototype's visual language: one blue firmness scale (darker = firmer), amber reserved for preview mode, orange for risk / downside.
 - Desktop-first; read-only dashboard usable on tablet (NFR-07).
 
@@ -79,8 +79,8 @@ Each milestone ends with something running on real program data.
 | 2 | **Catalog and rate cards** (done; import described in RATE_CARD_IMPORT.md): catalog, versioned client rates, Excel import with load log, supplier rates, fallback margins | RCT-01–05, RCT-07, INT-01 | The v3 rate cards load through the importer with the same load log |
 | 3 | **Assumptions: versioning, preview, adopt** (done) | ASM-01–04, RPT-10 | Preview and adopt work end to end, as in the prototype |
 | 4 | **Forecast lines and quantities** (done) | FCL-01–05 | One venue's print, labor and equipment rows priced live |
-| 5 | **Commitments and POs by file import** (in review; import described in FINANCE_IMPORT.md) | CMT-01–04 | Forecast matches the workbook for the same data |
-| 6 | Cockpit: KPIs, ladders, grids, breakdowns, model health | RPT-01–05, RPT-09 | The prototype's cockpit, on live data |
+| 5 | **Commitments and POs by file import** (done; import described in FINANCE_IMPORT.md) | CMT-01–04 | Forecast matches the workbook for the same data |
+| 6 | **Cockpit: KPIs, ladders, grids, breakdowns, model health** (in review: web app, cockpit, lines and line detail; screens built as the prototype shows them, to be refined after the app works end to end) | RPT-01–05, RPT-09 | The prototype's cockpit, on live data |
 | 7 | Snapshots and bridge | SNP-01–02, RPT-06 | Month-on-month bridge reconciles to GP EAC |
 
 Later: risk and contingency workflow with approval thresholds, venue planning UI and roll-up, schedule-based phasing, price / volume bridge, finance connector.
