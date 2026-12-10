@@ -9,11 +9,11 @@ import { api, type PlanRow, type VenuePlan } from '../api';
 import { useProgram } from '../components/Shell';
 import { ErrorBox, Kpi, Skeletons } from '../components/ui';
 import { date, money, number } from '../format';
-import { useVenuePlan } from '../queries';
+import { FORECAST_KEYS, useVenuePlan } from '../queries';
+import { QtyInput } from '../components/QtyInput';
 import { venuePlanRoute } from '../router';
 import { buildTimeline, planTotals, STATUS_STEPS, statusLabel, type Timeline } from '../venue-plan-view';
 
-const STALE_KEYS = ['venue-plan', 'venues', 'lines', 'line', 'cockpit'];
 
 export function VenuePlanPage() {
   const { programId, preview, program } = useProgram();
@@ -89,7 +89,7 @@ function StatusCard({ plan, programId }: { plan: VenuePlan; programId: string })
     mutationFn: () => api<{ rowsMoved: number }>(`/programs/${programId}/venues/${plan.venue.id}/plan/${step}`, { method: 'POST', body: { version: plan.venue.version } }),
     onSuccess: async () => {
       setConfirming(false);
-      await Promise.all(STALE_KEYS.map((k) => qc.invalidateQueries({ queryKey: [k] })));
+      await Promise.all(FORECAST_KEYS.map((k) => qc.invalidateQueries({ queryKey: [k] })));
     },
   });
 
@@ -314,59 +314,5 @@ function QtyRow({ row, plan, programId, cur }: { row: PlanRow; plan: VenuePlan; 
       </td>
       <td className="r num">{money(row.revenue, cur)}</td>
     </tr>
-  );
-}
-
-function QtyInput({ row, field, label, step, programId, disabled }: { row: PlanRow; field: 'crew' | 'units' | 'days' | 'quantity'; label: string; step: number; programId: string; disabled: boolean }) {
-  const qc = useQueryClient();
-  const saved = row[field] ?? 0;
-  const [draft, setDraft] = useState<string | null>(null);
-  const save = useMutation({
-    mutationFn: (value: number) => api(`/programs/${programId}/lines/${row.lineId}/rows/${row.id}`, { method: 'PATCH', body: { [field]: value, version: row.version } }),
-    onSettled: async () => {
-      await Promise.all(STALE_KEYS.map((k) => qc.invalidateQueries({ queryKey: [k] })));
-      setDraft(null);
-    },
-  });
-  const commit = (raw: string) => {
-    const v = Number(raw);
-    if (raw.trim() === '' || !Number.isFinite(v) || v < 0 || v === saved) return setDraft(null);
-    save.mutate(v);
-  };
-  const bump = (d: number) => {
-    const v = Math.max(0, (draft === null ? saved : Number(draft)) + d);
-    setDraft(String(v));
-    save.mutate(v);
-  };
-  const id = `${row.id}-${field}`;
-  return (
-    <span className={`stepper${save.isError ? ' bad' : ''}`} title={save.error instanceof Error ? save.error.message : undefined}>
-      {!disabled && (
-        <button type="button" aria-label={`Fewer ${label}`} onClick={() => bump(-step)} disabled={save.isPending || saved <= 0}>
-          −
-        </button>
-      )}
-      <label className="visually-hidden" htmlFor={id}>
-        {label}
-      </label>
-      <input
-        id={id}
-        inputMode="decimal"
-        value={draft ?? String(saved)}
-        disabled={disabled || save.isPending}
-        onChange={(e) => setDraft(e.target.value)}
-        onBlur={(e) => commit(e.target.value)}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
-          if (e.key === 'Escape') setDraft(null);
-        }}
-      />
-      {!disabled && (
-        <button type="button" aria-label={`More ${label}`} onClick={() => bump(step)} disabled={save.isPending}>
-          +
-        </button>
-      )}
-      <span className="hint">{label}</span>
-    </span>
   );
 }

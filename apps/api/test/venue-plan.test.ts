@@ -62,6 +62,7 @@ describe('venue plan', () => {
     expect(signed.json()).toMatchObject({ planStatus: 'signed_off', rowsMoved: 6, tier: 'Approved' });
     after = (await install('GET', url(`/venues/${nar}/plan`))).json();
     expect(after.canEdit).toBe(false);
+    expect((await install('GET', url(`/lines/${after.rows[0].lineId}`))).json().planStatus).toBe('signed_off');
     const row = after.rows[0];
     const edit = await install('PATCH', url(`/lines/${row.lineId}/rows/${row.id}`), { note: 'late change', version: row.version });
     expect(edit.statusCode).toBe(409);

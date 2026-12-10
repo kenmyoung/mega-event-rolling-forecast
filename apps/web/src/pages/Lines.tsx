@@ -2,10 +2,11 @@
 // text. Venue roles see their venues only, at client rates (no cost columns).
 
 import { Link, useNavigate } from '@tanstack/react-router';
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import type { Line } from '../api';
 import { PreviewToggle, useProgram } from '../components/Shell';
 import { ErrorBox, Skeletons } from '../components/ui';
+import { LineForm } from '../components/LineEditing';
 import { money, monthRange, pct } from '../format';
 import { useCockpit, useLines } from '../queries';
 import { linesRoute } from '../router';
@@ -21,6 +22,8 @@ export function LinesPage() {
   const cockpit = useCockpit(programId, false, seesCosts);
   const proposals = seesCosts ? (cockpit.data?.proposals.assumptions ?? 0) + (cockpit.data?.proposals.clientRates ?? 0) : 0;
   const cur = program?.currency ?? 'USD';
+  const [creating, setCreating] = useState(false);
+  const routerNavigate = useNavigate();
 
   const all = lines.data ?? [];
   const venues = useMemo(() => [...new Map(all.map((l) => [l.venueId, l.venue])).entries()].sort((a, b) => a[1].localeCompare(b[1])), [all]);
@@ -55,8 +58,24 @@ export function LinesPage() {
           </nav>
           <h1>{venueName ?? search.workstream ?? 'Forecast lines'}</h1>
         </div>
-        <div className="actions">{seesCosts && <PreviewToggle proposals={proposals} />}</div>
+        <div className="actions">
+          {can('lines.manage') && !creating && (
+            <button type="button" className="btn primary" onClick={() => setCreating(true)}>
+              New line
+            </button>
+          )}
+          {seesCosts && <PreviewToggle proposals={proposals} />}
+        </div>
       </header>
+      {creating && (
+        <LineForm
+          programId={programId}
+          seesCosts={seesCosts}
+          defaults={{ venueId: search.venue ?? '', workstream: search.workstream ?? '' }}
+          onCancel={() => setCreating(false)}
+          onDone={(id) => routerNavigate({ to: '/p/$programId/lines/$lineId', params: { programId, lineId: id }, search: preview ? { preview: true } : {} })}
+        />
+      )}
 
       <div className="filters" role="search">
         <label className="visually-hidden" htmlFor="f-venue">
