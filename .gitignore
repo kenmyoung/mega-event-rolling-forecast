@@ -8,3 +8,6 @@ coverage/
 *.xlsm
 .env
 *.local.ts
+
+# Local database backups (pnpm backup)
+backups/

@@ -1,6 +1,7 @@
 {
   "name": "mega-event-rolling-forecast",
   "private": true,
+  "version": "0.1.0",
   "description": "Rolling forecast and planning system for multi-venue event programs",
   "scripts": {
     "db:up": "docker compose up -d --wait",
@@ -11,7 +12,9 @@
     "dev": "pnpm db:migrate && pnpm --parallel --filter @rolling-forecast/api --filter @rolling-forecast/web dev",
     "build": "pnpm --filter @rolling-forecast/web build",
     "test": "pnpm -r test",
-    "typecheck": "pnpm -r typecheck"
+    "typecheck": "pnpm -r typecheck",
+    "backup": "pnpm --filter @rolling-forecast/api db:backup",
+    "restore": "pnpm --filter @rolling-forecast/api db:restore"
   },
   "packageManager": "pnpm@9.15.0"
 }
