@@ -69,7 +69,7 @@ describe.each(fixtures.map((f) => [f.version, f] as const))('upgrading a v%s dat
       const director = users.find((u) => u.email.startsWith('director'))!;
       const login = await app.inject({ method: 'POST', url: '/auth/dev-login', payload: { userId: director.id } });
       const cookies = { rf_session: login.cookies.find((c) => c.name === 'rf_session')!.value };
-      for (const path of ['/cockpit', '/lines', '/snapshots', '/risks', '/contingency', '/imports']) {
+      for (const path of ['/cockpit', '/lines', '/snapshots', '/risks', '/contingency', '/imports', '/team']) {
         const res = await app.inject({ url: `/programs/${program.id}${path}`, cookies });
         expect(res.statusCode, `${path}: ${res.body.slice(0, 200)}`).toBe(200);
       }
@@ -82,5 +82,5 @@ describe.each(fixtures.map((f) => [f.version, f] as const))('upgrading a v%s dat
       await app.close();
       await client.close();
     }
-  });
+  }, 60_000); // Applies every migration on PGlite and loads each screen: well past the 5 s default on CI runners.
 });
