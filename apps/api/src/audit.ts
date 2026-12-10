@@ -4,7 +4,7 @@
 import type { Db } from './db/client.js';
 import { auditEvents } from './db/schema.js';
 
-export type AuditAction = 'create' | 'update' | 'delete' | 'add_member' | 'remove_member';
+export type AuditAction = 'create' | 'update' | 'delete' | 'add_member' | 'remove_member' | 'plan_submit' | 'plan_sign_off' | 'plan_reopen';
 
 export async function audit(
   tx: Db,

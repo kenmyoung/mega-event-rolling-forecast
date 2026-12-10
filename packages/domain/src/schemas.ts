@@ -49,6 +49,8 @@ export const programCreateSchema = z.object({
   managementReservePct: z.number().min(0).max(1),
   executivesSeeCosts: z.boolean().default(false),
   bands: bandsSchema,
+  /** Tiers a venue plan moves rows to. Unset means the 2nd and 3rd quantity tiers. */
+  venuePlanTiers: z.object({ submitted: z.string().trim().min(1).optional(), signedOff: z.string().trim().min(1).optional() }).default({}),
 });
 export type ProgramCreate = z.infer<typeof programCreateSchema>;
 

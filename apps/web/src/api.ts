@@ -223,3 +223,44 @@ export interface AssumptionHistory extends AssumptionVersion {
   discardReason: string | null;
   createdAt: string;
 }
+
+// ---- Venue plans ----
+
+export type PlanStatus = 'draft' | 'submitted' | 'signed_off';
+
+export interface Venue {
+  id: string;
+  code: string;
+  name: string;
+  cluster: string;
+  isShared: boolean;
+  phaseDates: Record<string, string>;
+  planStatus: PlanStatus;
+  planVersion: number;
+  planStatusAt: string | null;
+  version: number;
+}
+
+export interface PhaseWindowView {
+  key: string;
+  label: string;
+  start: string;
+  end: string;
+  days: number;
+}
+
+export interface PlanRow extends LineRow {
+  version: number;
+  lineId: string;
+  lineCode: string;
+}
+
+export interface VenuePlan {
+  venue: Omit<Venue, 'isShared'> & { planStatusByName: string | null };
+  tiers: { submitted: string; signedOff: string } | null;
+  windows: PhaseWindowView[];
+  canEdit: boolean;
+  canChangeStatus: boolean;
+  lines: { id: string; code: string; workstream: string; category: string; subcategory: string }[];
+  rows: PlanRow[];
+}
