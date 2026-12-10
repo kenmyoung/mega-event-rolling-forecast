@@ -353,3 +353,66 @@ export const quantityRows = pgTable(
   },
   (t) => [index('quantity_rows_line').on(t.lineId), index('quantity_rows_program').on(t.programId)],
 );
+
+// ---- Commitments, purchase orders and invoices (CMT-01 to CMT-04) ----
+
+/** Client-side commitments against a line: budgets, fixed contracts, change orders, invoices. */
+export const clientCommitments = pgTable(
+  'client_commitments',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    programId: uuid('program_id').notNull().references(() => programs.id),
+    reference: text('reference').notNull(),
+    lineId: uuid('line_id').notNull().references(() => forecastLines.id),
+    type: text('type').notNull(), // Budget Approved | Fixed Contract | CO Approved | CO Pending | Invoice
+    amount: numeric('amount').notNull(),
+    date: date('date'),
+    note: text('note').notNull().default(''),
+    ...audited(),
+  },
+  (t) => [
+    uniqueIndex('client_commitments_ref_live').on(t.programId, t.reference).where(sql`${t.deletedAt} is null`),
+    index('client_commitments_line').on(t.lineId),
+  ],
+);
+
+export const purchaseOrders = pgTable(
+  'purchase_orders',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    programId: uuid('program_id').notNull().references(() => programs.id),
+    poNumber: text('po_number').notNull(),
+    supplier: text('supplier').notNull().default(''),
+    lineId: uuid('line_id').notNull().references(() => forecastLines.id),
+    status: text('status').notNull(), // Open | Closed | Cancelled
+    amount: numeric('amount').notNull(),
+    /** Client sell value this PO's cost covers on the line. */
+    sellValueCovered: numeric('sell_value_covered').notNull().default('0'),
+    issuedOn: date('issued_on'),
+    note: text('note').notNull().default(''),
+    ...audited(),
+  },
+  (t) => [
+    uniqueIndex('purchase_orders_number_live').on(t.programId, t.poNumber).where(sql`${t.deletedAt} is null`),
+    index('purchase_orders_line').on(t.lineId),
+  ],
+);
+
+/** Supplier invoices against a PO; a PO's invoiced total is their sum. */
+export const supplierInvoices = pgTable(
+  'supplier_invoices',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    programId: uuid('program_id').notNull().references(() => programs.id),
+    purchaseOrderId: uuid('purchase_order_id').notNull().references(() => purchaseOrders.id),
+    invoiceNumber: text('invoice_number').notNull(),
+    amount: numeric('amount').notNull(),
+    invoicedOn: date('invoiced_on'),
+    note: text('note').notNull().default(''),
+    ...audited(),
+  },
+  (t) => [
+    uniqueIndex('supplier_invoices_number_live').on(t.purchaseOrderId, t.invoiceNumber).where(sql`${t.deletedAt} is null`),
+    index('supplier_invoices_po').on(t.purchaseOrderId),
+  ],
+);

@@ -36,6 +36,13 @@
       "when": 1796915166341,
       "tag": "0004_lines_quantities",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1796915577421,
+      "tag": "0005_commitments_pos",
+      "breakpoints": true
     }
   ]
 }

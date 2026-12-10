@@ -41,12 +41,14 @@ export type Capability =
   /** Create and change forecast lines. */
   | 'lines.manage'
   /** Enter quantities. Venue roles may do this for their assigned venues only. */
-  | 'quantities.edit';
+  | 'quantities.edit'
+  /** Record client commitments, purchase orders and supplier invoices, by hand or by file. */
+  | 'commitments.manage';
 
 const MATRIX: Record<Role, Capability[]> = {
   steering_committee: ['program.read', 'program.manage', 'costs.view', 'assumptions.adopt'],
-  program_director: ['program.read', 'program.manage', 'venues.manage', 'reference.manage', 'members.manage', 'costs.view', 'rates.manage', 'assumptions.propose', 'assumptions.adopt', 'lines.manage', 'quantities.edit'],
-  finance_lead: ['program.read', 'costs.view', 'rates.manage', 'assumptions.propose', 'assumptions.adopt', 'lines.manage', 'quantities.edit'],
+  program_director: ['program.read', 'program.manage', 'venues.manage', 'reference.manage', 'members.manage', 'costs.view', 'rates.manage', 'assumptions.propose', 'assumptions.adopt', 'lines.manage', 'quantities.edit', 'commitments.manage'],
+  finance_lead: ['program.read', 'costs.view', 'rates.manage', 'assumptions.propose', 'assumptions.adopt', 'lines.manage', 'quantities.edit', 'commitments.manage'],
   area_manager: ['program.read', 'costs.view', 'assumptions.propose', 'lines.manage', 'quantities.edit'],
   venue_cluster_manager: ['program.read', 'quantities.edit'],
   installation_manager: ['program.read', 'quantities.edit'],

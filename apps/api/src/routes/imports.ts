@@ -1,25 +1,44 @@
-// Excel rate-card import (RCT-04, INT-01): upload → map and preview with a
-// load log → commit as one recorded change. Nothing is written to the catalog
-// or rate cards until commit, and commit re-checks the plan against the
+// File imports: rate cards (RCT-04, INT-01) and finance records, meaning
+// purchase orders, supplier invoices and client commitments (CMT-03, INT-02).
+// Upload → map and preview with a load log → commit as one recorded change.
+// Nothing is written until commit, and commit re-checks the plan against the
 // current data so a stale preview cannot be applied.
 
 import { createHash } from 'node:crypto';
-import { and, desc, eq, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, sql } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
-import { can, importCommitSchema, rateCardMappingSchema, type Principal, type RateCardMapping } from '@rolling-forecast/domain';
+import {
+  can,
+  importCommitSchema,
+  rateCardMappingSchema,
+  RECORD_IMPORT_KINDS,
+  recordImportMappingSchema,
+  type Capability,
+  type Principal,
+  type RateCardMapping,
+  type RecordImportMapping,
+} from '@rolling-forecast/domain';
 import { audit } from '../audit.js';
 import { principalFor } from '../auth.js';
 import type { Db } from '../db/client.js';
 import { imports } from '../db/schema.js';
 import { conflict, forbidden, HttpError, notFound } from '../http.js';
 import { applyPlan, currentRates } from '../imports/apply.js';
+import { readCsv } from '../imports/csv.js';
+import { applyRecordPlan, currentRecords, planRecords, RECORD_FIELDS, type RecordPlan } from '../imports/records.js';
 import { planRateCard, type RateCardPlan } from '../imports/rate-card.js';
 import { describeSheets, readWorkbook, type Sheet } from '../imports/workbook.js';
 
 const XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+const CSV = 'text/csv';
 const MAX_BYTES = 25 * 1024 * 1024;
 
 type ImportRow = typeof imports.$inferSelect;
+type Kind = 'rate_card' | RecordImportMapping['kind'];
+const isRecordKind = (k: string): k is RecordImportMapping['kind'] => (RECORD_IMPORT_KINDS as readonly string[]).includes(k);
+/** Who may run each kind of import. Record imports also need to see costs. */
+const capabilityFor = (kind: string): Capability[] => (kind === 'rate_card' ? ['rates.manage'] : ['commitments.manage', 'costs.view']);
+const mayImport = (who: Principal, kind: string) => capabilityFor(kind).every((c) => can(who, c));
 
 const summaryOf = (r: ImportRow) => ({
   id: r.id,
@@ -29,12 +48,16 @@ const summaryOf = (r: ImportRow) => ({
   version: r.version,
   createdAt: r.createdAt,
   createdBy: r.createdBy,
-  summary: (r.plan as RateCardPlan | null)?.summary ?? null,
+  summary: (r.plan as { summary: unknown } | null)?.summary ?? null,
   changeId: r.changeId,
 });
 
 /** What a person reviews before committing: counts, the load log and every change. */
 const previewOf = (r: ImportRow) => {
+  if (isRecordKind(r.kind)) {
+    const plan = r.plan as RecordPlan;
+    return { ...summaryOf(r), mapping: r.mapping, log: plan.log, records: plan.records.map(({ id, version, ...rest }) => (void id, void version, rest)) };
+  }
   const plan = r.plan as RateCardPlan;
   return {
     ...summaryOf(r),
@@ -55,21 +78,48 @@ function canonical(v: unknown): string {
   }
   return JSON.stringify(v);
 }
-const fingerprint = (plan: RateCardPlan) => createHash('sha256').update(canonical({ ...plan, log: undefined })).digest('hex');
+/** What a commit must match. Record versions are left out: an edit to a field the file does not carry does not make a preview stale. */
+const fingerprint = (plan: RateCardPlan | RecordPlan) =>
+  createHash('sha256')
+    .update(canonical({ ...plan, log: undefined, ...('records' in plan ? { records: plan.records.map((r) => ({ ...r, version: undefined })) } : {}) }))
+    .digest('hex');
 
 export function importRoutes(app: FastifyInstance, db: Db) {
-  app.addContentTypeParser([XLSX, 'application/octet-stream'], { parseAs: 'buffer', bodyLimit: MAX_BYTES }, (_req, body, done) => done(null, body));
+  app.addContentTypeParser([XLSX, CSV, 'application/octet-stream'], { parseAs: 'buffer', bodyLimit: MAX_BYTES }, (_req, body, done) => done(null, body));
 
-  async function manager(req: Parameters<typeof principalFor>[1], programId: string): Promise<Principal> {
+  async function manager(req: Parameters<typeof principalFor>[1], programId: string, kind: string): Promise<Principal> {
     const who = await principalFor(db, req, programId);
-    if (!can(who, 'rates.manage')) throw forbidden();
+    if (!mayImport(who, kind)) throw forbidden();
     return who;
   }
 
-  async function load(programId: string, importId: string) {
+  /** Loads an import the caller may work on. */
+  async function load(req: Parameters<typeof principalFor>[1], programId: string, importId: string) {
+    const who = await principalFor(db, req, programId);
     const [row] = await db.select().from(imports).where(and(eq(imports.id, importId), eq(imports.programId, programId)));
-    if (!row) throw notFound('Import not found');
-    return row;
+    if (!row || !mayImport(who, row.kind)) throw notFound('Import not found');
+    return { row, who };
+  }
+
+  /** Reads an uploaded file: CSV by content type or extension, otherwise a workbook. */
+  async function readUpload(body: unknown, fileName: string, contentType: string | undefined, csvAllowed: boolean): Promise<Sheet[]> {
+    if (!Buffer.isBuffer(body) || body.length === 0) throw new HttpError(400, `Send the file as the request body with Content-Type ${XLSX}${csvAllowed ? ` or ${CSV}` : ''}`);
+    const csv = contentType?.startsWith(CSV) || /\.csv$/i.test(fileName);
+    if (csv && !csvAllowed) throw new HttpError(400, 'Rate cards must be Excel workbooks (.xlsx)');
+    return csv ? readCsv(body, fileName) : readWorkbook(body, fileName);
+  }
+
+  /** The mapping from the program's last committed import of this kind, when its sheet is present. */
+  async function suggestRecordMapping(programId: string, kind: string, sheets: Sheet[]): Promise<RecordImportMapping | null> {
+    const [last] = await db
+      .select({ mapping: imports.mapping })
+      .from(imports)
+      .where(and(eq(imports.programId, programId), eq(imports.kind, kind), eq(imports.status, 'committed')))
+      .orderBy(desc(imports.createdAt))
+      .limit(1);
+    const previous = last?.mapping as RecordImportMapping | undefined;
+    if (!previous || !sheets.some((s) => s.name === previous.sheet)) return null;
+    return { ...previous, file: undefined };
   }
 
   /**
@@ -95,32 +145,51 @@ export function importRoutes(app: FastifyInstance, db: Db) {
   /** Upload a rate card. Body: the .xlsx file. Query: fileName. */
   app.post('/programs/:programId/imports/rate-card', { bodyLimit: MAX_BYTES }, async (req, reply) => {
     const { programId } = req.params as { programId: string };
-    const who = await manager(req, programId);
+    const who = await manager(req, programId, 'rate_card');
     const body = req.body;
-    if (!Buffer.isBuffer(body) || body.length === 0) throw new HttpError(400, `Send the workbook as the request body with Content-Type ${XLSX}`);
     const fileName = String((req.query as { fileName?: string }).fileName ?? 'rate-card.xlsx').slice(0, 255);
-    const sheets = await readWorkbook(body, fileName);
+    const sheets = await readUpload(body, fileName, req.headers['content-type'], false);
     const [row] = await db
       .insert(imports)
-      .values({ programId, kind: 'rate_card', fileName, sha256: createHash('sha256').update(body).digest('hex'), status: 'uploaded', sheets, createdBy: who.userId, updatedBy: who.userId })
+      .values({ programId, kind: 'rate_card', fileName, sha256: createHash('sha256').update(body as Buffer).digest('hex'), status: 'uploaded', sheets, createdBy: who.userId, updatedBy: who.userId })
       .returning();
 
     reply.status(201);
     return { ...summaryOf(row!), sheets: describeSheets(sheets), suggestedMapping: await suggestMapping(programId, sheets) };
   });
 
+  /**
+   * Upload a finance-system export of purchase orders, supplier invoices or
+   * client commitments. Body: the .xlsx or .csv file. Query: kind, fileName.
+   * The response lists the fields the kind understands, for mapping.
+   */
+  app.post('/programs/:programId/imports/records', { bodyLimit: MAX_BYTES }, async (req, reply) => {
+    const { programId } = req.params as { programId: string };
+    const { kind, fileName: name } = req.query as { kind?: string; fileName?: string };
+    if (!kind || !isRecordKind(kind)) throw new HttpError(400, `Give kind as one of ${RECORD_IMPORT_KINDS.join(', ')}`);
+    const who = await manager(req, programId, kind);
+    const fileName = String(name ?? `${kind}.xlsx`).slice(0, 255);
+    const sheets = await readUpload(req.body, fileName, req.headers['content-type'], true);
+    const [row] = await db
+      .insert(imports)
+      .values({ programId, kind, fileName, sha256: createHash('sha256').update(req.body as Buffer).digest('hex'), status: 'uploaded', sheets, createdBy: who.userId, updatedBy: who.userId })
+      .returning();
+    reply.status(201);
+    const fields = Object.entries(RECORD_FIELDS[kind]).map(([field, spec]) => ({ field, type: spec.type, required: !!spec.required, choices: spec.choices ?? null }));
+    return { ...summaryOf(row!), sheets: describeSheets(sheets), fields, suggestedMapping: await suggestRecordMapping(programId, kind, sheets) };
+  });
+
   /** Add another workbook to an import, e.g. a second card checked against the first. Clears any preview. */
   app.post('/programs/:programId/imports/:importId/files', { bodyLimit: MAX_BYTES }, async (req) => {
     const { programId, importId } = req.params as { programId: string; importId: string };
-    const who = await manager(req, programId);
-    const body = req.body;
-    if (!Buffer.isBuffer(body) || body.length === 0) throw new HttpError(400, `Send the workbook as the request body with Content-Type ${XLSX}`);
-    const row = await load(programId, importId);
+    const { row, who } = await load(req, programId, importId);
+    if (row.kind !== 'rate_card') throw conflict('Only rate-card imports take more than one file');
     if (row.status === 'committed' || row.status === 'discarded') throw conflict(`This import is already ${row.status}`);
     const existing = row.sheets as Sheet[];
     let fileName = String((req.query as { fileName?: string }).fileName ?? 'rate-card.xlsx').slice(0, 255);
     if (existing.some((s) => s.file === fileName)) fileName = `${fileName} (${new Set(existing.map((s) => s.file)).size + 1})`;
-    const sheets = [...existing, ...(await readWorkbook(body, fileName))];
+    const body = req.body as Buffer;
+    const sheets = [...existing, ...(await readUpload(body, fileName, req.headers['content-type'], false))];
     const files = [...new Set(sheets.map((s) => s.file))];
     const hash = createHash('sha256').update(row.sha256).update(body).digest('hex');
     const [after] = await db
@@ -133,29 +202,39 @@ export function importRoutes(app: FastifyInstance, db: Db) {
 
   app.get('/programs/:programId/imports', async (req) => {
     const { programId } = req.params as { programId: string };
-    await manager(req, programId);
-    const rows = await db.select().from(imports).where(eq(imports.programId, programId)).orderBy(desc(imports.createdAt)).limit(100);
+    const who = await principalFor(db, req, programId);
+    const kinds: Kind[] = ['rate_card', ...RECORD_IMPORT_KINDS].filter((k) => mayImport(who, k)) as Kind[];
+    if (!kinds.length) throw forbidden();
+    const rows = await db.select().from(imports).where(and(eq(imports.programId, programId), inArray(imports.kind, kinds))).orderBy(desc(imports.createdAt)).limit(100);
     return rows.map(summaryOf);
   });
 
   app.get('/programs/:programId/imports/:importId', async (req) => {
     const { programId, importId } = req.params as { programId: string; importId: string };
-    await manager(req, programId);
-    const row = await load(programId, importId);
+    const { row } = await load(req, programId, importId);
     return row.plan ? previewOf(row) : { ...summaryOf(row), sheets: describeSheets(row.sheets as Sheet[]) };
   });
 
-  /** Map columns and preview: returns the load log and every change, writes nothing to the rate cards. */
+  /** Plans an import against the current data. */
+  async function planImport(t: Db, row: ImportRow, mapping: unknown): Promise<RateCardPlan | RecordPlan> {
+    if (isRecordKind(row.kind)) return planRecords(row.sheets as Sheet[], mapping as RecordImportMapping, await currentRecords(t, row.programId, row.kind));
+    return planRateCard(row.sheets as Sheet[], mapping as RateCardMapping, await currentRates(t, row.programId));
+  }
+
+  /** Map columns and preview: returns the load log and every change, writes nothing else. */
   app.post('/programs/:programId/imports/:importId/preview', async (req) => {
     const { programId, importId } = req.params as { programId: string; importId: string };
-    const who = await manager(req, programId);
-    const mapping = rateCardMappingSchema.parse(req.body);
-    const row = await load(programId, importId);
+    const { row, who } = await load(req, programId, importId);
     if (row.status === 'committed' || row.status === 'discarded') throw conflict(`This import is already ${row.status}`);
-    const plan = planRateCard(row.sheets as Sheet[], mapping, await currentRates(db, programId));
+    let mapping: RateCardMapping | RecordImportMapping;
+    if (isRecordKind(row.kind)) {
+      mapping = recordImportMappingSchema.parse({ kind: row.kind, ...(req.body as object) });
+      if (mapping.kind !== row.kind) throw new HttpError(400, `This import is for ${row.kind.replace(/_/g, ' ')}`);
+    } else mapping = rateCardMappingSchema.parse(req.body);
+    const planned = await planImport(db, row, mapping);
     const [after] = await db
       .update(imports)
-      .set({ mapping, plan, status: 'previewed', version: sql`${imports.version} + 1`, updatedAt: new Date(), updatedBy: who.userId })
+      .set({ mapping, plan: planned, status: 'previewed', version: sql`${imports.version} + 1`, updatedAt: new Date(), updatedBy: who.userId })
       .where(eq(imports.id, importId))
       .returning();
     return previewOf(after!);
@@ -164,7 +243,7 @@ export function importRoutes(app: FastifyInstance, db: Db) {
   /** Apply the previewed import as one recorded change. */
   app.post('/programs/:programId/imports/:importId/commit', async (req) => {
     const { programId, importId } = req.params as { programId: string; importId: string };
-    const who = await manager(req, programId);
+    const { who } = await load(req, programId, importId);
     const { version } = importCommitSchema.parse(req.body);
     return db.transaction(async (tx) => {
       const t = tx as Db;
@@ -172,12 +251,27 @@ export function importRoutes(app: FastifyInstance, db: Db) {
       if (!row) throw notFound('Import not found');
       if (row.status !== 'previewed' || !row.plan || !row.mapping) throw conflict('Preview this import before committing it');
       if (row.version !== version) throw conflict('This import was changed by someone else. Reload and try again.');
-      const mapping = row.mapping as RateCardMapping;
-      const plan = planRateCard(row.sheets as Sheet[], mapping, await currentRates(t, programId));
-      if (fingerprint(plan) !== fingerprint(row.plan as RateCardPlan)) {
-        throw conflict('The catalog or rates changed since this preview. Preview again before committing.');
+      const replanned = await planImport(t, row, row.mapping);
+      if (fingerprint(replanned) !== fingerprint(row.plan as RateCardPlan | RecordPlan)) {
+        throw conflict(`The ${isRecordKind(row.kind) ? 'records' : 'catalog or rates'} changed since this preview. Preview again before committing.`);
       }
-      if (plan.summary.errors > 0) throw new HttpError(422, 'The load log has errors. Fix the mapping or the file, then preview again.');
+      if (replanned.summary.errors > 0) throw new HttpError(422, 'The load log has errors. Fix the mapping or the file, then preview again.');
+      if (isRecordKind(row.kind)) {
+        const recordPlan = replanned as RecordPlan;
+        const written = await applyRecordPlan(t, { programId, actorId: who.userId, plan: recordPlan, current: await currentRecords(t, programId, row.kind) });
+        const [after] = await t
+          .update(imports)
+          .set({ status: 'committed', version: sql`${imports.version} + 1`, updatedAt: new Date(), updatedBy: who.userId })
+          .where(eq(imports.id, importId))
+          .returning();
+        await audit(t, {
+          programId, actorId: who.userId, entity: 'record_import', entityId: importId, action: 'create',
+          after: { kind: row.kind, fileName: row.fileName, sha256: row.sha256, summary: recordPlan.summary, log: recordPlan.log, ...written },
+        });
+        return summaryOf(after!);
+      }
+      const mapping = row.mapping as RateCardMapping;
+      const plan = replanned as RateCardPlan;
       const change = await applyPlan(t, { programId, actorId: who.userId, plan, agreement: mapping.agreement, note: mapping.note, fileName: row.fileName });
       const [after] = await t
         .update(imports)
@@ -194,8 +288,7 @@ export function importRoutes(app: FastifyInstance, db: Db) {
 
   app.post('/programs/:programId/imports/:importId/discard', async (req) => {
     const { programId, importId } = req.params as { programId: string; importId: string };
-    const who = await manager(req, programId);
-    const row = await load(programId, importId);
+    const { row, who } = await load(req, programId, importId);
     if (row.status === 'committed') throw conflict('A committed import cannot be discarded');
     const [after] = await db
       .update(imports)
