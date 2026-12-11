@@ -5,7 +5,7 @@ import type { Firmness, FirmnessKey } from './api';
 
 export const FIRMNESS: { key: FirmnessKey; name: string; fill: string; detail: string }[] = [
   { key: 'locked', name: 'Locked', fill: '#1D3A8A', detail: 'invoiced revenue, fixed contracts including approved change orders, and rate-card scope at Agreed rates. Bands are 0%, so this cannot move.' },
-  { key: 'priced', name: 'Priced, not agreed', fill: '#2F5BD3', detail: 'rate-card scope at rates the client has not agreed yet (Submitted or Proposed). The rate band applies.' },
+  { key: 'priced', name: 'Priced, not agreed', fill: '#2F5BD3', detail: 'rate-card scope at rates the client has not agreed yet (Submitted, or not submitted yet). The rate band applies.' },
   { key: 'budget', name: 'Budget approved', fill: '#6F93E8', detail: 'lines where the client approved a budget but no contract or agreed rates exist yet.' },
   { key: 'assumption', name: 'Assumption', fill: '#B7C9F2', detail: 'revenue estimates with no client approval. The widest band, and usually the biggest driver of the downside.' },
 ];

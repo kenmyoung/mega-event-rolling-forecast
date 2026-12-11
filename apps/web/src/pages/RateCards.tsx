@@ -10,7 +10,7 @@ import { api, type CatalogItem, type ClientRateVersion, type RateChange, type Su
 import { DeleteWithReason } from '../components/LineEditing';
 import { useProgram } from '../components/Shell';
 import { ErrorBox, Kpi, Skeletons } from '../components/ui';
-import { date, money, number, pct } from '../format';
+import { date, money, number, pct, rateStatusLabel } from '../format';
 import { FORECAST_KEYS, setParam } from '../queries';
 import { disciplines, filterCatalog, proposedChange, type CatalogFilter } from '../rate-cards-view';
 import { ratesRoute, type RatesTab } from '../router';
@@ -241,7 +241,7 @@ function Catalog({ items }: { items: CatalogItem[] }) {
                         </td>
                         <td>{i.unit}</td>
                         <td className="num">{i.active ? money(i.active.rate, cur) : '–'}</td>
-                        <td>{i.side !== 'Cost' && <span className={`chip ${AGREEMENT_CHIP[i.active?.agreement ?? 'None']}`}>{i.active?.agreement ?? 'No rate'}</span>}</td>
+                        <td>{i.side !== 'Cost' && <span className={`chip ${AGREEMENT_CHIP[i.active?.agreement ?? 'None']}`}>{rateStatusLabel(i.active?.agreement)}</span>}</td>
                         <td className="num">
                           {i.proposed ? (
                             <span className="chip amber">
@@ -383,6 +383,10 @@ function ItemDetail({ item, onClose }: { item: CatalogItem; onClose: () => void 
     mutationFn: () => api(`/programs/${programId}/client-rates/adopt`, { method: 'POST', body: { itemIds: [item.id], note: 'Adopted on the rate cards screen' } }),
     onSuccess: refresh,
   });
+  const markOne = useMutation({
+    mutationFn: (to: 'Submitted' | 'Agreed') => api(`/programs/${programId}/client-rates/agreement`, { method: 'POST', body: { agreement: to, itemIds: [item.id], note: `Marked ${to} on the rate cards screen` } }),
+    onSuccess: refresh,
+  });
   if (mode === 'edit') return <ItemForm item={item} onDone={() => setMode('view')} />;
   if (mode === 'remove')
     return (
@@ -420,7 +424,7 @@ function ItemDetail({ item, onClose }: { item: CatalogItem; onClose: () => void 
                   <td className="num">{money(h.rate, cur)}</td>
                   <td>
                     {h.lifecycle}
-                    {h.lifecycle === 'Active' && ` · ${h.agreement}`}
+                    {h.lifecycle === 'Active' && ` · ${rateStatusLabel(h.agreement)}`}
                   </td>
                   <td>{date(h.createdAt)}</td>
                 </tr>
@@ -453,7 +457,20 @@ function ItemDetail({ item, onClose }: { item: CatalogItem; onClose: () => void 
             )}
           </form>
         )}
-        {(propose.error || adoptOne.error) && <ErrorBox error={propose.error ?? adoptOne.error} />}
+        {manage && item.active && item.active.agreement !== 'Agreed' && (
+          <div className="action-bar" style={{ marginTop: 10 }}>
+            <span className="hint">Active rate is {rateStatusLabel(item.active.agreement).toLowerCase()}.</span>
+            {item.active.agreement !== 'Submitted' && (
+              <button type="button" className="btn small" onClick={() => markOne.mutate('Submitted')} disabled={markOne.isPending}>
+                Mark submitted
+              </button>
+            )}
+            <button type="button" className="btn small" onClick={() => markOne.mutate('Agreed')} disabled={markOne.isPending}>
+              Mark agreed
+            </button>
+          </div>
+        )}
+        {(propose.error || adoptOne.error || markOne.error) && <ErrorBox error={propose.error ?? adoptOne.error ?? markOne.error} />}
       </div>
       {can('costs.view') && (
         <div>

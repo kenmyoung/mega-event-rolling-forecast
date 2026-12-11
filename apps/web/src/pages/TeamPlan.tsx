@@ -11,7 +11,7 @@ import { api, upload, type AssumptionRow, type CatalogItem, type TeamActual, typ
 import { DeleteWithReason } from '../components/LineEditing';
 import { PreviewToggle, useProgram } from '../components/Shell';
 import { ErrorBox, Kpi, Skeletons } from '../components/ui';
-import { date, money, month, number, pct } from '../format';
+import { date, money, month, number, pct, rateStatusLabel } from '../format';
 import { FORECAST_KEYS, useCatalog } from '../queries';
 import { teamRoute, type TeamTab } from '../router';
 import { averageHeadcount, chargeRule, editingWeeks, fillWeeks, matchRole, monthSpan, nextCodes, tidyCase, weeksByMonth } from '../team-plan-view';
@@ -401,7 +401,7 @@ function PositionDetail({ team, p, onClose }: { team: TeamPlan; p: TeamPosition;
           <dt>Employment</dt>
           <dd>{p.employment}</dd>
           <dt>Charge-out role</dt>
-          <dd>{p.roleCode ? `${p.roleCode} at ${m(p.clientRate)} a day (${p.clientStatus})` : 'None'}</dd>
+          <dd>{p.roleCode ? `${p.roleCode} at ${m(p.clientRate)} a day (${rateStatusLabel(p.clientStatus)})` : 'None'}</dd>
           <dt>Charging</dt>
           <dd>
             {chargeRule(p)}
