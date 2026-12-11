@@ -255,10 +255,50 @@ export interface TeamPosition {
   unchargedWindows: DateWindow[];
   /** Headcount per week, keyed by the week's first day 'YYYY-MM-DD'. Fractions allowed. */
   weeks: Record<string, number>;
+  /**
+   * Expected start for this position's open seats, when recruiting has a real
+   * date. Null or absent = worked out from the plan, departures and the
+   * program's time to fill.
+   */
+  openSeatsFrom?: string | null;
+}
+
+/** Why a person left a position. Resigned and Terminated forfeit the bonus by default. */
+export type TeamEndReason = '' | 'Resigned' | 'Terminated' | 'Moved' | 'End of role';
+/** Offer = accepted, start not yet confirmed. Counts as filled. */
+export type TeamPersonStatus = 'Offer' | 'Confirmed';
+
+/** A person filling one seat on a position, with their own dates and pay. */
+export interface TeamPerson {
+  id: string;
+  positionId: string;
+  name: string;
+  status: TeamPersonStatus;
+  /** First day on the program, 'YYYY-MM-DD'. */
+  start: string;
+  /** Last day, inclusive. Null = to the end of the position's plan. */
+  end: string | null;
+  /** Employees: annual salary. 0 = not known yet, use the position's budget. */
+  annualSalary: number;
+  /** Contractors: cost per day. 0 = not known yet, use the position's budget. */
+  dayCost: number;
+  /** Benefits as a fraction of salary, overriding the position's assumption. Null = use the assumption. */
+  benefits: number | null;
+  endReason: TeamEndReason;
+  /** Whether the bonus is paid. Null = by end reason (forfeited on Resigned and Terminated). */
+  keepBonus: boolean | null;
+  /** The person this one replaced, for history. */
+  replacesId?: string | null;
 }
 
 export interface TeamActual {
   positionId: string;
+  /**
+   * Set for a person's payroll actual: it replaces that person's planned cost
+   * for the month. Absent = a position-level actual, replacing the whole
+   * position's days and cost for the month.
+   */
+  personId?: string | null;
   /** 'YYYY-MM' */
   month: string;
   days: number;
@@ -271,6 +311,10 @@ export interface TeamPlan {
   /** Working days in a year, to turn annual pay into a day cost. */
   workingDaysPerYear: number;
   positions: TeamPosition[];
+  /** People filling the positions' seats. */
+  people?: TeamPerson[];
+  /** Weeks a seat stays empty after a departure, or after it was due and still unfilled. Default 4. */
+  timeToFillWeeks?: number;
   /** Pay or timesheet actuals by position and month. A month with actuals uses them in place of the plan's cost. */
   actuals?: TeamActual[];
 }

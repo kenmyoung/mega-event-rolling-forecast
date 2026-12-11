@@ -88,6 +88,10 @@ export interface ProgramResult {
     teamWithoutPay: number;
     /** Planned team cost estimated from rate-card margins rather than pay. */
     teamEstimatedCost: number;
+    /** Team positions with a seat still open after it was due. */
+    teamSeatsLate: number;
+    /** Team positions whose people work outside the planned headcount (not billed). */
+    teamOffPlan: number;
   };
 }
 
@@ -167,7 +171,7 @@ export function calculateProgram(input: ProgramInput): ProgramResult {
     }),
   );
   const team: TeamResult = input.team
-    ? priceTeam(input.team, rates, input.bands, assumption)
+    ? priceTeam(input.team, rates, input.bands, assumption, input.settings.asOfDate)
     : { positions: [], rows: [], lines: [] };
   const lines = [...forecastLines, ...team.lines];
   const t = totalOf(lines);
@@ -320,6 +324,8 @@ export function calculateProgram(input: ProgramInput): ProgramResult {
       unphasedEac: Math.abs(unphasedRevenue) + Math.abs(unphasedCost),
       teamWithoutPay: team.positions.filter((p) => p.revenue > 0 && (p.costEstimated || p.dayCost === 0)).length,
       teamEstimatedCost: team.positions.filter((p) => p.costEstimated).reduce((s, p) => s + p.cost - p.actualCost, 0),
+      teamSeatsLate: team.positions.filter((p) => p.opening?.late).length,
+      teamOffPlan: team.positions.filter((p) => p.unbilledDays > 0).length,
     },
   };
 }

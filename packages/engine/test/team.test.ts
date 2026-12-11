@@ -2,7 +2,7 @@
 // All values are fictional.
 
 import { describe, expect, it } from 'vitest';
-import { calculateProgram, teamLineId, type ProgramInput, type TeamPosition } from '../src/index.js';
+import { calculateProgram, teamLineId, type ProgramInput, type TeamPerson, type TeamPosition } from '../src/index.js';
 
 const band = { low: 0, high: 0 };
 
@@ -46,6 +46,13 @@ const lead: TeamPosition = {
   weeks: { '2030-01-07': 1, '2030-01-14': 1, '2030-01-30': 1 },
 };
 
+function person(over: Partial<TeamPerson> = {}): TeamPerson {
+  return {
+    id: 'A', positionId: 'P1', name: 'Person A', status: 'Confirmed', start: '2030-01-07', end: null,
+    annualSalary: 0, dayCost: 0, benefits: null, endReason: '', keepBonus: null, ...over,
+  };
+}
+
 describe('team plan', () => {
   it('costs salary + benefits per day and pays the bonus in the last month', () => {
     const r = calculateProgram(input([lead]));
@@ -78,7 +85,9 @@ describe('team plan', () => {
 
   it('widens the phasing timeline to every month a line touches, keeping the configured window as is', () => {
     const early = { ...lead, weeks: { '2029-11-05': 1 } };
-    const r = calculateProgram(input([early]));
+    // The week is before the as-of date, so it earns only with someone in the seat.
+    const base = input([early]);
+    const r = calculateProgram({ ...base, team: { ...base.team!, people: [person({ start: '2029-11-05', end: '2029-11-09' })] } });
     expect(r.phasing.months[0]).toBe('2030-01');
     expect(r.phasing.unphasedRevenue).toBeCloseTo(5_000, 6);
     expect(r.phasing.timeline.months[0]).toBe('2029-11');
@@ -185,5 +194,129 @@ describe('team plan', () => {
     const r = calculateProgram({ ...input([]), team: undefined });
     expect(r.team.lines).toEqual([]);
     expect(r.lines).toEqual([]);
+  });
+});
+
+describe('team people', () => {
+  // Two seats, Monday weeks through January and February 2030 (8 weeks, 40 days a seat).
+  const weeks: Record<string, number> = {};
+  for (let t = Date.parse('2030-01-07T00:00:00Z'), i = 0; i < 8; i++, t += 7 * 86_400_000) weeks[new Date(t).toISOString().slice(0, 10)] = 2;
+  const pair: TeamPosition = { ...lead, bonusAssumptionId: '', weeks };
+  const run = (people: TeamPerson[], extra: { asOfDate?: string; timeToFillWeeks?: number; position?: Partial<TeamPosition>; actuals?: { positionId: string; personId?: string; month: string; days: number; cost: number }[] } = {}) => {
+    const base = input([{ ...pair, ...extra.position }]);
+    return calculateProgram({
+      ...base,
+      settings: { ...base.settings, asOfDate: extra.asOfDate ?? base.settings.asOfDate },
+      bands: { ...base.bands, quantity: { Estimate: { low: -0.3, high: 0.2 }, Approved: { low: -0.1, high: 0.1 } } },
+      team: { ...base.team!, people, timeToFillWeeks: extra.timeToFillWeeks, actuals: extra.actuals },
+    });
+  };
+
+  it('forecasts future open seats at budget, as Unfilled one tier less firm', () => {
+    const r = run([]);
+    const p = r.team.positions[0]!;
+    expect(p.days).toBe(80);
+    expect(p.revenue).toBe(80_000);
+    expect(p.unfilledRevenue).toBe(80_000);
+    expect(p.cost).toBeCloseTo(80 * 625, 6);
+    expect(p.seats).toMatchObject({ day: '2030-01-07', planned: 2, filled: 0, open: 2 });
+    expect(p.opening).toMatchObject({ seats: 2, neededFrom: '2030-01-07', expectedFrom: '2030-01-07', late: false });
+    // The open-seat row carries the less firm tier, so its downside is wider.
+    expect(r.lines[0]!.downsideRevenue).toBeCloseTo(80_000 * 0.7, 6);
+    expect(r.lines[0]!.costQuoted).toBeCloseTo(80 * 625, 6);
+  });
+
+  it('costs people at their own pay and bills them as Firm', () => {
+    const r = run([person({ annualSalary: 100_000, benefits: 0 }), person({ id: 'B', name: 'Person B', status: 'Offer' })]);
+    const p = r.team.positions[0]!;
+    expect(p.unfilledRevenue).toBe(0);
+    expect(p.firmRevenue).toBe(80_000);
+    expect(p.seats).toMatchObject({ filled: 2, offers: 1, open: 0 });
+    const [a, b] = p.people;
+    expect(a!.dayCost).toBe(400);
+    expect(a!.payKnown).toBe(true);
+    expect(b!.dayCost).toBeCloseTo(625, 6);
+    expect(b!.payKnown).toBe(false);
+    expect(p.cost).toBeCloseTo(40 * 400 + 40 * 625, 6);
+    expect(r.lines[0]!.costSigned).toBeCloseTo(40 * 400, 6);
+  });
+
+  it('earns nothing for past open seats, and rolls a late seat forward by the time to fill', () => {
+    // As of 4 Feb, seat 2 was never filled. With 2 weeks to fill, it is expected from 18 Feb.
+    const r = run([person()], { asOfDate: '2030-02-04', timeToFillWeeks: 2 });
+    const p = r.team.positions[0]!;
+    expect(p.gapDays).toBe(20 + 10);
+    expect(p.gapRevenue).toBe(30_000);
+    expect(p.revenue).toBe(40_000 + 10_000);
+    expect(p.earnedRevenue).toBe(20_000);
+    expect(p.unfilledRevenue).toBe(10_000);
+    expect(p.opening).toMatchObject({ late: true, neededFrom: '2030-02-04', expectedFrom: '2030-02-18' });
+    expect(p.seats).toMatchObject({ day: '2030-02-04', filled: 1, open: 1, gap: 1 });
+    expect(p.check).toBe('Seat open past its expected start');
+    expect(r.health.teamSeatsLate).toBe(1);
+  });
+
+  it('uses an expected start set for the open seats instead', () => {
+    const r = run([person()], { position: { openSeatsFrom: '2030-02-11' } });
+    const p = r.team.positions[0]!;
+    expect(p.gapDays).toBe(25);
+    expect(p.opening?.expectedFrom).toBe('2030-02-11');
+  });
+
+  it('opens a gap after a departure until the replacement, then bills the replacement', () => {
+    const r = run(
+      [
+        person(),
+        person({ id: 'B', name: 'Person B', end: '2030-01-18', endReason: 'Resigned' }),
+        person({ id: 'C', name: 'Person C', start: '2030-02-04', replacesId: 'B' }),
+      ],
+      { timeToFillWeeks: 4 },
+    );
+    const p = r.team.positions[0]!;
+    // B: 10 days. Gap 21 Jan to 1 Feb: 10 days. C: 20 days.
+    expect(p.gapDays).toBe(10);
+    expect(p.revenue).toBe(70_000);
+    expect(p.people.map((x) => x.days)).toEqual([40, 10, 20]);
+  });
+
+  it('caps billing at the plan, while everyone working costs money', () => {
+    const r = run([person(), person({ id: 'B' }), person({ id: 'C', start: '2030-01-28', end: '2030-02-01' })]);
+    const p = r.team.positions[0]!;
+    expect(p.unbilledDays).toBe(5);
+    expect(p.revenue).toBe(80_000);
+    expect(p.cost).toBeCloseTo(85 * 625, 6);
+    expect(p.check).toBe('People do not match the plan');
+    expect(r.health.teamOffPlan).toBe(1);
+  });
+
+  it('does not bill an early start before the planned week', () => {
+    const r = run([person({ start: '2029-12-31' }), person({ id: 'B' })]);
+    const p = r.team.positions[0]!;
+    expect(p.unbilledDays).toBe(5);
+    expect(p.revenue).toBe(80_000);
+    expect(p.people[0]!.days).toBe(45);
+  });
+
+  it('forfeits the bonus on resignation unless kept', () => {
+    const withBonus = { position: { bonusAssumptionId: 'BON' } };
+    const leaver = person({ annualSalary: 100_000, end: '2030-01-31', endReason: 'Resigned' });
+    const r1 = run([leaver, person({ id: 'B', annualSalary: 100_000 })], withBonus);
+    expect(r1.team.positions[0]!.people.map((x) => x.bonus)).toEqual([0, (100_000 * 0.1 * 40) / 250]);
+    const r2 = run([{ ...leaver, keepBonus: true }, person({ id: 'B', annualSalary: 100_000 })], withBonus);
+    expect(r2.team.positions[0]!.people[0]!.bonus).toBeCloseTo((100_000 * 0.1 * 19) / 250, 6);
+  });
+
+  it("replaces a person's planned cost with their payroll actual for the month", () => {
+    const r = run([person({ annualSalary: 100_000, benefits: 0 }), person({ id: 'B', annualSalary: 100_000, benefits: 0 })], {
+      actuals: [{ positionId: 'P1', personId: 'A', month: '2030-01', days: 0, cost: 9_000 }],
+    });
+    const p = r.team.positions[0]!;
+    expect(p.actualCost).toBe(9_000);
+    expect(p.people[0]!.cost).toBeCloseTo(9_000 + 21 * 400, 6); // 19 days in January, 21 in February
+    expect(p.months['2030-01']!.cost).toBeCloseTo(9_000 + 19 * 400, 6);
+    expect(p.months['2030-01']!.actual).toBe(true);
+    const line = r.lines[0]!;
+    expect(line.costActual).toBe(9_000);
+    expect(line.costEac).toBeCloseTo(p.cost, 6);
   });
 });
