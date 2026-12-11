@@ -74,7 +74,14 @@ export function cockpitRoutes(app: FastifyInstance, db: Db) {
       .filter((v) => v.lines > 0)
       .sort((a, b) => Number(a.isShared) - Number(b.isShared) || b.revenueEac - a.revenueEac);
     // The team plan reports as its own row, after the venues.
-    if (r.team.lines.length) venues.push({ id: 'team', code: '', name: TEAM_VENUE, cluster: '', isShared: true, ...totals(r.team.lines, stage) });
+    // Its workstreams are broken out beneath it, largest first.
+    const venueRows: ((typeof venues)[number] & { workstreams?: ({ name: string } & ReturnType<typeof totals>)[] })[] = venues;
+    if (r.team.lines.length) {
+      const parts = [...new Set(r.team.lines.map((l) => l.workstream))]
+        .map((name) => ({ name, ...totals(r.team.lines.filter((l) => l.workstream === name), stage) }))
+        .sort((a, b) => b.revenueEac - a.revenueEac || a.name.localeCompare(b.name));
+      venueRows.push({ id: 'team', code: '', name: TEAM_VENUE, cluster: '', isShared: true, ...totals(r.team.lines, stage), workstreams: parts });
+    }
 
     const linesOf = (name: string) => [
       ...stored.lines.filter((l) => l.workstream === name).map((l) => byCode.get(l.code)).filter((l): l is LineResult => !!l),
@@ -102,7 +109,7 @@ export function cockpitRoutes(app: FastifyInstance, db: Db) {
       costLadder: r.costLadder,
       revenueGrid: r.revenueGrid,
       costGrid: r.costGrid,
-      venues,
+      venues: venueRows,
       workstreams,
       phasing: r.phasing,
       bridge: r.bridge && prior ? { ...r.bridge, since: { id: prior.id, label: prior.label, takenAt: prior.takenAt } } : null,

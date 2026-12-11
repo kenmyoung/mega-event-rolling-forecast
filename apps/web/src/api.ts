@@ -121,7 +121,7 @@ export interface Cockpit {
   stage: ProgramStage;
   firmness: Firmness;
   costLadder: { actual: number; openPO: number; signed: number; quoted: number; fallback: number };
-  venues: (Breakdown & { id: string; code: string; name: string; cluster: string; isShared: boolean })[];
+  venues: (Breakdown & { id: string; code: string; name: string; cluster: string; isShared: boolean; /** Team plan row only: its workstreams. */ workstreams?: (Breakdown & { name: string })[] })[];
   workstreams: (Breakdown & { name: string })[];
   bridge: (import('./bridge').BridgeData & { since: { id: string; label: string; takenAt: string } }) | null;
   phasing: { months: string[]; revenue: number[]; cost: number[]; unphasedRevenue: number; unphasedCost: number };

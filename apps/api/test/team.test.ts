@@ -49,7 +49,11 @@ describe('team plan', () => {
     const cockpit = (await director('GET', url('/cockpit'))).json();
     expect(cockpit.kpis.revenueEac).toBeCloseTo(before.revenueEac + p.revenue, 2);
     expect(cockpit.kpis.costEac).toBeCloseTo(before.costEac + p.cost, 2);
-    expect(cockpit.venues.find((v: { id: string }) => v.id === 'team')).toMatchObject({ lines: 1 });
+    const teamRow = cockpit.venues.find((v: { id: string }) => v.id === 'team');
+    expect(teamRow).toMatchObject({ lines: 1 });
+    expect(teamRow.workstreams).toHaveLength(1);
+    expect(teamRow.workstreams[0]).toMatchObject({ name: 'Central', lines: 1 });
+    expect(teamRow.workstreams[0].revenueEac).toBeCloseTo(teamRow.revenueEac, 2);
     expect(cockpit.workstreams.find((w: { name: string }) => w.name === 'Central').revenueEac).toBeCloseTo(p.revenue, 2);
   });
 
