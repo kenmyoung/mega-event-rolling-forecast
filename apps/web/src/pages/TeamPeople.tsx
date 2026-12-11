@@ -6,12 +6,12 @@
 import { TEAM_END_REASONS } from '@rolling-forecast/domain';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Fragment, useId, useState, type ReactNode } from 'react';
-import { api, type TeamUnbilledSpan, type TeamEndReason, type TeamOpening, type TeamPerson, type TeamSeats, type TeamStaffing } from '../api';
+import { api, type TeamOneTimeCost, type TeamOpenSeatHire, type TeamUnbilledSpan, type TeamEndReason, type TeamOpening, type TeamPerson, type TeamSeats, type TeamStaffing } from '../api';
 import { DeleteWithReason } from '../components/LineEditing';
 import { useProgram } from '../components/Shell';
 import { UnsavedNote, UnsavedScope, useDiscardGuard, useUnsavedChanges } from '../components/Unsaved';
 import { ErrorBox, Kpi, Skeletons } from '../components/ui';
-import { date, money, number } from '../format';
+import { date, money, month, number, pct } from '../format';
 import { FORECAST_KEYS } from '../queries';
 import { nextDay, personState, seatSummary } from '../team-plan-view';
 
@@ -61,6 +61,7 @@ export interface SeatPosition {
   people?: TeamPerson[];
   annualSalary?: number;
   dayCost?: number;
+  openSeatHires?: TeamOpenSeatHire[];
 }
 
 interface Access {
@@ -71,7 +72,13 @@ interface Access {
   canSeePay: boolean;
 }
 
-type Mode = { kind: 'idle' } | { kind: 'add'; replaces?: TeamPerson } | { kind: 'edit'; person: TeamPerson } | { kind: 'leave'; person: TeamPerson } | { kind: 'remove'; person: TeamPerson };
+type Mode =
+  | { kind: 'idle' }
+  | { kind: 'add'; replaces?: TeamPerson }
+  | { kind: 'edit'; person: TeamPerson }
+  | { kind: 'leave'; person: TeamPerson }
+  | { kind: 'remove'; person: TeamPerson }
+  | { kind: 'one-time'; person: TeamPerson };
 
 /** The people on one position, with the staffing actions. */
 export function PeoplePanel({ p, access }: { p: SeatPosition; access: Access }) {
@@ -151,6 +158,14 @@ export function PeoplePanel({ p, access }: { p: SeatPosition; access: Access }) 
                       </td>
                     </tr>
                   );
+                if (mode.kind === 'one-time' && mode.person.id === x.id)
+                  return (
+                    <tr key={x.id}>
+                      <td colSpan={7}>
+                        <OneTimeForm person={x} currency={access.currency} onDone={() => setMode({ kind: 'idle' })} />
+                      </td>
+                    </tr>
+                  );
                 if (mode.kind === 'remove' && mode.person.id === x.id)
                   return (
                     <tr key={x.id}>
@@ -177,7 +192,13 @@ export function PeoplePanel({ p, access }: { p: SeatPosition; access: Access }) 
                           Offer
                         </span>
                       )}
+                      {x.fte < 1 && (
+                        <span className="chip" style={{ marginLeft: 6 }}>
+                          {pct(x.fte, 0)} time
+                        </span>
+                      )}
                       {replacing && <div className="hint">replaces {replacing.name}</div>}
+                      {x.movedIn && <div className="hint">moved from another position</div>}
                     </td>
                     <td className="nowrap">
                       {date(x.startDate)} – {x.endDate ? date(x.endDate) : <span className="hint">end of plan</span>}
@@ -211,7 +232,16 @@ export function PeoplePanel({ p, access }: { p: SeatPosition; access: Access }) 
                         )}
                       </td>
                     )}
-                    {access.canSeePay && <td className="num">{m(x.cost ?? 0)}</td>}
+                    {access.canSeePay && (
+                      <td className="num">
+                        {m(x.cost ?? 0)}
+                        {!!x.oneTime?.length && (
+                          <div className="hint" title={x.oneTime.map((o) => `${o.name}: ${m(o.amount)}${o.actual !== null ? ' paid' : o.override !== null ? ' (set for this person)' : ''}`).join('\n')}>
+                            incl. {m(x.oneTimeCost ?? 0)} one-time{x.oneTime.some((o) => o.actual !== null) ? ', paid' : x.oneTime.some((o) => o.override !== null) ? ', adjusted' : ''}
+                          </div>
+                        )}
+                      </td>
+                    )}
                     <td className="num">
                       {number(x.days)}
                       {x.unbilledDays > 0 && <div className="hint">{number(x.unbilledDays, 1)} not billed</div>}
@@ -222,6 +252,11 @@ export function PeoplePanel({ p, access }: { p: SeatPosition; access: Access }) 
                           <button type="button" className="btn small" onClick={() => void forms.guard(() => setMode({ kind: 'edit', person: x }))}>
                             Edit
                           </button>
+                          {access.canSeePay && !!x.oneTime?.length && (
+                            <button type="button" className="btn small" onClick={() => void forms.guard(() => setMode({ kind: 'one-time', person: x }))}>
+                              One-time costs
+                            </button>
+                          )}
                           {!x.endReason ? (
                             <button type="button" className="btn small" onClick={() => void forms.guard(() => setMode({ kind: 'leave', person: x }))}>
                               Record departure
@@ -335,6 +370,16 @@ function OpenSeats({ p, access }: { p: SeatPosition; access: Access }) {
       ) : (
         <p className="hint">Open seats expected from {date(p.openSeatsFrom!)}.</p>
       )}
+      {access.canSeePay && !!p.openSeatHires?.some((h) => h.oneTime.length) && (
+        <p className="hint" style={{ margin: '0 0 8px' }}>
+          One-time costs forecast for new hires:{' '}
+          {p.openSeatHires
+            .filter((h) => h.oneTime.length)
+            .map((h) => `${date(h.start)}${h.replacement ? ' (replacement)' : ''} ${money(h.oneTime.reduce((s, c) => s + c.amount, 0), access.currency, { compact: false })}`)
+            .join(', ')}
+          , at the budget salary. They move with the expected start, and are replaced by the person's own once they're added.
+        </p>
+      )}
       {access.canStaff &&
         (editing ? (
           <form
@@ -395,8 +440,11 @@ function PersonForm({
     endDate: person?.endDate ?? '',
     pay: person ? String((employee ? person.annualSalary : person.dayCost) || '') : '',
     benefits: person?.benefits !== null && person?.benefits !== undefined ? String(Math.round(person.benefits * 1000) / 10) : '',
+    time: String(Math.round((person?.fte ?? 1) * 1000) / 10),
+    movedIn: person?.movedIn ?? false,
     note: person?.note ?? '',
   });
+  const time = parseNum(f.time);
   const pay = parseNum(f.pay || '0');
   const benefits = f.benefits.trim() ? parseNum(f.benefits) : null;
   const save = useMutation({
@@ -406,6 +454,8 @@ function PersonForm({
         status: f.status,
         startDate: f.startDate,
         endDate: f.endDate || null,
+        fte: (time ?? 100) / 100,
+        movedIn: f.movedIn,
         note: f.note.trim(),
         ...(access.canSeePay ? { [employee ? 'annualSalary' : 'dayCost']: pay ?? 0, benefits: benefits === null ? null : benefits / 100 } : {}),
       };
@@ -418,9 +468,10 @@ function PersonForm({
       onDone();
     },
   });
-  const set = (k: keyof typeof f) => (e: { target: { value: string } }) => setF({ ...f, [k]: e.target.value });
+  const set = (k: Exclude<keyof typeof f, 'movedIn'>) => (e: { target: { value: string } }) => setF({ ...f, [k]: e.target.value });
   const { dirty } = useUnsavedChanges(f);
-  const valid = f.name.trim() && f.startDate && (!f.endDate || f.endDate >= f.startDate) && pay !== null && (f.benefits.trim() === '' || benefits !== null);
+  const valid =
+    f.name.trim() && f.startDate && (!f.endDate || f.endDate >= f.startDate) && pay !== null && (f.benefits.trim() === '' || benefits !== null) && time !== null && time > 0 && time <= 100;
   const budget = employee ? position.annualSalary : position.dayCost;
   const overBudget = access.canSeePay && pay && budget ? pay - budget : 0;
   return (
@@ -478,12 +529,117 @@ function PersonForm({
             {(id) => <input id={id} inputMode="decimal" value={f.benefits} onChange={set('benefits')} style={{ width: 100 }} />}
           </F>
         )}
+        <F label="Time (%)" hint="100 = full time. Part time fills part of a seat and is paid and billed for that share">
+          {(id) => <input id={id} inputMode="decimal" value={f.time} onChange={set('time')} style={{ width: 100 }} />}
+        </F>
         <F label="Note">{(id) => <input id={id} value={f.note} onChange={set('note')} maxLength={1000} />}</F>
       </div>
+      <label className="check-row" style={{ margin: '8px 0' }}>
+        <input type="checkbox" checked={f.movedIn} onChange={(e) => setF({ ...f, movedIn: e.target.checked })} /> Moved from another position on the program (already onboarded, so no one-time costs)
+      </label>
       {save.error && <ErrorBox error={save.error} />}
       <div className="action-bar">
         <button type="submit" className="btn primary small" disabled={!valid || save.isPending}>
           {person ? 'Save' : 'Add to seat'}
+        </button>
+        <button type="button" className="btn small" onClick={onDone}>
+          Cancel
+        </button>
+        <UnsavedNote dirty={dirty} />
+      </div>
+    </form>
+  );
+}
+
+/** A person's one-time costs: the rule's forecast, their own amount, and what was paid. */
+function OneTimeForm({ person, currency, onDone }: { person: TeamPerson; currency: string; onDone: () => void }) {
+  const { programId } = useProgram();
+  const refresh = useTeamRefresh();
+  const costs = person.oneTime ?? [];
+  const text = (v: number | null) => (v === null ? '' : String(v));
+  const firstMonth = (c: TeamOneTimeCost) => Object.keys(c.months).sort()[0] ?? person.startDate.slice(0, 7);
+  const [f, setF] = useState(() =>
+    Object.fromEntries(costs.map((c) => [c.ruleId, { amount: text(c.override), actual: text(c.actual), actualMonth: c.actual !== null ? firstMonth(c) : '' }])),
+  );
+  const { dirty } = useUnsavedChanges(f);
+  const parsed = costs.map((c) => {
+    const v = f[c.ruleId]!;
+    return { c, amount: v.amount.trim() ? parseNum(v.amount) : null, actual: v.actual.trim() ? parseNum(v.actual) : null, actualMonth: v.actualMonth || null, v };
+  });
+  const valid = parsed.every((x) => (!x.v.amount.trim() || (x.amount !== null && x.amount >= 0)) && (!x.v.actual.trim() || (x.actual !== null && x.actual >= 0)));
+  const save = useMutation({
+    mutationFn: async () => {
+      for (const x of parsed) {
+        if (x.amount === x.c.override && x.actual === x.c.actual && (x.actual === null || x.actualMonth === firstMonth(x.c))) continue;
+        await api(`/programs/${programId}/team/people/${person.id}/one-time/${x.c.ruleId}`, {
+          method: 'POST',
+          body: { amount: x.amount, actual: x.actual, actualMonth: x.actual === null ? null : x.actualMonth },
+        });
+      }
+    },
+    onSuccess: async () => {
+      await refresh();
+      onDone();
+    },
+  });
+  const m = (v: number) => money(v, currency, { compact: false });
+  const setRow = (ruleId: string, k: 'amount' | 'actual' | 'actualMonth', value: string) => setF({ ...f, [ruleId]: { ...f[ruleId]!, [k]: value } });
+  return (
+    <form
+      className="inline-form"
+      aria-label={`One-time costs for ${person.name}`}
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (valid) save.mutate();
+      }}
+    >
+      <p className="hint" style={{ marginTop: 0 }}>
+        {person.name}'s one-time costs. Set an amount when they need more or less than the rule (a visa and relocation, or a local hire), and record what was paid once it is.
+      </p>
+      <table className="data compact">
+        <thead>
+          <tr>
+            <th>Cost</th>
+            <th className="num">From the rule</th>
+            <th>Amount for {person.name}</th>
+            <th>Paid</th>
+            <th>Month paid</th>
+          </tr>
+        </thead>
+        <tbody>
+          {parsed.map(({ c, v }) => (
+            <tr key={c.ruleId}>
+              <td>
+                <strong>{c.name}</strong>
+                <div className="hint">Due {Object.keys(c.months).sort().map((k) => month(k)).join(', ')}</div>
+              </td>
+              <td className="num">
+                {m(c.forecast)}
+                {c.budget && <div className="hint">at the budget salary</div>}
+              </td>
+              <td>
+                <input aria-label={`${c.name} amount for ${person.name}`} inputMode="decimal" value={v.amount} placeholder="Rule's amount" onChange={(e) => setRow(c.ruleId, 'amount', e.target.value)} style={{ width: 130 }} />
+              </td>
+              <td>
+                <input aria-label={`${c.name} paid for ${person.name}`} inputMode="decimal" value={v.actual} placeholder="Not yet" onChange={(e) => setRow(c.ruleId, 'actual', e.target.value)} style={{ width: 130 }} />
+              </td>
+              <td>
+                <input
+                  aria-label={`Month ${c.name} was paid`}
+                  type="month"
+                  value={v.actualMonth || (v.actual.trim() ? firstMonth(c) : '')}
+                  disabled={!v.actual.trim()}
+                  onChange={(e) => setRow(c.ruleId, 'actualMonth', e.target.value)}
+                />
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {save.error && <ErrorBox error={save.error} />}
+      <div className="action-bar">
+        <button type="submit" className="btn primary small" disabled={!valid || !dirty || save.isPending}>
+          Save
         </button>
         <button type="button" className="btn small" onClick={onDone}>
           Cancel

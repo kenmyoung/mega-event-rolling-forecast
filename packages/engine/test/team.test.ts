@@ -2,7 +2,7 @@
 // All values are fictional.
 
 import { describe, expect, it } from 'vitest';
-import { calculateProgram, teamLineId, type ProgramInput, type TeamPerson, type TeamPosition } from '../src/index.js';
+import { calculateProgram, teamLineId, type ProgramInput, type TeamOneTimeEntry, type TeamOneTimeRule, type TeamPerson, type TeamPosition } from '../src/index.js';
 
 const band = { low: 0, high: 0 };
 
@@ -371,5 +371,112 @@ describe('weeks the plan leaves empty', () => {
     expect(p.check).toBe('OK');
     expect(p.revenue).toBe(before.revenue);
     expect(p.cost).toBeCloseTo(before.cost, 6);
+  });
+});
+
+describe('one-time team costs and part-time people', () => {
+  // Two seats, Monday weeks through January and February 2030 (8 weeks, 40 days a seat).
+  const weeks: Record<string, number> = {};
+  for (let t = Date.parse('2030-01-07T00:00:00Z'), i = 0; i < 8; i++, t += 7 * 86_400_000) weeks[new Date(t).toISOString().slice(0, 10)] = 2;
+  const pair: TeamPosition = { ...lead, bonusAssumptionId: '', weeks };
+  const rules: TeamOneTimeRule[] = [
+    { id: 'ONB', name: 'Onboarding', basis: 'Salary %', assumptionId: 'ONB_PCT', offsetMonths: 0, spreadMonths: 1, appliesTo: 'Employees', everyNewPerson: true },
+    { id: 'IT', name: 'IT equipment', basis: 'Per person', assumptionId: 'IT_EACH', offsetMonths: 0, spreadMonths: 1, appliesTo: 'All', everyNewPerson: true },
+  ];
+  const run = (people: TeamPerson[], extra: { rules?: TeamOneTimeRule[]; entries?: TeamOneTimeEntry[]; position?: Partial<TeamPosition>; asOfDate?: string } = {}) => {
+    const base = input([{ ...pair, ...extra.position }]);
+    return calculateProgram({
+      ...base,
+      settings: { ...base.settings, asOfDate: extra.asOfDate ?? base.settings.asOfDate },
+      assumptions: [...base.assumptions, { id: 'ONB_PCT', version: 1, status: 'Active', value: 0.15 }, { id: 'IT_EACH', version: 1, status: 'Active', value: 3000 }],
+      team: { ...base.team!, people, oneTimeRules: extra.rules ?? rules, oneTimeEntries: extra.entries },
+    });
+  };
+  const baseCost = (r: ReturnType<typeof run>) => r.team.positions[0]!.cost - r.team.positions[0]!.oneTimeCost;
+
+  it('charges each person once on their start, from their own salary, and lowers GP', () => {
+    const r = run([person({ annualSalary: 100_000 }), person({ id: 'B', start: '2030-02-04' })]);
+    const p = r.team.positions[0]!;
+    const [a, b] = p.people;
+    expect(a!.oneTime.map((o) => [o.name, o.amount])).toEqual([['Onboarding', 15_000], ['IT equipment', 3_000]]);
+    // B has no salary entered: the position's budget salary.
+    expect(b!.oneTime[0]!.amount).toBeCloseTo(125_000 * 0.15, 6);
+    expect(b!.oneTime[0]!.budget).toBe(true);
+    expect(p.months['2030-02']!.cost).toBeGreaterThan(0);
+    expect(p.oneTimeCost).toBeCloseTo(15_000 + 3_000 + 18_750 + 3_000, 6);
+    // B's open seat in January is forecast as a hire, and B starting cancels it: no double count.
+    expect(p.openSeatHires).toEqual([]);
+    expect(r.lines[0]!.costEac).toBeCloseTo(p.cost, 6);
+    expect(r.team.oneTime.filter((o) => o.month === '2030-01').reduce((s, o) => s + o.amount, 0)).toBeCloseTo(18_000, 6);
+    expect(r.lines[0]!.costSigned).toBeGreaterThanOrEqual(18_000);
+  });
+
+  it('forecasts open seats as hires on their expected start at the budget salary', () => {
+    const r = run([person()], { position: { openSeatsFrom: '2030-02-04' } });
+    const p = r.team.positions[0]!;
+    expect(p.openSeatHires).toHaveLength(1);
+    expect(p.openSeatHires[0]!.start).toBe('2030-02-04');
+    expect(p.openSeatHires[0]!.oneTime.map((o) => o.amount)).toEqual([18_750, 3_000]);
+    expect(r.team.oneTime.filter((o) => o.personId === null).every((o) => o.month === '2030-02')).toBe(true);
+  });
+
+  it('does not forecast a second hire when the plan dips and comes back', () => {
+    const dip = { ...weeks, '2030-01-21': 1 };
+    const r = run([person()], { position: { weeks: dip } });
+    expect(r.team.positions[0]!.openSeatHires).toHaveLength(1);
+  });
+
+  it('takes overrides and actuals per person, and skips people who moved in', () => {
+    const r = run([person({ annualSalary: 100_000 }), person({ id: 'B', annualSalary: 80_000, movedIn: true })], {
+      entries: [{ personId: 'A', ruleId: 'ONB', amount: 40_000, actual: null }, { personId: 'A', ruleId: 'IT', amount: null, actual: 2_500, actualMonth: '2029-12' }],
+    });
+    const p = r.team.positions[0]!;
+    const [a, b] = p.people;
+    expect(a!.oneTime.map((o) => o.amount)).toEqual([40_000, 2_500]);
+    expect(a!.oneTime[0]!.forecast).toBe(15_000);
+    expect(b!.oneTime).toEqual([]);
+    expect(p.months['2029-12']!.cost).toBe(2_500);
+    expect(p.months['2029-12']!.actual).toBe(true);
+    expect(p.actualCost).toBe(2_500);
+    expect(r.lines[0]!.costActual).toBe(2_500);
+  });
+
+  it('applies offset and spread, contractors only to rules that include them', () => {
+    const spread: TeamOneTimeRule[] = [{ ...rules[0]!, offsetMonths: -1, spreadMonths: 2 }, rules[1]!];
+    const r = run([person({ annualSalary: 100_000 }), person({ id: 'B', annualSalary: 100_000 })], { rules: spread });
+    const p = r.team.positions[0]!;
+    expect(p.people[0]!.oneTime[0]!.months).toEqual({ '2029-12': 7_500, '2030-01': 7_500 });
+    const c = run([person({ dayCost: 500 }), person({ id: 'B', dayCost: 500 })], { position: { employment: 'Contractor', dayCost: 400 } });
+    expect(c.team.positions[0]!.people[0]!.oneTime.map((o) => o.name)).toEqual(['IT equipment']);
+  });
+
+  it('skips replacements for rules that only cover a first hire', () => {
+    const firstOnly: TeamOneTimeRule[] = [{ ...rules[1]!, everyNewPerson: false }];
+    const r = run(
+      [person(), person({ id: 'B', end: '2030-01-18', endReason: 'Resigned' }), person({ id: 'C', start: '2030-02-04', replacesId: 'B' })],
+      { rules: firstOnly },
+    );
+    expect(r.team.positions[0]!.people.map((x) => x.oneTimeCost)).toEqual([3_000, 3_000, 0]);
+    expect(r.team.positions[0]!.openSeatHires).toEqual([]);
+  });
+
+  it('makes no change without rules', () => {
+    const a = run([person()], { rules: [] });
+    expect(a.team.positions[0]!.oneTimeCost).toBe(0);
+    expect(a.team.oneTime).toEqual([]);
+    expect(baseCost(a)).toBeCloseTo(a.team.positions[0]!.cost, 6);
+  });
+
+  it('counts a part-time person as their share of a seat in days, pay and billing', () => {
+    const half = { ...weeks };
+    for (const w of Object.keys(half)) half[w] = 0.5;
+    const r = run([person({ annualSalary: 100_000, benefits: 0, fte: 0.5 })], { rules: [], position: { weeks: half } });
+    const p = r.team.positions[0]!;
+    expect(p.people[0]!.days).toBe(20);
+    expect(p.people[0]!.cost).toBeCloseTo(20 * 400, 6);
+    expect(p.revenue).toBe(20 * 1000);
+    expect(p.unbilledDays).toBe(0);
+    expect(p.check).toBe('OK');
+    expect(p.seats).toMatchObject({ planned: 0.5, filled: 0.5, open: 0 });
   });
 });

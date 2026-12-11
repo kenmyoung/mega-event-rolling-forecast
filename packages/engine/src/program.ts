@@ -172,7 +172,7 @@ export function calculateProgram(input: ProgramInput): ProgramResult {
   );
   const team: TeamResult = input.team
     ? priceTeam(input.team, rates, input.bands, assumption, input.settings.asOfDate)
-    : { positions: [], rows: [], lines: [] };
+    : { positions: [], rows: [], lines: [], oneTime: [] };
   const lines = [...forecastLines, ...team.lines];
   const t = totalOf(lines);
 

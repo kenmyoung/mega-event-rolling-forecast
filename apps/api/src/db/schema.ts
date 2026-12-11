@@ -572,10 +572,61 @@ export const teamPeople = pgTable(
     /** Null = by end reason. */
     keepBonus: boolean('keep_bonus'),
     replacesId: uuid('replaces_id'),
+    /** Share of full time, 0–1. */
+    fte: numeric('fte', { precision: 5, scale: 4 }).notNull().default('1'),
+    /** Moved in from another position: already onboarded, so one-time costs don't apply. */
+    movedIn: boolean('moved_in').notNull().default(false),
     note: text('note').notNull().default(''),
     ...audited(),
   },
   (t) => [index('team_people_program').on(t.programId), index('team_people_position').on(t.positionId)],
+);
+
+/**
+ * One-time costs paid for each new person in a seat (onboarding, equipment):
+ * a % of salary or an amount per person, held in an assumption.
+ */
+export const teamOneTimeRules = pgTable(
+  'team_one_time_rules',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    programId: uuid('program_id').notNull().references(() => programs.id),
+    name: text('name').notNull(),
+    /** Salary % | Per person */
+    basis: text('basis').notNull(),
+    assumptionKey: text('assumption_key').notNull(),
+    offsetMonths: integer('offset_months').notNull().default(0),
+    spreadMonths: integer('spread_months').notNull().default(1),
+    /** Employees | Contractors | All | Positions */
+    appliesTo: text('applies_to').notNull().default('All'),
+    /** Position ids (uuid) when applies_to is Positions. */
+    positionIds: jsonb('position_ids').notNull().default([]),
+    everyNewPerson: boolean('every_new_person').notNull().default(true),
+    note: text('note').notNull().default(''),
+    sortOrder: integer('sort_order').notNull().default(0),
+    ...audited(),
+  },
+  (t) => [uniqueIndex('team_one_time_rules_name_live').on(t.programId, t.name).where(sql`${t.deletedAt} is null`), index('team_one_time_rules_program').on(t.programId)],
+);
+
+/** A person's own amount for a one-time cost: an override, and the actual once paid. */
+export const teamOneTimeEntries = pgTable(
+  'team_one_time_entries',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    programId: uuid('program_id').notNull().references(() => programs.id),
+    personId: uuid('person_id').notNull().references(() => teamPeople.id),
+    ruleId: uuid('rule_id').notNull().references(() => teamOneTimeRules.id),
+    /** Override of the forecast; null = the rule's amount. */
+    amount: numeric('amount', { precision: 18, scale: 2 }),
+    /** Amount actually paid; null = not recorded. */
+    actual: numeric('actual', { precision: 18, scale: 2 }),
+    /** 'YYYY-MM' the actual was paid; null = the forecast's first month. */
+    actualMonth: text('actual_month'),
+    note: text('note').notNull().default(''),
+    ...audited(),
+  },
+  (t) => [uniqueIndex('team_one_time_entries_live').on(t.personId, t.ruleId).where(sql`${t.deletedAt} is null`), index('team_one_time_entries_program').on(t.programId)],
 );
 
 /**

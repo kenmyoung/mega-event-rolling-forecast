@@ -140,3 +140,26 @@ export function personState(p: { startDate: string; lastDay: string | null; endR
 export function nextDay(d: string) {
   return iso(parse(d) + DAY);
 }
+
+/** One-time costs by month, for one workstream or all: month → rule → amount, with totals. */
+export function oneTimeByMonth(byArea: Record<string, Record<string, Record<string, number>>>, area = '') {
+  const out = new Map<string, Record<string, number>>();
+  for (const [a, months] of Object.entries(byArea)) {
+    if (area && a !== area) continue;
+    for (const [m, rules] of Object.entries(months)) {
+      const row = out.get(m) ?? {};
+      for (const [r, v] of Object.entries(rules)) row[r] = (row[r] ?? 0) + v;
+      out.set(m, row);
+    }
+  }
+  return [...out.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([month, byRule]) => ({ month, byRule, total: Object.values(byRule).reduce((s, v) => s + v, 0) }));
+}
+
+/** When a one-time cost falls, in words. */
+export function ruleTiming(offsetMonths: number, spreadMonths: number) {
+  const n = Math.abs(offsetMonths);
+  const when = offsetMonths === 0 ? 'Start month' : `${n} month${n === 1 ? '' : 's'} ${offsetMonths < 0 ? 'before' : 'after'} the start`;
+  return spreadMonths > 1 ? `${when}, spread over ${spreadMonths} months` : when;
+}
