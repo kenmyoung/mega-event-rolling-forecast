@@ -5,7 +5,7 @@
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useId, useMemo, useState, type FormEvent, type ReactElement, cloneElement } from 'react';
 import { api, type AssumptionHistory, type AssumptionImpact, type AssumptionRow, type ImpactFigures } from '../api';
 import { fromInput, inputSuffix, showChange, showValue, toInput } from '../assumption-values';
 import { useProgram } from '../components/Shell';
@@ -27,6 +27,7 @@ export function AssumptionsPage() {
   const shownTab: Tab = tab ?? (proposedKeys.length ? 'proposed' : 'all');
   const [picked, setPicked] = useState<string | null>(null);
   const [done, setDone] = useState<string | null>(null);
+  const [adding, setAdding] = useState(false);
 
   const keysParam = [...include].filter((k) => proposedKeys.includes(k)).sort().join(',');
   const impact = useQuery({
@@ -74,6 +75,7 @@ export function AssumptionsPage() {
   };
   const tickedKeys = proposedKeys.filter((k) => include.has(k));
   const canAdopt = can('assumptions.adopt');
+  const canPropose = can('assumptions.propose');
 
   return (
     <>
@@ -82,11 +84,18 @@ export function AssumptionsPage() {
           <span className="eyebrow">Every number traces to a versioned assumption. Nothing is overwritten.</span>
           <h1>Assumptions</h1>
         </div>
-        {canAdopt && tickedKeys.length > 0 && (
+        {((canAdopt && tickedKeys.length > 0) || (canPropose && !adding)) && (
           <div className="actions">
-            <button type="button" className="btn primary" disabled={adopt.isPending} onClick={() => adopt.mutate(tickedKeys)}>
-              Adopt {tickedKeys.length} ticked change{tickedKeys.length === 1 ? '' : 's'}
-            </button>
+            {canPropose && !adding && (
+              <button type="button" className="btn" onClick={() => setAdding(true)}>
+                New assumption
+              </button>
+            )}
+            {canAdopt && tickedKeys.length > 0 && (
+              <button type="button" className="btn primary" disabled={adopt.isPending} onClick={() => adopt.mutate(tickedKeys)}>
+                Adopt {tickedKeys.length} ticked change{tickedKeys.length === 1 ? '' : 's'}
+              </button>
+            )}
           </div>
         )}
       </header>
@@ -102,6 +111,27 @@ export function AssumptionsPage() {
         </div>
       )}
       {adopt.error || discard.error ? <ErrorBox error={adopt.error ?? discard.error} /> : null}
+      {adding && (
+        <NewAssumption
+          programId={programId}
+          currency={cur}
+          existing={rows.map((r) => r.key)}
+          canAdopt={canAdopt}
+          onCancel={() => setAdding(false)}
+          onCreated={async (key, status) => {
+            setAdding(false);
+            setDone(
+              status === 'Active'
+                ? `${key} added and active. It changes the forecast once a line, catalog item or team position uses it.`
+                : `${key} proposed. It waits for adoption by someone who may adopt assumptions.`,
+            );
+            setTab(status === 'Active' ? 'all' : 'proposed');
+            setPicked(key);
+            setTicked(null);
+            await refresh();
+          }}
+        />
+      )}
 
       <section className="grid-3" style={{ gridTemplateColumns: 'repeat(5, minmax(0, 1fr))' }}>
         <div className="stack" style={{ gridColumn: 'span 2', gap: 8 }}>
@@ -113,7 +143,15 @@ export function AssumptionsPage() {
               All ({rows.length})
             </button>
           </div>
-          {shown.length === 0 && <div className="card empty">No open proposals. Pick “All” to see every assumption, or propose a change from one.</div>}
+          {shown.length === 0 && (
+            <div className="card empty">
+              {rows.length === 0
+                ? canPropose
+                  ? 'This program has no assumptions yet. Use “New assumption” to add the first one.'
+                  : 'This program has no assumptions yet.'
+                : 'No open proposals. Pick “All” to see every assumption, or propose a change from one.'}
+            </div>
+          )}
           {shown.map((r) => {
             const v = r.proposed ?? r.active!;
             const on = selected?.key === r.key;
@@ -257,8 +295,9 @@ function Detail({
             </span>
             <span className="big num">{showValue(row.proposed.value, unit)}</span>
             <span className="small">
-              {row.active ? showChange(row.active.value, row.proposed.value, unit) : ''}
-              {row.proposed.updatedByName ? ` · by ${row.proposed.updatedByName}` : ''} · {date(row.proposed.updatedAt)}
+              {[row.active ? showChange(row.active.value, row.proposed.value, unit) : '', row.proposed.updatedByName ? `by ${row.proposed.updatedByName}` : '', date(row.proposed.updatedAt)]
+                .filter(Boolean)
+                .join(' · ')}
             </span>
           </div>
         ) : (
@@ -291,7 +330,7 @@ function Detail({
               <button type="button" className="btn" disabled={busy} onClick={() => setRejecting(true)}>
                 Reject
               </button>
-              <span className="small">Adopting supersedes v{row.active?.versionNo}; the old value stays in the history.</span>
+              <span className="small">{row.active ? `Adopting supersedes v${row.active.versionNo}; the old value stays in the history.` : 'Adopting makes this new assumption active.'}</span>
             </>
           ) : (
             <>
@@ -374,6 +413,97 @@ function ProposeBox({ row, programId, canPropose, onProposed }: { row: Assumptio
         Propose
       </button>
       {propose.error ? <ErrorBox error={propose.error} /> : null}
+    </form>
+  );
+}
+
+function Field({ label, hint, wide, children }: { label: string; hint?: string; wide?: boolean; children: ReactElement<{ id?: string }> }) {
+  const id = useId();
+  return (
+    <div className={`form-field${wide ? ' wide' : ''}`}>
+      <label htmlFor={id}>{label}</label>
+      {cloneElement(children, { id })}
+      {hint && <span className="hint">{hint}</span>}
+    </div>
+  );
+}
+
+/** Add a brand-new assumption key. Adopters create it Active; proposers create a proposal. */
+function NewAssumption({
+  programId,
+  currency,
+  existing,
+  canAdopt,
+  onCancel,
+  onCreated,
+}: {
+  programId: string;
+  currency: string;
+  existing: string[];
+  canAdopt: boolean;
+  onCancel: () => void;
+  onCreated: (key: string, status: string) => Promise<void>;
+}) {
+  const [f, setF] = useState({ key: '', description: '', unit: '%', value: '', driverType: '', confidence: '', owner: '' });
+  const set = (p: Partial<typeof f>) => setF({ ...f, ...p });
+  const key = f.key.trim();
+  const taken = existing.includes(key);
+  const value = fromInput(f.value, f.unit.trim());
+  const listId = useId();
+  const create = useMutation({
+    mutationFn: () =>
+      api<{ status: string }>(`/programs/${programId}/assumptions`, {
+        method: 'POST',
+        body: { key, value, description: f.description, unit: f.unit, driverType: f.driverType, confidence: f.confidence, owner: f.owner },
+      }),
+    onSuccess: (r) => onCreated(key, r.status),
+  });
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    if (key && !taken && value !== null) create.mutate();
+  };
+  return (
+    <form className="card" onSubmit={submit} aria-label="New assumption" style={{ gap: 14 }}>
+      <div className="card-head">
+        <h2>New assumption</h2>
+      </div>
+      <div className="form-grid">
+        <Field label="Key" hint={taken ? 'Already exists. Propose a new value from it instead.' : 'Short and unique, used to refer to it'}>
+          <input value={f.key} onChange={(e) => set({ key: e.target.value })} required maxLength={64} autoFocus aria-invalid={taken} />
+        </Field>
+        <Field label="Description" wide>
+          <input value={f.description} onChange={(e) => set({ description: e.target.value })} maxLength={500} />
+        </Field>
+        <Field label="Unit" hint={`% for a percentage, ${currency} for money, or any unit`}>
+          <input value={f.unit} onChange={(e) => set({ unit: e.target.value })} maxLength={40} list={listId} />
+        </Field>
+        <Field label={`Value${inputSuffix(f.unit.trim()) ? ` (${inputSuffix(f.unit.trim())})` : ''}`} hint={f.unit.trim() === '%' ? 'Type 25 for 25%' : undefined}>
+          <input className="num" inputMode="decimal" value={f.value} onChange={(e) => set({ value: e.target.value })} required aria-invalid={f.value !== '' && value === null} />
+        </Field>
+        <Field label="Driver type">
+          <input value={f.driverType} onChange={(e) => set({ driverType: e.target.value })} maxLength={100} />
+        </Field>
+        <Field label="Confidence">
+          <input value={f.confidence} onChange={(e) => set({ confidence: e.target.value })} maxLength={40} />
+        </Field>
+        <Field label="Owner">
+          <input value={f.owner} onChange={(e) => set({ owner: e.target.value })} maxLength={100} />
+        </Field>
+      </div>
+      <datalist id={listId}>
+        <option value="%" />
+        <option value={currency} />
+      </datalist>
+      <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+        <button type="submit" className="btn primary" disabled={!key || taken || value === null || create.isPending}>
+          {canAdopt ? 'Add assumption' : 'Propose assumption'}
+        </button>
+        <button type="button" className="btn" onClick={onCancel}>
+          Cancel
+        </button>
+        <span className="small">{canAdopt ? 'It is active as soon as you add it.' : 'It waits for adoption before the forecast uses it.'}</span>
+      </div>
+      {create.error ? <ErrorBox error={create.error} /> : null}
     </form>
   );
 }

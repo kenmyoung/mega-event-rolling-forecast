@@ -69,17 +69,22 @@ export function assumptionRoutes(app: FastifyInstance, db: Db) {
     return rows.map((r) => ({ ...version(r), discarded: r.deletedAt !== null, discardReason: r.deleteReason, createdAt: r.createdAt, createdBy: r.createdBy }));
   });
 
-  /** A brand-new key, Active at once. Changing an existing key goes through a proposal. */
+  /**
+   * A brand-new key. Someone who may adopt creates it Active at once; someone
+   * who may only propose creates it as a proposal that waits for adoption.
+   * Changing an existing key goes through a proposal.
+   */
   app.post('/programs/:programId/assumptions', async (req, reply) => {
     const { programId } = req.params as { programId: string };
-    const who = await allowed(req, programId, 'assumptions.adopt');
+    const who = await allowed(req, programId, 'assumptions.propose');
+    const status = can(who, 'assumptions.adopt') ? 'Active' : 'Proposed';
     const body = assumptionCreateSchema.parse(req.body);
     const created = await db.transaction(async (tx) => {
       const [existing] = await tx.select({ id: assumptions.id }).from(assumptions).where(and(eq(assumptions.programId, programId), eq(assumptions.key, body.key))).limit(1);
       if (existing) throw conflict(`${body.key} already exists. Propose a new value instead.`);
       const [row] = await tx
         .insert(assumptions)
-        .values({ ...body, value: String(body.value), programId, versionNo: 1, status: 'Active', createdBy: who.userId, updatedBy: who.userId })
+        .values({ ...body, value: String(body.value), programId, versionNo: 1, status, createdBy: who.userId, updatedBy: who.userId })
         .returning();
       await audit(tx as Db, { programId, actorId: who.userId, entity: 'assumption', entityId: row!.id, action: 'create', after: businessFields(row!) });
       return row!;
@@ -97,8 +102,11 @@ export function assumptionRoutes(app: FastifyInstance, db: Db) {
       const t = tx as Db;
       const live = await t.select().from(assumptions).where(and(eq(assumptions.programId, programId), inArray(assumptions.key, keys), isNull(assumptions.deletedAt)));
       const active = new Map(live.filter((r) => r.status === 'Active').map((r) => [r.key, r]));
-      const missing = keys.filter((k) => !active.has(k));
-      if (missing.length) throw conflict(`No active version for: ${missing.join(', ')}`);
+      // A new key not yet adopted has only a proposal; a fresh proposal replaces it.
+      const base = new Map(live.filter((r) => r.status === 'Proposed').map((r) => [r.key, r]));
+      for (const [k, r] of active) base.set(k, r);
+      const missing = keys.filter((k) => !base.has(k));
+      if (missing.length) throw conflict(`No such assumption: ${missing.join(', ')}`);
       const tops = await t
         .select({ key: assumptions.key, top: max(assumptions.versionNo) })
         .from(assumptions)
@@ -115,11 +123,11 @@ export function assumptionRoutes(app: FastifyInstance, db: Db) {
         .insert(assumptions)
         .values(
           items.map((i) => {
-            const base = active.get(i.key)!;
+            const from = base.get(i.key)!;
             return {
               programId, key: i.key, versionNo: top.get(i.key)! + 1, status: 'Proposed', value: String(i.value),
-              driverType: i.driverType ?? base.driverType, description: i.description ?? base.description, unit: i.unit ?? base.unit,
-              confidence: i.confidence ?? base.confidence, owner: i.owner ?? base.owner, createdBy: who.userId, updatedBy: who.userId,
+              driverType: i.driverType ?? from.driverType, description: i.description ?? from.description, unit: i.unit ?? from.unit,
+              confidence: i.confidence ?? from.confidence, owner: i.owner ?? from.owner, createdBy: who.userId, updatedBy: who.userId,
             };
           }),
         )
@@ -127,7 +135,7 @@ export function assumptionRoutes(app: FastifyInstance, db: Db) {
       await audit(t, {
         programId, actorId: who.userId, entity: 'assumption_change', entityId: change!.id, action: 'create',
         before: { proposals: replaced.map((r) => ({ key: r.key, version: r.versionNo, value: Number(r.value) })) },
-        after: { kind: 'propose', note, proposals: created.map((r) => ({ key: r.key, version: r.versionNo, value: Number(r.value), from: Number(active.get(r.key)!.value) })) },
+        after: { kind: 'propose', note, proposals: created.map((r) => ({ key: r.key, version: r.versionNo, value: Number(r.value), from: active.has(r.key) ? Number(active.get(r.key)!.value) : null })) },
       });
       return { changeId: change!.id, proposed: created.length, replaced: replaced.length };
     });
