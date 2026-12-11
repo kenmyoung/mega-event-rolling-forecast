@@ -3,7 +3,7 @@
 // grids, breakdowns, contingency, phasing, bridge and model health.
 
 import { gpBridge } from './compare.js';
-import { computeLine, type LineResult } from './lines.js';
+import { computeExpenseLine, computeLine, priceExpenseRows, type LineResult, type PricedExpenseRow } from './lines.js';
 import { priceRows, type PricedRow } from './quantities.js';
 import { assumptionResolver, resolveRates, type RateBook } from './rates.js';
 import { priceTeam, type TeamResult } from './team.js';
@@ -30,6 +30,8 @@ export interface Breakdown {
 export interface ProgramResult {
   rates: RateBook;
   rows: PricedRow[];
+  /** Cost rows on Expense lines. */
+  expenseRows: PricedExpenseRow[];
   /** Forecast lines, then one line per workstream on the team plan. */
   lines: LineResult[];
   totals: LineResult;
@@ -161,8 +163,12 @@ export function calculateProgram(input: ProgramInput): ProgramResult {
   const commitByLine = groupBy(input.commitments, (c) => c.lineId);
   const poByLine = groupBy(input.purchaseOrders, (p) => p.lineId);
 
+  const expenseRows = priceExpenseRows((input.expenseRows ?? []).filter((r) => lineIds.has(r.lineId)), input.bands, assumption);
+  const expenseByLine = groupBy(expenseRows, (r) => r.lineId);
   const forecastLines = input.lines.map((line) =>
-    computeLine(line, {
+    line.model === 'Expense'
+      ? computeExpenseLine(line, { rows: expenseByLine.get(line.id) ?? [], pos: poByLine.get(line.id) ?? [], bands: input.bands })
+      : computeLine(line, {
       rows: rowsByLine.get(line.id) ?? [],
       commitments: commitByLine.get(line.id) ?? [],
       pos: poByLine.get(line.id) ?? [],
@@ -276,6 +282,7 @@ export function calculateProgram(input: ProgramInput): ProgramResult {
   return {
     rates,
     rows,
+    expenseRows,
     lines,
     totals: t,
     team,

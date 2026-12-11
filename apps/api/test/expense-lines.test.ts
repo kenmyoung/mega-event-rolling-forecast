@@ -1,0 +1,72 @@
+// Expense lines: cost only, from cost rows, on the program-wide venue or a
+// real one. Values are fictional.
+
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { setup } from './helpers.js';
+
+let ctx: Awaited<ReturnType<typeof setup>>;
+beforeAll(async () => { ctx = await setup(); });
+afterAll(async () => { await ctx.close(); });
+
+const url = (p: string) => `/programs/${ctx.programId}${p}`;
+
+describe('expense lines', () => {
+  let lineId = '';
+  let before = { revenueEac: 0, costEac: 0 };
+
+  it('creates an expense line on the program-wide venue and costs its rows', async () => {
+    const director = await ctx.as('director@example.com');
+    before = (await director('GET', url('/cockpit'))).json().kpis;
+    const lines = (await director('GET', url('/lines'))).json();
+    const { workstream, category } = lines[0];
+    // A rate-card line still needs a venue.
+    expect((await director('POST', url('/lines'), { code: 'X-001', workstream, category })).statusCode).toBe(400);
+    const res = await director('POST', url('/lines'), { code: 'X-001', workstream, category, model: 'Expense', startMonth: '2029-04', endMonth: '2029-09' });
+    expect(res.statusCode, res.body).toBe(201);
+    lineId = res.json().id;
+    expect((await director('POST', url('/assumptions'), { key: 'TRIP', value: 1800, unit: 'USD', description: 'Round trip' })).statusCode).toBe(201);
+    let r = await director('POST', url(`/lines/${lineId}/expense-rows`), { description: 'Site visits', quantity: 12, unit: 'trip', unitCostAssumptionKey: 'TRIP' });
+    expect(r.statusCode, r.body).toBe(201);
+    r = await director('POST', url(`/lines/${lineId}/expense-rows`), { description: 'Licences', quantity: 20, unit: 'user', unitCost: 600, basis: 'Signed', month: '2029-05' });
+    expect(r.statusCode, r.body).toBe(201);
+    expect((await director('POST', url(`/lines/${lineId}/expense-rows`), { description: 'Bad', quantity: 1, unitCostAssumptionKey: 'NOPE' })).statusCode).toBe(400);
+    expect((await director('POST', url(`/lines/${lineId}/rows`), { discipline: 'print', code: 'x', tier: 'Approved', quantity: 1 })).statusCode).toBe(400);
+
+    const line = (await director('GET', url(`/lines/${lineId}`))).json();
+    expect(line.model).toBe('Expense');
+    expect(line.venue).toBe((await director('GET', url('/venues'))).json().find((v: any) => v.isShared).name);
+    expect(line.revenueEac).toBe(0);
+    expect(line.costEac).toBe(21_600 + 12_000);
+    expect(line.expenseRows.map((x: any) => [x.description, x.appliedUnitCost, x.cost])).toEqual([['Site visits', 1800, 21_600], ['Licences', 600, 12_000]]);
+
+    const kpis = (await director('GET', url('/cockpit'))).json().kpis;
+    expect(kpis.revenueEac).toBeCloseTo(before.revenueEac, 2);
+    expect(kpis.costEac).toBeCloseTo(before.costEac + 33_600, 2);
+  });
+
+  it('counts POs against it and keeps it away from venue roles', async () => {
+    const finance = await ctx.as('finance@example.com');
+    const po = await finance('POST', url('/purchase-orders'), { poNumber: 'PO-X1', supplier: 'Travel agent', lineId, amount: 15_000 });
+    expect(po.statusCode, po.body).toBe(201);
+    const line = (await finance('GET', url(`/lines/${lineId}`))).json();
+    expect(line.committedCost).toBe(15_000);
+    expect(line.costEac).toBe(33_600);
+    const install = await ctx.as('install@example.com');
+    expect((await install('GET', url('/lines'))).json().some((l: any) => l.id === lineId)).toBe(false);
+    expect((await install('GET', url(`/lines/${lineId}`))).statusCode).toBe(404);
+    const production = await ctx.as('production@example.com');
+    const row = (await production('GET', url(`/lines/${lineId}`))).json().expenseRows[0];
+    const edit = await production('PATCH', url(`/lines/${lineId}/expense-rows/${row.id}`), { quantity: 10, version: row.version });
+    expect(edit.statusCode, edit.body).toBe(200);
+    expect((await production('GET', url(`/lines/${lineId}`))).json().costEac).toBe(18_000 + 12_000);
+  });
+
+  it("won't switch a line with cost rows to a rate-card line, and deletes rows with the line", async () => {
+    const director = await ctx.as('director@example.com');
+    const line = (await director('GET', url(`/lines/${lineId}`))).json();
+    expect((await director('PATCH', url(`/lines/${lineId}`), { model: 'Rate card', version: line.version })).statusCode).toBe(400);
+    const del = await director('DELETE', url(`/lines/${lineId}`), { reason: 'Test', version: line.version });
+    expect(del.statusCode, del.body).toBe(200);
+    expect((await director('GET', url('/cockpit'))).json().kpis.costEac).toBeCloseTo(before.costEac, 2);
+  });
+});

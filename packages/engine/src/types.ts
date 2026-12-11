@@ -13,7 +13,8 @@ export type SupplierRateStatus = 'Quoted' | 'Signed' | 'Expired';
 export type SupplierBasis = 'Fallback' | 'Quoted' | 'Signed';
 export type QuantityTier = 'Allowance' | 'Design estimate' | 'Approved' | 'Actual';
 export type ItemSide = 'Sell' | 'Cost' | 'Both';
-export type CommercialModel = 'Rate card' | 'Fixed';
+/** Expense: cost only, from cost rows; no revenue. */
+export type CommercialModel = 'Rate card' | 'Fixed' | 'Expense';
 export type CommitmentType = 'Budget Approved' | 'Fixed Contract' | 'CO Approved' | 'CO Pending' | 'Invoice';
 export type POStatus = 'Open' | 'Closed' | 'Cancelled';
 export type RiskStatus = 'Open' | 'Occurred' | 'Closed';
@@ -156,6 +157,26 @@ export interface ForecastLine {
   marginAssumptionId: string;
 }
 
+/**
+ * A cost row on an Expense line: spending that doesn't come from a rate card,
+ * such as travel, software or events. Cost = quantity × unit cost.
+ */
+export interface ExpenseRow {
+  id: string;
+  lineId: string;
+  description: string;
+  quantity: number;
+  unit: string;
+  /** Typed unit cost, used when no assumption is set. */
+  unitCost: number;
+  /** Assumption holding the unit cost (a program-wide rate). '' or absent = the typed unit cost. */
+  unitCostAssumptionId?: string;
+  /** How firm the cost is: Fallback (an estimate), Quoted or Signed. */
+  basis: SupplierBasis;
+  /** 'YYYY-MM' the cost falls in. Null = spread evenly over the line's months. */
+  month: string | null;
+}
+
 export interface ClientCommitment {
   id: string;
   lineId: string;
@@ -216,6 +237,8 @@ export interface ProgramInput {
   priorSnapshot?: { lines: SnapshotLine[] };
   /** The program team plan: people engaged over a period, costed from pay. */
   team?: TeamPlan;
+  /** Cost rows on Expense lines. */
+  expenseRows?: ExpenseRow[];
 }
 
 export type EmploymentType = 'Employee' | 'Contractor';

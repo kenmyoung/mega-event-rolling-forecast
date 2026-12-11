@@ -4,7 +4,7 @@
 import { CLIENT_TIERS, SUPPLIER_TIERS, type RateBook } from './rates.js';
 import type { Band, Bands, EquipmentRow, LaborRow, PrintRow } from './types.js';
 
-export type Discipline = 'print' | 'labor' | 'equipment' | 'team';
+export type Discipline = 'print' | 'labor' | 'equipment' | 'team' | 'expense';
 
 export interface PricedRow {
   discipline: Discipline;

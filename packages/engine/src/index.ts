@@ -1,7 +1,7 @@
 export * from './types.js';
 export { resolveRates, assumptionResolver, pickVersion, CLIENT_TIERS, SUPPLIER_TIERS, type RateBook, type ResolvedItem, type ResolvedMix } from './rates.js';
 export { priceRows, applyRanges, type PricedRow, type Discipline } from './quantities.js';
-export { computeLine, poCommittedCost, monthSpan, type LineResult } from './lines.js';
+export { computeLine, computeExpenseLine, priceExpenseRows, poCommittedCost, monthSpan, type LineResult, type PricedExpenseRow } from './lines.js';
 export { calculateProgram, pert, type ProgramResult, type Scenario, type Breakdown } from './program.js';
 export { compareForecasts, gpBridge, type ComparableLine, type CompareLevel, type CompareRow, type GpBridge } from './compare.js';
 export { priceTeam, teamLineId, keepsBonus, fteOf, ruleApplies, type TeamOneTimeCost, type TeamOneTimeRow, matchPlanToPeople, addMissingWeeks, TEAM_VENUE, DEFAULT_TIME_TO_FILL_WEEKS, type TeamResult, type TeamPositionResult, type TeamPersonResult, type TeamSeats, type TeamOpening, type TeamMonth, type TeamUnbilledSpan } from './team.js';

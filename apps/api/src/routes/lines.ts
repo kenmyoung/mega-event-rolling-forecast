@@ -8,6 +8,8 @@ import type { FastifyInstance } from 'fastify';
 import {
   can,
   deleteSchema,
+  expenseRowSchema,
+  expenseRowUpdateSchema,
   isVenueScoped,
   lineCreateSchema,
   lineUpdateSchema,
@@ -19,13 +21,14 @@ import { calculateProgram, type LineResult, type PricedRow } from '@rolling-fore
 import { audit, businessFields } from '../audit.js';
 import { principalFor } from '../auth.js';
 import type { Db } from '../db/client.js';
-import { catalogItems, forecastLines, mixProfiles, quantityRows, referenceItems, venues } from '../db/schema.js';
+import { assumptions, catalogItems, expenseRows, forecastLines, mixProfiles, quantityRows, referenceItems, venues } from '../db/schema.js';
 import { loadProgramInput } from '../forecast/input.js';
 import { readForecastData } from '../forecast/lines-data.js';
 import { conflict, forbidden, HttpError, notFound } from '../http.js';
 
 type LineRow = typeof forecastLines.$inferSelect;
 type QtyRow = typeof quantityRows.$inferSelect;
+type CostRow = typeof expenseRows.$inferSelect;
 
 const badRequest = (msg: string) => new HttpError(400, msg);
 const stale = (what: string) => conflict(`This ${what} was changed by someone else. Reload and try again.`);
@@ -119,7 +122,8 @@ export async function priced(db: Db, programId: string, set: 'active' | 'preview
   const pricedRow = new Map(ordered.map((r, i) => [r.id, result.rows[i]]));
   const lineResult = new Map(result.lines.map((l) => [l.id, l]));
   const venueName = new Map(stored.venues.map((v) => [v.id, v.name]));
-  return { stored, pricedRow, lineResult, venueName };
+  const pricedExpense = new Map(result.expenseRows.map((r) => [r.id, r]));
+  return { stored, pricedRow, lineResult, venueName, pricedExpense };
 }
 
 /** Descriptions and units for catalog items and mix profiles, by code. */
@@ -130,6 +134,13 @@ export async function describeCodes(db: Db, programId: string, codes: string[]) 
     db.select({ code: mixProfiles.code, description: mixProfiles.description, unit: mixProfiles.unit }).from(mixProfiles).where(and(eq(mixProfiles.programId, programId), isNull(mixProfiles.deletedAt), inArray(mixProfiles.code, codes))),
   ]);
   return new Map([...mixes, ...items].map((i) => [i.code, { description: i.description, unit: i.unit }]));
+}
+
+export function expenseRowFields(r: CostRow) {
+  return {
+    id: r.id, description: r.description, quantity: Number(r.quantity), unit: r.unit, unitCost: Number(r.unitCost), unitCostAssumptionKey: r.unitCostAssumptionKey,
+    basis: r.basis, month: r.month, note: r.note, version: r.version,
+  };
 }
 
 /** A signed-off venue plan is frozen: changes need a new plan version. */
@@ -143,8 +154,29 @@ export function lineRoutes(app: FastifyInstance, db: Db) {
     const [line] = await db.select().from(forecastLines).where(and(eq(forecastLines.id, lineId), eq(forecastLines.programId, programId), isNull(forecastLines.deletedAt)));
     if (!line) throw notFound('Line not found');
     const scope = await venueScope(db, who, programId);
-    if (scope && !scope.has(line.venueId)) throw notFound('Line not found');
+    // Expense lines are cost only: venue roles, who see client rates only, never see them.
+    if (scope && (!scope.has(line.venueId) || line.model === 'Expense')) throw notFound('Line not found');
     return line;
+  }
+
+  /** The program's shared (program-wide) venue, created when the program has none. */
+  async function sharedVenue(programId: string, userId: string) {
+    const [shared] = await db.select({ id: venues.id }).from(venues).where(and(eq(venues.programId, programId), eq(venues.isShared, true), isNull(venues.deletedAt))).limit(1);
+    if (shared) return shared.id;
+    return db.transaction(async (tx) => {
+      const taken = new Set((await tx.select({ code: venues.code }).from(venues).where(and(eq(venues.programId, programId), isNull(venues.deletedAt)))).map((v) => v.code));
+      let code = 'PROGRAM-WIDE';
+      for (let i = 2; taken.has(code); i++) code = `PROGRAM-WIDE-${i}`;
+      const [v] = await tx.insert(venues).values({ programId, code, name: 'Program-wide', isShared: true, createdBy: userId, updatedBy: userId }).returning();
+      await audit(tx as Db, { programId, actorId: userId, entity: 'venue', entityId: v!.id, action: 'create', after: businessFields(v!) });
+      return v!.id;
+    });
+  }
+
+  async function checkExpenseRow(programId: string, b: { unitCostAssumptionKey?: string }) {
+    if (!b.unitCostAssumptionKey) return;
+    const [k] = await db.select({ key: assumptions.key }).from(assumptions).where(and(eq(assumptions.programId, programId), eq(assumptions.key, b.unitCostAssumptionKey), isNull(assumptions.deletedAt), inArray(assumptions.status, ['Active', 'Proposed']))).limit(1);
+    if (!k) throw badRequest(`Unknown assumption "${b.unitCostAssumptionKey}"`);
   }
 
   async function checkLineRefs(programId: string, body: { venueId?: string; workstream?: string; category?: string; subcategory?: string }) {
@@ -181,7 +213,7 @@ export function lineRoutes(app: FastifyInstance, db: Db) {
     const seesCosts = can(who, 'costs.view');
     const { stored, lineResult, venueName } = await priced(db, programId, set === 'preview' ? 'preview' : 'active');
     return stored.lines
-      .filter((l) => (!scope || scope.has(l.venueId)) && (!venueId || l.venueId === venueId))
+      .filter((l) => (!scope || (scope.has(l.venueId) && l.model !== 'Expense')) && (!venueId || l.venueId === venueId))
       .sort((a, b) => a.code.localeCompare(b.code))
       .map((l) => ({ ...lineFields(l, venueName.get(l.venueId) ?? ''), ...(seesCosts ? costFigures(l, lineResult.get(l.code)) : clientFigures(lineResult.get(l.code))) }));
   });
@@ -193,8 +225,9 @@ export function lineRoutes(app: FastifyInstance, db: Db) {
     const line = await requireLine(programId, lineId, who);
     const { set } = req.query as { set?: string };
     const seesCosts = can(who, 'costs.view');
-    const { stored, pricedRow, lineResult, venueName } = await priced(db, programId, set === 'preview' ? 'preview' : 'active');
+    const { stored, pricedRow, lineResult, venueName, pricedExpense } = await priced(db, programId, set === 'preview' ? 'preview' : 'active');
     const rows = stored.rows.filter((r) => r.lineId === line.id);
+    const costRows = stored.expenseRows.filter((r) => r.lineId === line.id);
     const described = await describeCodes(db, programId, [...new Set(rows.map((r) => r.code))]);
     const planStatus = stored.venues.find((v) => v.id === line.venueId)?.planStatus ?? 'draft';
     return {
@@ -202,6 +235,14 @@ export function lineRoutes(app: FastifyInstance, db: Db) {
       ...(seesCosts ? costFigures(line, lineResult.get(line.code)) : clientFigures(lineResult.get(line.code))),
       planStatus,
       rows: rows.map((r) => ({ ...rowFields(r), description: described.get(r.code)?.description ?? '', unit: described.get(r.code)?.unit ?? '', ...(seesCosts ? costRow(pricedRow.get(r.id)) : clientRow(pricedRow.get(r.id))) })),
+      ...(seesCosts
+        ? {
+            expenseRows: costRows.map((r) => {
+              const p = pricedExpense.get(r.id);
+              return { ...expenseRowFields(r), appliedUnitCost: p?.unitCost ?? 0, cost: p?.cost ?? 0, downsideCost: p?.downsideCost ?? 0, upsideCost: p?.upsideCost ?? 0 };
+            }),
+          }
+        : {}),
     };
   });
 
@@ -209,7 +250,8 @@ export function lineRoutes(app: FastifyInstance, db: Db) {
     const { programId } = req.params as { programId: string };
     const who = await principalFor(db, req, programId);
     if (!can(who, 'lines.manage')) throw forbidden();
-    const body = lineCreateSchema.parse(req.body);
+    const parsed = lineCreateSchema.parse(req.body);
+    const body = { ...parsed, venueId: parsed.venueId ?? (await sharedVenue(programId, who.userId)) };
     await checkLineRefs(programId, body);
     const created = await db.transaction(async (tx) => {
       const [row] = await tx.insert(forecastLines).values({ ...body, programId, createdBy: who.userId, updatedBy: who.userId }).returning();
@@ -227,6 +269,11 @@ export function lineRoutes(app: FastifyInstance, db: Db) {
     const { version, ...changes } = lineUpdateSchema.parse(req.body);
     const before = await requireLine(programId, lineId, who);
     await checkLineRefs(programId, changes);
+    if (changes.model && (changes.model === 'Expense') !== (before.model === 'Expense')) {
+      const table = before.model === 'Expense' ? expenseRows : quantityRows;
+      const [has] = await db.select({ id: table.id }).from(table).where(and(eq(table.lineId, lineId), isNull(table.deletedAt))).limit(1);
+      if (has) throw badRequest(before.model === 'Expense' ? 'Remove the cost rows before making this a rate-card line.' : 'Remove the quantity rows before making this an expense line.');
+    }
     const start = changes.startMonth !== undefined ? changes.startMonth : before.startMonth;
     const end = changes.endMonth !== undefined ? changes.endMonth : before.endMonth;
     if (start && end && start > end) throw badRequest('End month is before start month');
@@ -260,6 +307,10 @@ export function lineRoutes(app: FastifyInstance, db: Db) {
         .update(quantityRows)
         .set({ deletedAt: new Date(), deletedBy: who.userId, deleteReason: `Line deleted: ${reason}`, version: sql`${quantityRows.version} + 1` })
         .where(and(eq(quantityRows.lineId, lineId), isNull(quantityRows.deletedAt)));
+      await tx
+        .update(expenseRows)
+        .set({ deletedAt: new Date(), deletedBy: who.userId, deleteReason: `Line deleted: ${reason}`, version: sql`${expenseRows.version} + 1` })
+        .where(and(eq(expenseRows.lineId, lineId), isNull(expenseRows.deletedAt)));
       await audit(tx as Db, { programId, actorId: who.userId, entity: 'forecast_line', entityId: lineId, action: 'delete', before: businessFields(before), after: { reason } });
     });
     return { ok: true };
@@ -272,6 +323,7 @@ export function lineRoutes(app: FastifyInstance, db: Db) {
     const who = await principalFor(db, req, programId);
     if (!can(who, 'quantities.edit')) throw forbidden();
     const line = await requireLine(programId, lineId, who);
+    if (line.model === 'Expense') throw badRequest('An expense line takes cost rows, not quantities.');
     await assertPlanOpen(db, line.venueId);
     const body = quantityRowSchema.parse(req.body);
     await checkRowCode(programId, body.discipline, body.code);
@@ -347,4 +399,75 @@ export function lineRoutes(app: FastifyInstance, db: Db) {
     return { ok: true };
   });
 
+
+  // ------------------------------------------------------- expense cost rows
+
+  async function expenseLine(req: Parameters<typeof principalFor>[1], programId: string, lineId: string) {
+    const who = await principalFor(db, req, programId);
+    if (!can(who, 'lines.manage')) throw forbidden();
+    const line = await requireLine(programId, lineId, who);
+    if (line.model !== 'Expense') throw badRequest('Cost rows go on expense lines.');
+    return { who, line };
+  }
+
+  app.post('/programs/:programId/lines/:lineId/expense-rows', async (req, reply) => {
+    const { programId, lineId } = req.params as { programId: string; lineId: string };
+    const { who, line } = await expenseLine(req, programId, lineId);
+    const b = expenseRowSchema.parse(req.body);
+    await checkExpenseRow(programId, b);
+    const created = await db.transaction(async (tx) => {
+      const [{ next }] = (await tx
+        .select({ next: sql<number>`coalesce(max(${expenseRows.sortOrder}), -1)::int + 1` })
+        .from(expenseRows)
+        .where(eq(expenseRows.lineId, line.id))) as [{ next: number }];
+      const [row] = await tx
+        .insert(expenseRows)
+        .values({ ...b, quantity: String(b.quantity), unitCost: String(b.unitCost), programId, lineId: line.id, sortOrder: next, createdBy: who.userId, updatedBy: who.userId })
+        .returning();
+      await audit(tx as Db, { programId, actorId: who.userId, entity: 'expense_row', entityId: row!.id, action: 'create', after: businessFields(row!) });
+      return row!;
+    });
+    reply.status(201);
+    return expenseRowFields(created);
+  });
+
+  app.patch('/programs/:programId/lines/:lineId/expense-rows/:rowId', async (req) => {
+    const { programId, lineId, rowId } = req.params as { programId: string; lineId: string; rowId: string };
+    const { who, line } = await expenseLine(req, programId, lineId);
+    const { version, quantity, unitCost, ...rest } = expenseRowUpdateSchema.parse(req.body);
+    await checkExpenseRow(programId, rest);
+    const [before] = await db.select().from(expenseRows).where(and(eq(expenseRows.id, rowId), eq(expenseRows.lineId, line.id), isNull(expenseRows.deletedAt)));
+    if (!before) throw notFound('Row not found');
+    const changes: Partial<typeof expenseRows.$inferInsert> = { ...rest };
+    if (quantity !== undefined) changes.quantity = String(quantity);
+    if (unitCost !== undefined) changes.unitCost = String(unitCost);
+    return db.transaction(async (tx) => {
+      const [after] = await tx
+        .update(expenseRows)
+        .set({ ...changes, version: sql`${expenseRows.version} + 1`, updatedAt: new Date(), updatedBy: who.userId })
+        .where(and(eq(expenseRows.id, rowId), eq(expenseRows.version, version)))
+        .returning();
+      if (!after) throw stale('row');
+      await audit(tx as Db, { programId, actorId: who.userId, entity: 'expense_row', entityId: rowId, action: 'update', before: businessFields(before), after: businessFields(after) });
+      return expenseRowFields(after);
+    });
+  });
+
+  app.delete('/programs/:programId/lines/:lineId/expense-rows/:rowId', async (req) => {
+    const { programId, lineId, rowId } = req.params as { programId: string; lineId: string; rowId: string };
+    const { who, line } = await expenseLine(req, programId, lineId);
+    const { reason, version } = deleteSchema.parse(req.body);
+    await db.transaction(async (tx) => {
+      const [before] = await tx.select().from(expenseRows).where(and(eq(expenseRows.id, rowId), eq(expenseRows.lineId, line.id), isNull(expenseRows.deletedAt)));
+      if (!before) throw notFound('Row not found');
+      const [after] = await tx
+        .update(expenseRows)
+        .set({ deletedAt: new Date(), deletedBy: who.userId, deleteReason: reason, version: sql`${expenseRows.version} + 1` })
+        .where(and(eq(expenseRows.id, rowId), eq(expenseRows.version, version)))
+        .returning();
+      if (!after) throw stale('row');
+      await audit(tx as Db, { programId, actorId: who.userId, entity: 'expense_row', entityId: rowId, action: 'delete', before: businessFields(before), after: { reason } });
+    });
+    return { ok: true };
+  });
 }

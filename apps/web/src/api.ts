@@ -213,6 +213,28 @@ export interface LineDetail extends Line {
   marginAssumptionKey?: string;
   planStatus: PlanStatus;
   rows: (LineRow & { version: number })[];
+  /** Expense lines only, costs.view only. */
+  expenseRows?: ExpenseRow[];
+}
+
+/** A cost row on an Expense line. */
+export interface ExpenseRow {
+  id: string;
+  description: string;
+  quantity: number;
+  unit: string;
+  unitCost: number;
+  unitCostAssumptionKey: string;
+  /** Fallback (shown as Estimate), Quoted or Signed. */
+  basis: 'Fallback' | 'Quoted' | 'Signed';
+  month: string | null;
+  note: string;
+  version: number;
+  /** The unit cost used: from the assumption when set. */
+  appliedUnitCost: number;
+  cost: number;
+  downsideCost: number;
+  upsideCost: number;
 }
 
 export interface ReferenceItem {

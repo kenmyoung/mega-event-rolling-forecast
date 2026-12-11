@@ -2,7 +2,7 @@
 // splits and ranges for each forecast line.
 
 import type { PricedRow } from './quantities.js';
-import type { Band, Bands, ClientCommitment, ForecastLine, PurchaseOrder, RevenueBasis } from './types.js';
+import type { Band, Bands, ClientCommitment, ExpenseRow, ForecastLine, PurchaseOrder, RevenueBasis } from './types.js';
 
 export interface LineResult {
   id: string;
@@ -246,5 +246,94 @@ export function computeLine(
     upsideCost,
     monthsPhased,
     check,
+  };
+}
+
+/** A priced cost row on an Expense line. */
+export interface PricedExpenseRow {
+  id: string;
+  lineId: string;
+  unitCost: number;
+  cost: number;
+  basis: string;
+  month: string | null;
+  downsideCost: number;
+  upsideCost: number;
+}
+
+const addMonth = (ym: string, n: number) => {
+  const [y, m] = ym.split('-').map(Number) as [number, number];
+  const t = y * 12 + (m - 1) + n;
+  return `${Math.floor(t / 12)}-${String((t % 12) + 1).padStart(2, '0')}`;
+};
+
+/** Prices Expense-line cost rows: quantity × unit cost (from its assumption when set), ranged by the supplier-rate band of its basis. */
+export function priceExpenseRows(rows: ExpenseRow[], bands: Bands, assumption: (id: string) => number): PricedExpenseRow[] {
+  return rows.map((r) => {
+    const unitCost = r.unitCostAssumptionId ? assumption(r.unitCostAssumptionId) : r.unitCost;
+    const cost = r.quantity * unitCost;
+    const b = bands.supplierRate[r.basis] ?? ZERO;
+    return { id: r.id, lineId: r.lineId, unitCost, cost, basis: r.basis, month: r.month, downsideCost: cost * (1 + b.high), upsideCost: cost * (1 + b.low) };
+  });
+}
+
+/**
+ * An Expense line: cost only. Planned cost is the sum of its rows. Cost EAC
+ * is committed cost (POs, invoices) plus what is still planned beyond it,
+ * never below zero. Phased by row month, or evenly over the line's months.
+ */
+export function computeExpenseLine(line: ForecastLine, ctx: { rows: PricedExpenseRow[]; pos: PurchaseOrder[]; bands: Bands }): LineResult {
+  const { rows, pos, bands } = ctx;
+  const sum = <T>(xs: T[], f: (x: T) => number) => xs.reduce((s, x) => s + f(x), 0);
+  const lump = (k: string) => bands.lumpSum[k] ?? ZERO;
+  const planned = sum(rows, (r) => r.cost);
+  const committedCost = sum(pos, poCommittedCost);
+  const supplierInvoiced = sum(pos.filter((p) => p.status !== 'Cancelled'), (p) => p.supplierInvoiced);
+  const etc = Math.max(0, planned - committedCost);
+  const costEac = committedCost + etc;
+  const share = (basis: string) => (planned > 0 ? (etc * sum(rows.filter((r) => r.basis === basis), (r) => r.cost)) / planned : 0);
+  const costSigned = share('Signed');
+  const costQuoted = share('Quoted');
+  const costActual = supplierInvoiced;
+  const costOpenPO = Math.max(0, committedCost - supplierInvoiced);
+  const ratio = (f: (r: PricedExpenseRow) => number) => (planned > 0 ? sum(rows, f) / planned : 1);
+  const downsideCost = costActual + costOpenPO * (1 + lump('PO issued').high) + etc * ratio((r) => r.downsideCost);
+  const upsideCost = costActual + costOpenPO * (1 + lump('PO issued').low) + etc * ratio((r) => r.upsideCost);
+
+  // Phasing: each row in its month, or spread over the line's months; then scaled to the cost EAC.
+  const lineMonths = monthSpan(line.startMonth, line.endMonth);
+  const spreadMonths = lineMonths > 0 ? Array.from({ length: lineMonths }, (_, i) => addMonth(line.startMonth!, i)) : [];
+  const byMonth = new Map<string, number>();
+  let unphased = 0;
+  const put = (m: string, v: number) => byMonth.set(m, (byMonth.get(m) ?? 0) + v);
+  for (const r of rows) {
+    if (r.month) put(r.month, r.cost);
+    else if (spreadMonths.length) for (const m of spreadMonths) put(m, r.cost / spreadMonths.length);
+    else unphased += r.cost;
+  }
+  if (planned === 0 && committedCost > 0 && spreadMonths.length) for (const m of spreadMonths) put(m, 1);
+  const base = [...byMonth.values()].reduce((s, v) => s + v, 0) + unphased;
+  const scale = base > 0 ? costEac / base : 0;
+  const months = [...byMonth.keys()].sort();
+  const profile = months.map((month) => ({ month, revenue: 0, cost: byMonth.get(month)! * scale }));
+
+  let check = 'OK';
+  if (!rows.length && committedCost === 0) check = 'No cost rows';
+  else if (committedCost > planned + 0.5) check = 'Committed above plan';
+  else if (unphased > 0) check = 'Missing / invalid phasing dates';
+
+  return {
+    id: line.id, venue: line.venue, workstream: line.workstream, category: line.category, subcategory: line.subcategory,
+    startMonth: months[0] ?? line.startMonth, endMonth: months.at(-1) ?? line.endMonth,
+    assumedRevenue: 0, assumedMargin: 0, rcRevenue: 0, rcCost: planned, rcDownsideRevenue: 0, rcDownsideCost: sum(rows, (r) => r.downsideCost),
+    rcUpsideRevenue: 0, rcUpsideCost: sum(rows, (r) => r.upsideCost), rcRevenueAgreed: 0,
+    rcCostSigned: sum(rows.filter((r) => r.basis === 'Signed'), (r) => r.cost), rcCostQuoted: sum(rows.filter((r) => r.basis === 'Quoted'), (r) => r.cost),
+    budgetApproved: 0, fixedContract: 0, invoiced: 0, pendingCOs: 0,
+    revenueEac: 0, revenueBasis: 'Assumption', marginUncommitted: 0, marginSource: 'Rate cards',
+    committedCost, supplierInvoiced, sellValueCovered: 0, uncommittedRevenue: 0, etc, costEac, grossProfit: -costEac, gpPct: 0,
+    revInvoiced: 0, revFixedContract: 0, revRateCardAgreed: 0, revRateCardNotAgreed: 0, revBudgetApproved: 0, revAssumption: 0,
+    costActual, costOpenPO, costSigned, costQuoted, costFallback: etc - costSigned - costQuoted,
+    downsideRevenue: 0, downsideCost, upsideRevenue: 0, upsideCost,
+    monthsPhased: unphased > 0 ? 0 : Math.max(months.length, 1), check, profile,
   };
 }

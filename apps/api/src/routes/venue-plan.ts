@@ -45,7 +45,8 @@ export function venuePlanRoutes(app: FastifyInstance, db: Db) {
     const venue = await requireVenue(programId, venueId, who);
     const { set } = req.query as { set?: string };
     const [{ stored, pricedRow }, { tiers }] = await Promise.all([priced(db, programId, set === 'preview' ? 'preview' : 'active'), planTiers(programId)]);
-    const lines = stored.lines.filter((l) => l.venueId === venue.id).sort((a, b) => a.code.localeCompare(b.code));
+    // Expense lines are cost only and have no quantities, so they stay off the venue plan.
+    const lines = stored.lines.filter((l) => l.venueId === venue.id && l.model !== 'Expense').sort((a, b) => a.code.localeCompare(b.code));
     const lineById = new Map(lines.map((l) => [l.id, l]));
     const rows = stored.rows.filter((r) => lineById.has(r.lineId));
     const described = await describeCodes(db, programId, [...new Set(rows.map((r) => r.code))]);

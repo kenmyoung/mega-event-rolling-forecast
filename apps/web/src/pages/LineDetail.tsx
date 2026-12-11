@@ -9,6 +9,7 @@ import { UnsavedScope, useDiscardGuard } from '../components/Unsaved';
 import { useProgram } from '../components/Shell';
 import { ErrorBox, Kpi, Skeletons } from '../components/ui';
 import { AddRowForm, DeleteWithReason, LineForm } from '../components/LineEditing';
+import { ExpenseLineBody } from '../components/ExpenseRows';
 import { QtyInput } from '../components/QtyInput';
 import { cellColors, cellFirmness } from '../firmness-grid';
 import { money, monthRange, number, pct, rateStatusLabel } from '../format';
@@ -126,7 +127,7 @@ export function LineDetailPage() {
       {mode === 'delete' && (
         <div className="card">
           <DeleteWithReason
-            what={`line ${line.code} and its ${rows.length} ${rows.length === 1 ? 'row' : 'rows'}`}
+            what={`line ${line.code} and its ${(line.expenseRows ?? rows).length} ${(line.expenseRows ?? rows).length === 1 ? 'row' : 'rows'}`}
             path={`/programs/${programId}/lines/${line.id}`}
             version={line.version}
             onCancel={() => setMode('view')}
@@ -135,6 +136,10 @@ export function LineDetailPage() {
         </div>
       )}
 
+      {line.model === 'Expense' ? (
+        <ExpenseLineBody line={line} programId={programId} currency={cur} canEdit={managesLine} seesCosts={seesCosts} />
+      ) : (
+      <>
       <section aria-label="Line totals" className="grid-4">
         <Kpi label="Revenue EAC" value={money(line.revenueEac, cur)} note={`Basis: ${line.revenueBasis}`} />
         {seesCosts ? (
@@ -311,6 +316,8 @@ export function LineDetailPage() {
 
           {selected && <Trace r={selected} currency={cur} seesCosts={seesCosts} bands={program!.bands} />}
         </section>
+      )}
+      </>
       )}
     </>
   );
