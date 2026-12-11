@@ -289,6 +289,15 @@ describe('team people', () => {
     expect(r.health.teamOffPlan).toBe(1);
   });
 
+  it("follows the plan's own working days when weeks start on another weekday", () => {
+    const sunday: TeamPosition = { ...lead, bonusAssumptionId: '', weeks: { '2030-01-06': 1, '2030-01-13': 1 } };
+    const base = input([sunday]);
+    const r = calculateProgram({ ...base, team: { ...base.team!, people: [person({ start: '2030-01-06' })] } });
+    const p = r.team.positions[0]!;
+    expect(p.people[0]!.days).toBe(10);
+    expect(p.unbilledDays).toBe(0);
+  });
+
   it('does not bill an early start before the planned week', () => {
     const r = run([person({ start: '2029-12-31' }), person({ id: 'B' })]);
     const p = r.team.positions[0]!;

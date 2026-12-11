@@ -107,5 +107,7 @@ export function can(p: Principal, cap: Capability): boolean {
  */
 export function isVenueScoped(p: Principal): boolean {
   if (p.isSystemAdmin || p.roles.length === 0) return false;
-  return p.roles.every((r) => VENUE_ROLES.has(r));
+  // HR works only on the team plan. Scoping it like a venue role with no venues
+  // keeps forecast lines, and the client rates on them, out of its reads.
+  return p.roles.every((r) => VENUE_ROLES.has(r) || r === 'hr');
 }

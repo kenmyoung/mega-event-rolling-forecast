@@ -36,7 +36,23 @@ The team plan is new in the app, so it has no workbook reference. Details are in
 - **Revenue.** Charged days × the role's client day rate. Charged days = days × charged share, and 0 inside an uncharged window.
 - **Cost is not derived from revenue.** Forecast lines cost uncommitted revenue at a margin. Team lines take cost directly from pay, so uncharged time still costs money and lowers GP.
 - **Phasing.** Team lines are phased from their monthly amounts, not spread evenly between start and end months.
-- **Confidence.** Revenue counts as rate-card revenue, Agreed or not by the role's client-rate status. Employee pay counts as Signed cost, contractor day cost as Quoted, an estimated cost as Fallback. Months with recorded actuals count as Actual cost and replace that month's planned cost. Ranges use the quantity band for the position's tier and the client- and supplier-rate bands.
+- **Confidence.** Revenue counts as rate-card revenue, Agreed or not by the role's client-rate status. Pay entered for a person counts as Signed cost. Budget pay (open seats, and people whose pay is not entered yet) counts as Quoted, an estimated cost as Fallback. Months with recorded actuals count as Actual cost and replace that month's planned cost. Ranges use the quantity band for the position's tier and the client- and supplier-rate bands; revenue from open seats uses the tier one step less firm (tiers are listed least firm first).
+
+### Seats and people
+
+The weekly headcount is the plan: how many seats a position needs each working day. People fill seats, each with their own start, optional end, and pay. On every working day each seat is either filled or open.
+
+- **Working days.** Inside a planned week, the plan's own days count (*days per week* from the week's first day). Outside every planned week, Monday onwards for *days per week* days.
+- **Billing follows people.** Billable headcount on a day is the people working, capped at the planned headcount. People beyond the plan (an early start, a stay past the plan's end, a handover overlap) cost money but are not billed; the check reads "People do not match the plan". *Update plan to match people* raises each week to cover them and never lowers a week.
+- **Open seats.** A past open seat earns and costs nothing: it is a vacancy gap. A future open seat is forecast from its *expected start* at the budget day cost (or the estimate), and its revenue is shown as Unfilled.
+- **Expected start.** Set by staffing for a position's open seats, when recruiting has a date. Otherwise a new seat is expected on its planned day. After a departure (any end reason except End of role) the seat is a gap for the program's *time to fill* (default 4 weeks). A seat still open on the last planned day before the as-of date is late: it stays a gap until the as-of date plus the time to fill.
+- **Offers.** An accepted offer counts as filled.
+- **Pay.** A person's day cost is their salary × (1 + their benefits, or the position's benefits assumption) ÷ working days per year, or their contractor day cost. A person with no pay entered is costed at the position's budget.
+- **Bonus.** Each person's bonus is their salary (or the budget) × bonus % × their days ÷ working days per year, paid in the bonus month (default: the month of their last day). Resigned and Terminated forfeit it unless the person is marked to keep it; End of role and Moved keep it. Open seats carry a bonus at the budget salary on their forecast days.
+- **Actuals.** A person's payroll actual replaces that person's planned cost for the month. A position-level actual still replaces the whole position's days and cost for its month (and supersedes person actuals in that month).
+- **Revenue split.** Earned (billed days before the as-of date), Firm (filled days from the as-of date) and Unfilled (open seats from their expected start). Gap revenue is what the plan would have earned in gap seat-days.
+
+This departs from the earlier team rule, where every planned seat earned revenue: a planned week before the as-of date with nobody in the seat now earns nothing.
 
 ## Program stage (not in the v3 workbook)
 

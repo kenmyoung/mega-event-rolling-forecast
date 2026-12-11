@@ -163,6 +163,26 @@ function lowerTier(bands: Bands, tier: string) {
 
 type Bucket = 'own' | 'budget';
 
+/**
+ * Which days are working days for a position. Inside a planned week (its
+ * seven days from the week's first day) the plan's own working days count;
+ * outside every planned week, Monday onwards for `workingDays` days.
+ */
+function workCalendar(weeks: Record<string, number>, workingDays: number) {
+  const working = new Set<string>();
+  const inWeek = new Set<string>();
+  for (const week of Object.keys(weeks)) {
+    const start = parse(week);
+    if (Number.isNaN(start)) continue;
+    for (let d = 0; d < 7; d++) {
+      const day = iso(start + d * DAY);
+      inWeek.add(day);
+      if (d < workingDays) working.add(day);
+    }
+  }
+  return (day: string) => working.has(day) || (!inWeek.has(day) && (new Date(parse(day)).getUTCDay() + 6) % 7 < workingDays);
+}
+
 export function priceTeam(plan: TeamPlan, book: RateBook, bands: Bands, assumption: (id: string) => number, asOfDate = ''): TeamResult {
   const positionActuals = new Map<string, Map<string, { days: number; cost: number }>>();
   const personActuals = new Map<string, Map<string, number>>();
@@ -211,19 +231,17 @@ export function priceTeam(plan: TeamPlan, book: RateBook, bands: Bands, assumpti
 
     // The plan: headcount per working day, and every day a planned week covers.
     const planned = new Map<string, number>();
-    const covered = new Set<string>();
     for (const [week, headcount] of Object.entries(p.weeks)) {
       const start = parse(week);
-      if (Number.isNaN(start)) continue;
+      if (Number.isNaN(start) || !(headcount > 0)) continue;
       for (let d = 0; d < workingDays; d++) {
         const day = iso(start + d * DAY);
-        covered.add(day);
-        if (headcount > 0) planned.set(day, (planned.get(day) ?? 0) + headcount);
+        planned.set(day, (planned.get(day) ?? 0) + headcount);
       }
     }
     const planDays = [...planned.keys()].sort();
     const planEnd = planDays.at(-1) ?? null;
-    const isWorkDay = (day: string) => covered.has(day) || (new Date(parse(day)).getUTCDay() + 6) % 7 < workingDays;
+    const isWorkDay = workCalendar(p.weeks, workingDays);
 
     // People and the days each works.
     type Person = TeamPerson & { last: string; pay: number; own: boolean; days: Set<string> };
@@ -553,21 +571,26 @@ export function matchPlanToPeople(
   daysPerWeek: number,
 ): Record<string, number> {
   const workingDays = Math.ceil(daysPerWeek);
+  const isWorkDay = workCalendar(weeks, workingDays);
+  // Each day of a planned week (all seven) belongs to that week.
   const weekOf = new Map<string, string>();
-  for (const week of Object.keys(weeks)) {
+  let planEnd = null as string | null;
+  for (const [week, headcount] of Object.entries(weeks)) {
     const start = parse(week);
     if (Number.isNaN(start)) continue;
-    for (let d = 0; d < workingDays; d++) weekOf.set(iso(start + d * DAY), week);
+    for (let d = 0; d < 7; d++) weekOf.set(iso(start + d * DAY), week);
+    const last = iso(start + (workingDays - 1) * DAY);
+    if (headcount > 0 && (!planEnd || last > planEnd)) planEnd = last;
   }
-  const planEnd = [...weekOf.keys()].sort().at(-1) ?? null;
   const personDays = new Map<string, number>();
   for (const x of people) {
     const last = x.end ?? planEnd ?? x.start;
     for (let t = parse(x.start), n = 0; t <= parse(last) && n < MAX_PERSON_DAYS; t += DAY, n++) {
       const day = iso(t);
+      if (!isWorkDay(day)) continue;
       const dow = (new Date(t).getUTCDay() + 6) % 7;
-      const week = weekOf.get(day) ?? (dow < workingDays ? iso(t - dow * DAY) : null);
-      if (week) personDays.set(week, (personDays.get(week) ?? 0) + 1);
+      const week = weekOf.get(day) ?? iso(t - dow * DAY);
+      personDays.set(week, (personDays.get(week) ?? 0) + 1);
     }
   }
   const out: Record<string, number> = { ...weeks };

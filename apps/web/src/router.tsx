@@ -2,7 +2,7 @@
 // the URL (?preview=1) so a preview view can be shared and survives reloads.
 
 import { createRootRoute, createRoute, createRouter, Navigate, Outlet } from '@tanstack/react-router';
-import { Shell } from './components/Shell';
+import { Shell, useProgram } from './components/Shell';
 import { AssumptionsPage } from './pages/Assumptions';
 import { CockpitPage } from './pages/Cockpit';
 import { LineDetailPage } from './pages/LineDetail';
@@ -49,6 +49,11 @@ const programIndexRoute = createRoute({
   path: '/',
   component: function ProgramHome() {
     const { programId } = programIndexRoute.useParams();
+    const { program, can } = useProgram();
+    if (!program) return null;
+    // Without cost access (HR), the team plan's staffing is home.
+    if (!can('costs.view') && (can('team.staff') || can('team.people.view')) && program.access.roles.every((r) => r === 'hr'))
+      return <Navigate to="/p/$programId/team" params={{ programId }} search={(s: ProgramSearch) => s} replace />;
     return <Navigate to="/p/$programId/cockpit" params={{ programId }} search={(s: ProgramSearch) => s} replace />;
   },
 });
@@ -135,8 +140,8 @@ export const commitmentsRoute = createRoute({
   component: CommitmentsPage,
 });
 
-export type TeamTab = 'plan' | 'actuals' | 'import';
-const TEAM_TABS: TeamTab[] = ['plan', 'actuals', 'import'];
+export type TeamTab = 'plan' | 'people' | 'actuals' | 'import';
+const TEAM_TABS: TeamTab[] = ['plan', 'people', 'actuals', 'import'];
 
 export const teamRoute = createRoute({
   getParentRoute: () => programRoute,

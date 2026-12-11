@@ -7,16 +7,17 @@ import { EMPLOYMENT_TYPES } from '@rolling-forecast/domain';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from '@tanstack/react-router';
 import { Fragment, useId, useMemo, useState, type ReactNode } from 'react';
-import { api, upload, type AssumptionRow, type CatalogItem, type TeamActual, type TeamPlan, type TeamPosition, type TeamSheet } from '../api';
+import { api, upload, type AssumptionRow, type CatalogItem, type TeamActual, type TeamPlan, type TeamPosition, type TeamSheet, type TeamStaffing } from '../api';
 import { DeleteWithReason } from '../components/LineEditing';
 import { PreviewToggle, useProgram } from '../components/Shell';
 import { ErrorBox, Kpi, Skeletons } from '../components/ui';
 import { date, money, month, number, pct, rateStatusLabel } from '../format';
 import { FORECAST_KEYS, useCatalog } from '../queries';
 import { teamRoute, type TeamTab } from '../router';
+import { PeoplePanel, SeatChip, Staffing } from './TeamPeople';
 import { averageHeadcount, chargeRule, editingWeeks, fillWeeks, matchRole, monthSpan, nextCodes, tidyCase, weeksByMonth } from '../team-plan-view';
 
-const KEYS = ['team', 'team-actuals', ...FORECAST_KEYS, 'snapshots'];
+const KEYS = ['team', 'team-staffing', 'team-actuals', ...FORECAST_KEYS, 'snapshots'];
 
 function useRefresh() {
   const qc = useQueryClient();
@@ -39,22 +40,26 @@ const parseNum = (s: string) => {
   return s.trim() !== '' && Number.isFinite(n) ? n : null;
 };
 
-function useTeam(programId: string, preview: boolean) {
+function useTeam(programId: string, preview: boolean, enabled: boolean) {
   return useQuery({
     queryKey: ['team', programId, preview],
     queryFn: () => api<TeamPlan>(`/programs/${programId}/team${preview ? '?set=preview' : ''}`),
     placeholderData: (prev) => prev,
+    enabled,
   });
 }
 
 export function TeamPlanPage() {
   const { programId, preview, can } = useProgram();
-  const { tab = 'plan' } = teamRoute.useSearch();
+  const seesPlan = can('costs.view');
+  const seesPeople = can('team.people.view') || can('team.staff');
+  const { tab = seesPlan ? 'plan' : 'people' } = teamRoute.useSearch();
   const navigate = useNavigate();
-  const team = useTeam(programId, preview);
+  const team = useTeam(programId, preview, seesPlan);
   const tabs: [TeamTab, string, boolean][] = [
-    ['plan', 'Plan', true],
-    ['actuals', 'Actuals', can('pay.view')],
+    ['plan', 'Plan', seesPlan],
+    ['people', 'People and open seats', seesPeople],
+    ['actuals', 'Actuals', can('pay.view') && seesPeople],
     ['import', 'Import a sheet', can('team.manage')],
   ];
   return (
@@ -69,7 +74,7 @@ export function TeamPlanPage() {
         </div>
         <PreviewToggle proposals={0} />
       </header>
-      <div className="tabs" role="tablist" aria-label="Team plan" style={{ maxWidth: 520 }}>
+      <div className="tabs" role="tablist" aria-label="Team plan" style={{ maxWidth: 720 }}>
         {tabs
           .filter(([, , show]) => show)
           .map(([k, l]) => (
@@ -89,12 +94,16 @@ export function TeamPlanPage() {
             </button>
           ))}
       </div>
-      {team.error ? (
+      {tab === 'people' && seesPeople ? (
+        <Staffing />
+      ) : tab === 'actuals' && can('pay.view') && seesPeople ? (
+        <Actuals />
+      ) : !seesPlan ? (
+        <p className="empty">The team plan's rates and revenue are visible to cost roles. Use People and open seats to staff it.</p>
+      ) : team.error ? (
         <ErrorBox error={team.error} />
       ) : !team.data ? (
         <Skeletons count={4} />
-      ) : tab === 'actuals' && can('pay.view') ? (
-        <Actuals team={team.data} />
       ) : tab === 'import' && can('team.manage') ? (
         <ImportSheet
           team={team.data}
@@ -128,14 +137,19 @@ function Plan({ team }: { team: TeamPlan }) {
   const months = monthSpan(team.positions.flatMap((p) => Object.keys(p.months).filter((k) => (p.months[k]?.days ?? 0) > 0)));
   const peak = Math.max(1, ...team.positions.flatMap((p) => months.map((k) => averageHeadcount(p.months[k]?.days ?? 0, k, team.settings.daysPerWeek))));
   const groups = [...new Set(shown.map((p) => p.area))];
-  const cols = team.canSeePay ? 9 : 7;
+  const cols = (team.canSeePay ? 9 : 7) + (team.canSeePeople ? 1 : 0);
 
   return (
     <>
       <section className="grid-4" aria-label="Team totals">
         <Kpi label="Positions" value={number(t.positions)} note={`${number(team.areas.length)} workstreams`} small />
         <Kpi label="Days" value={number(t.days)} note={`${number(t.chargedDays)} charged to the client`} small />
-        <Kpi label="Revenue" value={m(t.revenue)} note="Charged days at client day rates" small />
+        <Kpi
+          label="Revenue"
+          value={m(t.revenue)}
+          note={`Earned ${m(t.earnedRevenue)} · firm ${m(t.firmRevenue)} · unfilled seats ${m(t.unfilledRevenue)}`}
+          small
+        />
         {team.canSeePay ? (
           <Kpi label="Cost and GP" value={m(t.cost)} note={`GP ${m(t.grossProfit)} (${t.revenue ? pct(t.grossProfit / t.revenue) : '–'}). Uncharged time ${m(t.uncharged ?? 0)}`} small />
         ) : (
@@ -151,6 +165,19 @@ function Plan({ team }: { team: TeamPlan }) {
           {t.estimatedCost
             ? `${m(t.estimatedCost)} of team cost is estimated from each charge-out role's client rate at its fallback margin. Enter pay to replace the estimate.`
             : 'Their cost is zero until pay is entered.'}
+        </div>
+      )}
+
+      {(!!t.gapRevenue || !!t.seatsLate || !!t.offPlan) && (
+        <div className="callout warn" role="status">
+          {!!t.gapRevenue && (
+            <>
+              <strong>{m(t.gapRevenue)} of planned revenue is lost to empty seats.</strong>{' '}
+            </>
+          )}
+          {!!t.seatsLate && `${number(t.seatsLate)} position${t.seatsLate === 1 ? ' has a seat' : 's have seats'} open past the expected start. `}
+          {!!t.offPlan && `${number(t.offPlan)} position${t.offPlan === 1 ? ' has' : 's have'} people working outside the planned headcount, so not billed. `}
+          Open a position to see its people.
         </div>
       )}
 
@@ -183,6 +210,7 @@ function Plan({ team }: { team: TeamPlan }) {
                 <tr>
                   <th style={{ minWidth: 230 }}>Position</th>
                   <th>Charge</th>
+                  {team.canSeePeople && <th>Seats today</th>}
                   <th className="num">Days</th>
                   <th>Engaged</th>
                   <th aria-label="Headcount by month">
@@ -205,7 +233,7 @@ function Plan({ team }: { team: TeamPlan }) {
                   return (
                     <Fragment key={g}>
                       <tr className="group-row">
-                        <th colSpan={2} scope="rowgroup">
+                        <th colSpan={team.canSeePeople ? 3 : 2} scope="rowgroup">
                           {g} <span className="hint">{a.positions} positions</span>
                         </th>
                         <td className="num">{number(a.days)}</td>
@@ -236,12 +264,21 @@ function Plan({ team }: { team: TeamPlan }) {
                                 <td>
                                   <span className={`chip ${p.chargedShare <= 0 ? 'risk' : p.chargedShare < 1 || p.unchargedWindows.length ? 'amber' : 'blue'}`}>{chargeRule(p)}</span>
                                 </td>
+                                {team.canSeePeople && (
+                                  <td>
+                                    <SeatChip seats={p.seats} late={p.opening?.late} />
+                                  </td>
+                                )}
                                 <td className="num">{number(p.days, 1)}</td>
                                 <td className="nowrap">{p.firstDay && p.lastDay ? `${date(p.firstDay)} – ${date(p.lastDay)}` : '–'}</td>
                                 <td>
                                   <HeadcountStrip p={p} months={months} peak={peak} daysPerWeek={team.settings.daysPerWeek} />
                                 </td>
-                                <td className="num">{m(p.revenue)}</td>
+                                <td className="num">
+                                  {m(p.revenue)}
+                                  {p.unfilledRevenue > 0.5 && p.unfilledRevenue < p.revenue - 0.5 && <div className="hint">{m(p.unfilledRevenue)} unfilled</div>}
+                                  {p.unfilledRevenue > 0.5 && p.unfilledRevenue >= p.revenue - 0.5 && <div className="hint">all unfilled</div>}
+                                </td>
                                 {team.canSeePay && (
                                   <td className="num" title={p.costEstimated ? 'Estimated from the role rate and fallback margin' : undefined}>
                                     {p.costEstimated && <span className="chip risk" style={{ marginRight: 6 }}>Est.</span>}
@@ -301,11 +338,13 @@ function Settings({ team }: { team: TeamPlan }) {
   const [f, setF] = useState({
     daysPerWeek: String(team.settings.daysPerWeek),
     workingDaysPerYear: String(team.settings.workingDaysPerYear),
+    timeToFillWeeks: String(team.settings.timeToFillWeeks),
   });
   const [saved, setSaved] = useState(false);
   const d = parseNum(f.daysPerWeek);
   const y = parseNum(f.workingDaysPerYear);
-  const dirty = d !== team.settings.daysPerWeek || y !== team.settings.workingDaysPerYear;
+  const ttf = parseNum(f.timeToFillWeeks);
+  const dirty = d !== team.settings.daysPerWeek || y !== team.settings.workingDaysPerYear || ttf !== team.settings.timeToFillWeeks;
   const save = useMutation({
     mutationFn: () =>
       api(`/programs/${programId}/team/settings`, {
@@ -313,6 +352,7 @@ function Settings({ team }: { team: TeamPlan }) {
         body: {
           daysPerWeek: d,
           workingDaysPerYear: y,
+          timeToFillWeeks: ttf,
           version: team.settings.version,
         },
       }),
@@ -327,7 +367,7 @@ function Settings({ team }: { team: TeamPlan }) {
       aria-label="Team settings"
       onSubmit={(e) => {
         e.preventDefault();
-        if (d && y) save.mutate();
+        if (d && y && ttf !== null) save.mutate();
       }}
     >
       <div className="toolbar">
@@ -337,7 +377,10 @@ function Settings({ team }: { team: TeamPlan }) {
         <F label="Working days per year" hint="Turns annual pay into a day cost">
           {(id) => <input id={id} inputMode="decimal" value={f.workingDaysPerYear} onChange={(e) => (setSaved(false), setF({ ...f, workingDaysPerYear: e.target.value }))} style={{ width: 120 }} />}
         </F>
-        <button type="submit" className="btn small" disabled={!dirty || !d || !y || save.isPending} style={{ alignSelf: 'end' }}>
+        <F label="Time to fill (weeks)" hint="How long a seat stays empty after someone leaves, or once it is late">
+          {(id) => <input id={id} inputMode="decimal" value={f.timeToFillWeeks} onChange={(e) => (setSaved(false), setF({ ...f, timeToFillWeeks: e.target.value }))} style={{ width: 120 }} />}
+        </F>
+        <button type="submit" className="btn small" disabled={!dirty || !d || !y || ttf === null || ttf < 0 || save.isPending} style={{ alignSelf: 'end' }}>
           Save
         </button>
         {saved && !dirty && (
@@ -372,6 +415,13 @@ function PositionDetail({ team, p, onClose }: { team: TeamPlan; p: TeamPosition;
     );
   const months = Object.keys(p.months).sort();
   return (
+    <>
+    {team.canSeePeople && (
+      <PeoplePanel
+        p={p}
+        access={{ currency: team.currency, asOfDate: team.asOfDate, canStaff: team.canStaff, canManage: team.canManage, canSeePay: team.canSeePay }}
+      />
+    )}
     <div className="item-detail">
       <div>
         <h3 className="mini-head">By month</h3>
@@ -431,8 +481,11 @@ function PositionDetail({ team, p, onClose }: { team: TeamPlan; p: TeamPosition;
           <dd>{p.tier}</dd>
           {team.canSeePay && (
             <>
-              <dt>Pay</dt>
-              <dd>{p.employment === 'Employee' ? `${m(p.annualSalary ?? 0)} a year` : `${m(p.dayCost ?? 0)} a day`}</dd>
+              <dt>Budget pay</dt>
+              <dd>
+                {p.employment === 'Employee' ? `${m(p.annualSalary ?? 0)} a year` : `${m(p.dayCost ?? 0)} a day`}
+                <span className="hint"> for open seats, and people until their pay is in</span>
+              </dd>
               <dt>Day cost</dt>
               <dd>
                 {m(p.loadedDayCost ?? 0)}
@@ -471,6 +524,7 @@ function PositionDetail({ team, p, onClose }: { team: TeamPlan; p: TeamPosition;
         )}
       </div>
     </div>
+    </>
   );
 }
 
@@ -785,22 +839,27 @@ function nextWeeks(last: string, n: number) {
 
 // ---------------------------------------------------------------- actuals
 
-function Actuals({ team }: { team: TeamPlan }) {
+function Actuals() {
   const { programId } = useProgram();
   const refresh = useRefresh();
+  const staffing = useQuery({
+    queryKey: ['team-staffing', programId],
+    queryFn: () => api<TeamStaffing>(`/programs/${programId}/team/staffing`),
+  });
   const actuals = useQuery({
     queryKey: ['team-actuals', programId],
     queryFn: () => api<TeamActual[]>(`/programs/${programId}/team/actuals`),
   });
   const [f, setF] = useState({
     positionId: '',
+    personId: '',
     month: '',
     days: '',
     cost: '',
     source: '',
   });
   const [removing, setRemoving] = useState<TeamActual | null>(null);
-  const ids = { p: useId(), m: useId(), d: useId(), c: useId(), s: useId() };
+  const ids = { p: useId(), w: useId(), m: useId(), d: useId(), c: useId(), s: useId() };
   const days = parseNum(f.days || '0');
   const cost = parseNum(f.cost);
   const add = useMutation({
@@ -809,6 +868,7 @@ function Actuals({ team }: { team: TeamPlan }) {
         method: 'POST',
         body: {
           positionId: f.positionId,
+          personId: f.personId || null,
           month: f.month,
           days,
           cost,
@@ -821,11 +881,15 @@ function Actuals({ team }: { team: TeamPlan }) {
     },
   });
   if (actuals.error) return <ErrorBox error={actuals.error} />;
+  if (staffing.error) return <ErrorBox error={staffing.error} />;
+  const team = { currency: staffing.data?.currency ?? 'USD', canManage: staffing.data?.canStaff ?? false, positions: staffing.data?.positions ?? [] };
+  const people = team.positions.find((p) => p.id === f.positionId)?.people ?? [];
   const m = (v: number) => money(v, team.currency, { compact: false });
   return (
     <section className="card" aria-label="Team actuals">
       <p className="hint" style={{ marginTop: 0 }}>
-        Pay or timesheet figures for a position and month. A month with an actual uses it in place of the plan's cost. Recording the same month again replaces it.
+        Payroll for a person and month replaces that person's planned cost. A figure for a whole position replaces the position's planned days and cost for the month. Recording the same month
+        again replaces it.
       </p>
       {team.canManage && (
         <form
@@ -838,11 +902,22 @@ function Actuals({ team }: { team: TeamPlan }) {
         >
           <div className="form-field" style={{ flex: '1 1 260px' }}>
             <label htmlFor={ids.p}>Position</label>
-            <select id={ids.p} value={f.positionId} onChange={(e) => setF({ ...f, positionId: e.target.value })}>
+            <select id={ids.p} value={f.positionId} onChange={(e) => setF({ ...f, positionId: e.target.value, personId: '' })}>
               <option value="">Choose…</option>
               {team.positions.map((p) => (
                 <option key={p.id} value={p.id}>
                   {p.code} · {p.title}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="form-field" style={{ flex: '1 1 200px' }}>
+            <label htmlFor={ids.w}>Person</label>
+            <select id={ids.w} value={f.personId} onChange={(e) => setF({ ...f, personId: e.target.value })} disabled={!f.positionId}>
+              <option value="">Whole position</option>
+              {people.map((x) => (
+                <option key={x.id} value={x.id}>
+                  {x.name}
                 </option>
               ))}
             </select>
@@ -880,6 +955,7 @@ function Actuals({ team }: { team: TeamPlan }) {
               <tr>
                 <th>Month</th>
                 <th>Position</th>
+                <th>Person</th>
                 <th className="num">Days</th>
                 <th className="num">Cost</th>
                 <th>Source</th>
@@ -890,9 +966,9 @@ function Actuals({ team }: { team: TeamPlan }) {
               {actuals.data.map((a) =>
                 removing?.id === a.id ? (
                   <tr key={a.id}>
-                    <td colSpan={6}>
+                    <td colSpan={7}>
                       <DeleteWithReason
-                        what={`the ${month(a.month)} actual for ${a.code}`}
+                        what={`the ${month(a.month)} actual for ${a.person ?? a.code}`}
                         path={`/programs/${programId}/team/actuals/${a.id}`}
                         version={a.version}
                         onDone={async () => {
@@ -909,6 +985,7 @@ function Actuals({ team }: { team: TeamPlan }) {
                     <td>
                       {a.title} <span className="hint mono">{a.code}</span>
                     </td>
+                    <td>{a.person ?? <span className="hint">whole position</span>}</td>
                     <td className="num">{number(a.days, 1)}</td>
                     <td className="num">{m(a.cost)}</td>
                     <td>{a.source}</td>

@@ -42,7 +42,7 @@ The engine recalculates a full-size program (150 lines, 1,500 items, 20,000 rows
 
 ### Permissions
 
-Roles from the requirements: Steering Committee, Program Director, Finance / Commercial lead, Production / Install / Logistics managers, Venue Cluster Manager, Installation Manager, Executive viewer, System admin.
+Roles from the requirements: Steering Committee, Program Director, Finance / Commercial lead, Production / Install / Logistics managers, Venue Cluster Manager, Installation Manager, Executive viewer, System admin. HR (added for the team plan) staffs positions and sees pay but no rates, revenue or margin.
 
 - Role checks live in `packages/domain` and run on every API route.
 - Responses are built from role-specific serializers. A venue-role serializer has no cost, supplier or margin fields, so they cannot leak by accident. Tests assert this for every venue-facing endpoint.

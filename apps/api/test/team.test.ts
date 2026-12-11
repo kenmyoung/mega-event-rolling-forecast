@@ -206,6 +206,8 @@ describe('people on the team plan', () => {
     const hr = await ctx.as('hr@example.com');
     expect((await hr('GET', url('/team'))).statusCode).toBe(403);
     expect((await hr('GET', url('/cockpit'))).statusCode).toBe(403);
+    // No forecast lines either: they carry client rates.
+    expect((await hr('GET', url('/lines'))).json()).toEqual([]);
     expect((await hr('PATCH', url(`/team/positions/${positionId}`), { version: 1, title: 'x' })).statusCode).toBe(403);
     let res = await hr('POST', url('/team/people'), { positionId, name: 'Person A', startDate: '2029-06-04', annualSalary: 98_000 });
     expect(res.statusCode, res.body).toBe(201);
