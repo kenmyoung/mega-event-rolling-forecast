@@ -59,6 +59,19 @@ describe.each(fixtures.map((f) => [f.version, f] as const))('upgrading a v%s dat
       }
     }
 
+    // Venue phase dates became windows, and the managers carried over (v0.3.0).
+    for (const v of fixture.tables.venues as { id: string; phase_dates?: Record<string, string>; cluster_manager_id?: string | null; installation_manager_id?: string | null }[]) {
+      const [now] = (await client.query<{ windows: { label: string; start: string; end: string }[]; owner_id: string | null; install_manager_id: string | null }>('select windows, owner_id, install_manager_id from venues where id = $1', [v.id])).rows;
+      if (v.cluster_manager_id !== undefined) expect(now!.owner_id).toBe(v.cluster_manager_id);
+      if (v.installation_manager_id !== undefined) expect(now!.install_manager_id).toBe(v.installation_manager_id);
+      const d = v.phase_dates ?? {};
+      if (d.exclusiveUseStart && d.installStart && d.derigEnd) {
+        expect(now!.windows[0]).toMatchObject({ label: 'Exclusive use', start: d.exclusiveUseStart, end: expect.any(String) });
+        expect(now!.windows[0]!.end < d.installStart).toBe(true);
+        expect(now!.windows.at(-1)!.end).toBe(d.derigEnd);
+      }
+    }
+
     // Seeding again leaves the existing program alone.
     expect(await seedDemo(db)).toEqual({ skipped: true });
 
@@ -69,7 +82,7 @@ describe.each(fixtures.map((f) => [f.version, f] as const))('upgrading a v%s dat
       const director = users.find((u) => u.email.startsWith('director'))!;
       const login = await app.inject({ method: 'POST', url: '/auth/dev-login', payload: { userId: director.id } });
       const cookies = { rf_session: login.cookies.find((c) => c.name === 'rf_session')!.value };
-      for (const path of ['/cockpit', '/lines', '/snapshots', '/risks', '/contingency', '/imports', '/team']) {
+      for (const path of ['/cockpit', '/venues', '/lines', '/snapshots', '/risks', '/contingency', '/imports', '/team']) {
         const res = await app.inject({ url: `/programs/${program.id}${path}`, cookies });
         expect(res.statusCode, `${path}: ${res.body.slice(0, 200)}`).toBe(200);
       }

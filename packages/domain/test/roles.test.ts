@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { can, isVenueScoped, type Principal } from '../src/index.js';
+import { can, canEditVenueDetails, isVenueScoped, type Principal } from '../src/index.js';
 
 const p = (roles: Principal['roles'], extra: Partial<Principal> = {}): Principal => ({ userId: 'u', isSystemAdmin: false, roles, ...extra });
 
@@ -55,5 +55,15 @@ describe('lines and quantities', () => {
     }
     expect(can(p(['area_manager']), 'lines.manage')).toBe(true);
     expect(can(p(['executive_viewer']), 'quantities.edit')).toBe(false);
+  });
+});
+
+describe('venue details', () => {
+  it('can be kept by the named Venue Owner, whatever their role, and by venue managers', () => {
+    expect(canEditVenueDetails(p(['installation_manager']), { ownerId: 'u' })).toBe(true);
+    expect(canEditVenueDetails(p(['area_manager']), { ownerId: 'u' })).toBe(true);
+    expect(canEditVenueDetails(p(['area_manager']), { ownerId: 'someone else' })).toBe(false);
+    expect(canEditVenueDetails(p(['installation_manager']), { ownerId: null })).toBe(false);
+    expect(canEditVenueDetails(p(['program_director']), { ownerId: null })).toBe(true);
   });
 });

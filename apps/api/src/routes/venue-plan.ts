@@ -7,13 +7,14 @@
 import { and, eq, isNull, sql } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { can, type PlanStatus, type Principal, phaseWindows, promoteTier, resolvePlanTiers } from '@rolling-forecast/domain';
+import { can, canEditVenueDetails, type PlanStatus, type Principal, promoteTier, resolvePlanTiers, timelineWindows, type VenueWindow } from '@rolling-forecast/domain';
 import { audit, type AuditAction } from '../audit.js';
 import { principalFor } from '../auth.js';
 import type { Db } from '../db/client.js';
 import { programs, quantityRows, users, venues } from '../db/schema.js';
 import { conflict, forbidden, HttpError, notFound } from '../http.js';
 import { clientRow, describeCodes, priced, rowFields, venueScope } from './lines.js';
+import { serializeVenue } from './venues.js';
 
 const versionBody = z.object({ version: z.number().int() });
 
@@ -50,15 +51,17 @@ export function venuePlanRoutes(app: FastifyInstance, db: Db) {
     const lineById = new Map(lines.map((l) => [l.id, l]));
     const rows = stored.rows.filter((r) => lineById.has(r.lineId));
     const described = await describeCodes(db, programId, [...new Set(rows.map((r) => r.code))]);
-    const [by] = venue.planStatusBy ? await db.select({ name: users.displayName }).from(users).where(eq(users.id, venue.planStatusBy)) : [];
+    const nameOf = async (id: string | null) => (id ? ((await db.select({ name: users.displayName }).from(users).where(eq(users.id, id)))[0]?.name ?? null) : null);
+    const [statusBy, ownerName, installManagerName] = await Promise.all([nameOf(venue.planStatusBy), nameOf(venue.ownerId), nameOf(venue.installManagerId)]);
     const editable = can(who, 'quantities.edit');
+    const windows = venue.windows as VenueWindow[];
     return {
-      venue: {
-        id: venue.id, code: venue.code, name: venue.name, cluster: venue.cluster, phaseDates: venue.phaseDates, version: venue.version,
-        planStatus: venue.planStatus, planVersion: venue.planVersion, planStatusAt: venue.planStatusAt, planStatusByName: by?.name ?? null,
-      },
+      venue: { ...serializeVenue(venue), planStatusByName: statusBy, ownerName, installManagerName },
       tiers,
-      windows: phaseWindows(venue.phaseDates as Record<string, string>),
+      windows: timelineWindows(windows),
+      canEditDetails: canEditVenueDetails(who, venue),
+      // Windows are context, so they stay editable after sign-off; the plan says when they changed since.
+      windowsChangedSinceSignOff: venue.planStatus === 'signed_off' && !!venue.windowsUpdatedAt && !!venue.planStatusAt && venue.windowsUpdatedAt > venue.planStatusAt,
       canEdit: editable && venue.planStatus !== 'signed_off',
       canChangeStatus: editable && tiers !== null,
       lines: lines.map((l) => ({ id: l.id, code: l.code, workstream: l.workstream, category: l.category, subcategory: l.subcategory })),

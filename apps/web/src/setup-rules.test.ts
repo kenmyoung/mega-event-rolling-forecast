@@ -1,14 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { phaseOrderError, rowsToBands, toRows } from './setup-rules';
-
-describe('phaseOrderError', () => {
-  it('accepts dates in order, with gaps', () => {
-    expect(phaseOrderError({ installStart: '2031-01-10', derigEnd: '2031-02-01' })).toBeNull();
-  });
-  it('names the first date that runs backwards', () => {
-    expect(phaseOrderError({ installStart: '2031-01-10', competitionStart: '2031-01-05' })).toBe('Event starts is before install starts');
-  });
-});
+import { rowsToBands, toRows } from './setup-rules';
 
 describe('rowsToBands', () => {
   it('converts percentages and keeps order', () => {

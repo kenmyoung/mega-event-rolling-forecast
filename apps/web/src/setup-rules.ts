@@ -2,24 +2,6 @@
 
 import type { Band } from './api';
 
-export const PHASES: { key: string; label: string }[] = [
-  { key: 'exclusiveUseStart', label: 'Exclusive use starts' },
-  { key: 'installStart', label: 'Install starts' },
-  { key: 'competitionStart', label: 'Event starts' },
-  { key: 'transitionStart', label: 'Transition starts' },
-  { key: 'derigStart', label: 'Derig starts' },
-  { key: 'derigEnd', label: 'Derig ends' },
-];
-
-/** Phase dates must run in order where given. */
-export function phaseOrderError(dates: Record<string, string>): string | null {
-  const given = PHASES.filter((p) => dates[p.key]);
-  for (let i = 1; i < given.length; i++) {
-    if (dates[given[i]!.key]! < dates[given[i - 1]!.key]!) return `${given[i]!.label} is before ${given[i - 1]!.label.toLowerCase()}`;
-  }
-  return null;
-}
-
 /** Band rows as typed: percentages as text, so a half-typed "-" survives. */
 export interface BandRow {
   tier: string;

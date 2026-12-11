@@ -147,6 +147,7 @@ export interface Cockpit {
     expenseNoRows?: number;
     expenseOverPlan?: number;
     overInvoicedPOs: number;
+    venuesWithoutOwner?: number;
     flaggedLines: { code: string; check: string }[];
   };
 }
@@ -409,15 +410,32 @@ export interface AssumptionHistory extends AssumptionVersion {
 
 export type PlanStatus = 'draft' | 'submitted' | 'signed_off';
 
+export interface VenueWindow {
+  id: string;
+  label: string;
+  start: string;
+  end: string;
+}
+
 export interface Venue {
   id: string;
   code: string;
   name: string;
   cluster: string;
-  clusterManagerId: string | null;
-  installationManagerId: string | null;
+  ownerId: string | null;
+  installManagerId: string | null;
+  addressLine1: string;
+  addressLine2: string;
+  city: string;
+  region: string;
+  postalCode: string;
+  country: string;
+  contactName: string;
+  contactPhone: string;
+  contactEmail: string;
+  windows: VenueWindow[];
+  windowsUpdatedAt: string | null;
   isShared: boolean;
-  phaseDates: Record<string, string>;
   planStatus: PlanStatus;
   planVersion: number;
   planStatusAt: string | null;
@@ -439,9 +457,12 @@ export interface PlanRow extends LineRow {
 }
 
 export interface VenuePlan {
-  venue: Omit<Venue, 'isShared'> & { planStatusByName: string | null };
+  venue: Venue & { planStatusByName: string | null; ownerName: string | null; installManagerName: string | null };
   tiers: { submitted: string; signedOff: string } | null;
+  /** The venue's windows in the team's order, with their length in days. */
   windows: PhaseWindowView[];
+  canEditDetails: boolean;
+  windowsChangedSinceSignOff: boolean;
   canEdit: boolean;
   canChangeStatus: boolean;
   lines: { id: string; code: string; workstream: string; category: string; subcategory: string }[];

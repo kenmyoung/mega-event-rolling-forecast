@@ -93,10 +93,22 @@ export const venues = pgTable(
     code: text('code').notNull(),
     name: text('name').notNull(),
     cluster: text('cluster').notNull().default(''),
-    clusterManagerId: uuid('cluster_manager_id').references(() => users.id),
-    installationManagerId: uuid('installation_manager_id').references(() => users.id),
-    /** Phase dates: exclusive use, install, competition, transition, derig. */
-    phaseDates: jsonb('phase_dates').notNull().default({}),
+    /** Named in Program setup. Can keep this venue's details and windows on its Venue plan page. */
+    ownerId: uuid('owner_id').references(() => users.id),
+    installManagerId: uuid('install_manager_id').references(() => users.id),
+    addressLine1: text('address_line1').notNull().default(''),
+    addressLine2: text('address_line2').notNull().default(''),
+    city: text('city').notNull().default(''),
+    region: text('region').notNull().default(''),
+    postalCode: text('postal_code').notNull().default(''),
+    country: text('country').notNull().default(''),
+    /** A person at the venue, not a program member. */
+    contactName: text('contact_name').notNull().default(''),
+    contactPhone: text('contact_phone').notNull().default(''),
+    contactEmail: text('contact_email').notNull().default(''),
+    /** Labelled date windows in the order the team set: [{ id, label, start, end }]. */
+    windows: jsonb('windows').notNull().default([]),
+    windowsUpdatedAt: timestamp('windows_updated_at', { withTimezone: true }),
     /** The bucket for lines shared across venues. */
     isShared: boolean('is_shared').notNull().default(false),
     /** Venue plan workflow: draft, submitted (to the client) or signed_off. */

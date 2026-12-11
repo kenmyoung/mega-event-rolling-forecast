@@ -39,7 +39,7 @@ export async function venueScope(db: Db, who: Principal, programId: string): Pro
   const rows = await db
     .select({ id: venues.id })
     .from(venues)
-    .where(and(eq(venues.programId, programId), isNull(venues.deletedAt), or(eq(venues.clusterManagerId, who.userId), eq(venues.installationManagerId, who.userId))));
+    .where(and(eq(venues.programId, programId), isNull(venues.deletedAt), or(eq(venues.ownerId, who.userId), eq(venues.installManagerId, who.userId))));
   return new Set(rows.map((r) => r.id));
 }
 

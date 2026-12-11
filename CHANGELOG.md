@@ -9,6 +9,12 @@ or behaviour and PATCH for fixes.
 
 ## Unreleased
 
+- Venues: Program setup now only creates a venue (code, name, shared flag) and names its **Venue Owner**, who can be anyone on the team. Everything else about the venue is kept on its page in Venue plans by its Venue Owner (or the Program Director): a **Venue details** card with the address, a venue contact (name, phone, email, with call and email links), the **Install Manager** and the cluster, and a **Windows** card.
+- Venue windows: any number of labelled date windows per venue, listed together in the order the team sets (drag, Move up and Move down, or Sort by start date). Windows may overlap; an overlap shows as a note, not an error. Labels must be unique within the venue. Windows replace the six fixed phase dates: the Venue plan timeline shows one lane per window on a shared calendar, and labor rows still start on the first day of the window named in their phase. Windows stay editable after a client sign-off, and the plan says when they changed since.
+- Roles: Venue Cluster Manager is now called **Venue Owner** and Installation Manager is **Install Manager**. Permissions are unchanged.
+- Needs attention: counts venues with no Venue Owner, linking to Program setup.
+- **Check after updating:** each venue's phase dates become windows with the same dates, named Exclusive use, Install, Competition, Transition and Derig. Its Cluster manager becomes its Venue Owner and its Installation manager its Install Manager. Rename the windows if your labor phases use other names.
+
 ## 0.2.0 (2026-12-11)
 
 - Cockpit Needs attention: "items costed on a fallback target margin" now counts only rate-card items the forecast actually uses, so team roles (costed from pay) and unused items no longer appear. It links to Rate cards showing just those items. The "not phased into months" item now says it is revenue and cost outside the phasing period, names the period, and links to Program setup's Tiers and phasing.

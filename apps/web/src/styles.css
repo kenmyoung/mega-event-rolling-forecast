@@ -277,6 +277,19 @@ table.data tr.group th { background: #fafaf7; font-size: 12px; text-transform: n
 .stepper.bad input { border-color: var(--risk); }
 .stepper .hint { margin-left: 4px; }
 @media (max-width: 720px) { .tl { --tl-label: 120px; } }
+.tl-lane { height: 22px; border-radius: 4px; display: flex; align-items: center; padding: 0 6px; font-weight: 600; font-size: 11px; color: var(--ink-2); white-space: nowrap; overflow: hidden; border: 1px solid var(--surface); }
+.tl-lane.p0 { background: #e5eaf5; } .tl-lane.p1 { background: #efefea; } .tl-lane.p2 { background: #e3efe6; } .tl-lane.p3 { background: #f5ece0; }
+.tl-day.today { background: var(--blue-50); color: var(--blue-900); font-weight: 700; }
+.tl-day.gap { color: #c9c9c2; }
+
+/* ---- Venue details and windows ---- */
+.venue-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 12px 24px; margin: 0; }
+.venue-facts dt { font-size: 12px; color: var(--muted); font-weight: 600; margin-bottom: 2px; }
+.venue-facts dd { margin: 0; font-size: 14px; line-height: 1.45; }
+table.windows-edit input { height: 34px; border: 1px solid #d5d6d0; border-radius: 6px; padding: 0 8px; font: inherit; background: var(--surface); min-width: 0; width: 100%; }
+table.windows-edit input[type='date'] { min-width: 140px; }
+table.windows-edit tr.dragging td { background: var(--blue-50); }
+.drag-handle { cursor: grab; color: var(--faint); padding: 0 6px 0 2px; font-size: 16px; user-select: none; }
 
 /* ---- Forms ---- */
 .form-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 12px 16px; align-items: start; }
