@@ -15,6 +15,7 @@ or behaviour and PATCH for fixes.
 - Team plan (calculation and API): positions with a weekly headcount, salary + benefits + end-of-project bonus or a contractor day cost, and a charged share or uncharged dates. Each workstream's team becomes a forecast line phased month by month. Only the Program Director and Finance lead see individual pay. Pay or timesheet actuals per position and month replace the plan.
 - Team plan screen: positions by workstream with a monthly headcount strip, weekly headcount editor with range fill, charge rules, pay (Program Director and Finance lead only), actuals, and import of a staffing sheet laid out as a weekly grid. The cockpit's Program team row opens it.
 - Rate cards: an adopted rate the client has not seen yet now shows as "Not submitted" instead of "Proposed", which read as if adopting had not worked. An item's detail can mark its active rate submitted or agreed directly.
+- Assumptions: a "New assumption" button adds a new key. The Program Director, Finance lead and Steering Committee add it active at once; area managers add it as a proposal that waits for adoption. A new program starting blank can now get its first assumptions.
 
 ## 0.1.0 (2026-12-10)
 

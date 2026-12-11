@@ -23,7 +23,6 @@ describe('assumption versions', () => {
     const production = await ctx.as('production@example.com');
     expect((await production('POST', url('/assumptions/proposals'), { items: [{ key: 'M-PRINT', value: 0.4 }] })).statusCode).toBe(201);
     expect((await production('POST', url('/assumptions/adopt'), {})).statusCode).toBe(403);
-    expect((await production('POST', url('/assumptions'), { key: 'NEW', value: 1 })).statusCode).toBe(403);
   });
 
   it('proposes, previews, and adopts as recorded changes, keeping the history', async () => {
@@ -91,6 +90,29 @@ describe('assumption versions', () => {
     expect((await finance('POST', url('/assumptions/adopt'), {})).statusCode).toBe(409);
     expect((await finance('POST', url('/assumptions'), { key: 'M-PRINT', value: 0.5 })).statusCode).toBe(409);
     expect((await finance('POST', url('/assumptions'), { key: 'M-NEW', value: 0.5, driverType: 'Margin %' })).statusCode).toBe(201);
+  });
+
+  it('creates a new key Active for adopters and as a proposal for proposers', async () => {
+    const director = await ctx.as('director@example.com');
+    const created = await director('POST', url('/assumptions'), { key: 'NEW-A', value: 0.2, unit: '%', description: 'New, adopted at once' });
+    expect(created.statusCode).toBe(201);
+    expect(created.json()).toMatchObject({ status: 'Active', versionNo: 1 });
+
+    const production = await ctx.as('production@example.com');
+    const proposed = await production('POST', url('/assumptions'), { key: 'NEW-P', value: 0.1, unit: '%', description: 'New, waiting' });
+    expect(proposed.json()).toMatchObject({ status: 'Proposed', versionNo: 1 });
+    expect((await production('POST', url('/assumptions'), { key: 'NEW-P', value: 0.1 })).statusCode).toBe(409);
+    // A fresh proposal replaces it and keeps its details.
+    expect((await production('POST', url('/assumptions/proposals'), { items: [{ key: 'NEW-P', value: 0.12 }] })).json()).toMatchObject({ proposed: 1, replaced: 1 });
+    let row = byKey((await director('GET', url('/assumptions'))).json()).get('NEW-P');
+    expect(row).toMatchObject({ active: null, proposed: { value: 0.12, versionNo: 2, unit: '%', description: 'New, waiting' }, change: null });
+
+    expect((await director('POST', url('/assumptions/adopt'), { keys: ['NEW-P'] })).json()).toMatchObject({ adopted: 1 });
+    row = byKey((await director('GET', url('/assumptions'))).json()).get('NEW-P');
+    expect(row).toMatchObject({ active: { value: 0.12, versionNo: 2 }, proposed: null });
+
+    const cluster = await ctx.as('cluster@example.com');
+    expect((await cluster('POST', url('/assumptions'), { key: 'NEW-C', value: 1 })).statusCode).toBe(403);
   });
 });
 
