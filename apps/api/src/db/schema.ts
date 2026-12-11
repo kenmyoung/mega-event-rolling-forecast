@@ -66,6 +66,8 @@ export const programs = pgTable(
     /** Team plan: working days in a headcount-week, and in a year (turns annual pay into a day cost). */
     teamDaysPerWeek: numeric('team_days_per_week', { precision: 6, scale: 3 }).notNull().default('5'),
     teamWorkingDaysPerYear: numeric('team_working_days_per_year', { precision: 6, scale: 2 }).notNull().default('260'),
+    /** Team plan: weeks a seat stays empty after a departure, or after it fell due unfilled. */
+    teamTimeToFillWeeks: numeric('team_time_to_fill_weeks', { precision: 6, scale: 2 }).notNull().default('4'),
     ...audited(),
   },
   (t) => [uniqueIndex('programs_code_live').on(t.code).where(sql`${t.deletedAt} is null`)],
@@ -536,6 +538,8 @@ export const teamPositions = pgTable(
     unchargedWindows: jsonb('uncharged_windows').notNull().default([]),
     /** { 'YYYY-MM-DD' (week start): headcount } */
     weeks: jsonb('weeks').notNull().default({}),
+    /** Expected start for open seats, 'YYYY-MM-DD'; null = worked out from the plan and time to fill. */
+    openSeatsFrom: text('open_seats_from'),
     note: text('note').notNull().default(''),
     sortOrder: integer('sort_order').notNull().default(0),
     ...audited(),
@@ -543,18 +547,57 @@ export const teamPositions = pgTable(
   (t) => [uniqueIndex('team_positions_code_live').on(t.programId, t.code).where(sql`${t.deletedAt} is null`), index('team_positions_program').on(t.programId)],
 );
 
-/** Pay or timesheet actuals per position and month. A month with actuals replaces the plan's cost. */
+/**
+ * People filling a position's seats, each with their own dates and pay.
+ * Salaries are seen only with pay.view.
+ */
+export const teamPeople = pgTable(
+  'team_people',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    programId: uuid('program_id').notNull().references(() => programs.id),
+    positionId: uuid('position_id').notNull().references(() => teamPositions.id),
+    name: text('name').notNull(),
+    /** Offer | Confirmed */
+    status: text('status').notNull().default('Confirmed'),
+    startDate: text('start_date').notNull(),
+    /** Last day, inclusive; null = to the end of the position's plan. */
+    endDate: text('end_date'),
+    annualSalary: numeric('annual_salary', { precision: 18, scale: 2 }).notNull().default('0'),
+    dayCost: numeric('day_cost', { precision: 18, scale: 2 }).notNull().default('0'),
+    /** Benefits fraction overriding the position's assumption; null = the assumption. */
+    benefits: numeric('benefits', { precision: 9, scale: 6 }),
+    /** '' | Resigned | Terminated | Moved | End of role */
+    endReason: text('end_reason').notNull().default(''),
+    /** Null = by end reason. */
+    keepBonus: boolean('keep_bonus'),
+    replacesId: uuid('replaces_id'),
+    note: text('note').notNull().default(''),
+    ...audited(),
+  },
+  (t) => [index('team_people_program').on(t.programId), index('team_people_position').on(t.positionId)],
+);
+
+/**
+ * Pay or timesheet actuals per month: per person (replacing that person's
+ * planned cost) or per position (replacing the whole position's month).
+ */
 export const teamActuals = pgTable(
   'team_actuals',
   {
     id: uuid('id').primaryKey().defaultRandom(),
     programId: uuid('program_id').notNull().references(() => programs.id),
     positionId: uuid('position_id').notNull().references(() => teamPositions.id),
+    personId: uuid('person_id').references(() => teamPeople.id),
     month: text('month').notNull(),
     days: numeric('days', { precision: 12, scale: 3 }).notNull().default('0'),
     cost: numeric('cost', { precision: 18, scale: 2 }).notNull(),
     source: text('source').notNull().default(''),
     ...audited(),
   },
-  (t) => [uniqueIndex('team_actuals_month_live').on(t.positionId, t.month).where(sql`${t.deletedAt} is null`), index('team_actuals_program').on(t.programId)],
+  (t) => [
+    uniqueIndex('team_actuals_month_live').on(t.positionId, t.month).where(sql`${t.deletedAt} is null and ${t.personId} is null`),
+    uniqueIndex('team_actuals_person_month_live').on(t.personId, t.month).where(sql`${t.deletedAt} is null and ${t.personId} is not null`),
+    index('team_actuals_program').on(t.programId),
+  ],
 );

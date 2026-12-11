@@ -17,16 +17,49 @@ percentages and charge rules are entered per program.
 | Employment | Employee (costed from salary) or Contractor (costed from a day cost) |
 | Charge-out role | A catalog item; its client rate is the day rate charged to the client. Blank = no charge-out rate |
 | Tier | Quantity tier, for confidence and ranges like any other quantity |
-| Annual salary | Employees only. Seen only by roles with `pay.view` |
-| Day cost | Contractors only. Seen only by roles with `pay.view` |
+| Annual salary | Employees only: the budget salary for open seats and people whose pay isn't entered. Seen only by roles with `pay.view` |
+| Day cost | Contractors only: the budget day cost, as above. Seen only by roles with `pay.view` |
 | Benefits, bonus | Assumption keys (fractions of salary), so changes can be previewed and adopted |
 | Bonus month | When the bonus is paid. Blank = the month of the last day worked |
 | Charged share | 0–100% of worked days charged to the client |
 | Uncharged windows | Date ranges with no charge, for example before the client contract starts |
-| Weekly headcount | Headcount for each week, keyed by the week's first day |
+| Weekly headcount | Headcount for each week, keyed by the week's first day. The number of seats, and the cap on what is billed |
+| Expected start for open seats | Optional. When recruiting has a date for the open seats. Set by staffing |
 
 Program settings for the team: **days per week** (a headcount-week's working
-days) and **working days per year** (turns annual pay into a day cost).
+days), **working days per year** (turns annual pay into a day cost) and **time
+to fill** (weeks a seat stays empty after a departure, or once it is late;
+default 4).
+
+## People
+
+Each position's seats are filled by people. A position with three seats can
+hold three people, each with their own pay, and over time more as people leave
+and are replaced.
+
+| Field | Meaning |
+| --- | --- |
+| Name | Who it is |
+| Status | Confirmed, or Offer (accepted, start not confirmed). Both count as filled |
+| Start, end | First and last day. No end = to the end of the plan |
+| Annual salary or day cost | Their own pay. Blank = the position's budget until known |
+| Benefits % | Optional override of the position's benefits assumption |
+| End reason | Resigned, Terminated, Moved or End of role, recorded with **Record departure** |
+| Bonus | Kept or forfeited. By default Resigned and Terminated forfeit it |
+| Replaces | The person they replaced, set by **Replace** |
+
+Each seat moves through four cost stages on its own: the fallback estimate
+(no pay known), the budget salary, the person's own salary, then payroll
+actuals. Revenue comes only from people working, capped at the planned
+headcount; future open seats are forecast as *Unfilled* from their expected
+start. A departure opens a gap in both revenue and cost until the replacement
+starts. The rules are in [CALCULATIONS.md](CALCULATIONS.md#seats-and-people).
+
+**People and open seats** (a tab on Team plan) lists the open seats by expected
+start, as a recruiting queue, and everyone in a seat by position. HR's work is
+done there. The Plan tab shows each position's seats today, and opening a
+position shows its people with Fill seat, Record departure, Replace and Set
+expected start.
 
 ## How it reaches the forecast
 
@@ -61,8 +94,9 @@ estimated from its charge-out role's client rate at that item's fallback margin.
 
 ## Actuals
 
-Pay or timesheet actuals are recorded per position and month (days and cost).
-A month with an actual uses it instead of the planned cost.
+Payroll actuals are recorded per person and month: the figure replaces that
+person's planned cost. A figure for a whole position and month (days and cost)
+is still accepted and replaces the position's planned days and cost.
 
 ## Who can do what
 
@@ -70,4 +104,10 @@ A month with an actual uses it instead of the planned cost.
 | --- | --- | --- |
 | `costs.view` | cost roles | See the plan: headcount, days, charge rules, revenue, team total cost |
 | `pay.view` | Program Director, Finance lead | See salaries, day costs, bonus and cost per position and area |
-| `team.manage` | Program Director, Finance lead | Add and change positions, settings and actuals |
+| `team.manage` | Program Director, Finance lead | Add and change positions and settings, and update the plan to match people |
+| `team.staff` | Program Director, Finance lead, HR | Add people, set their pay and dates, record departures, set expected starts, record payroll actuals |
+| `team.people.view` | Program Director, Finance lead, area managers, HR | See who is in each seat (names and dates). Pay still needs `pay.view` |
+
+HR has `team.staff`, `team.people.view` and `pay.view`, but not `costs.view`: it
+sees positions, headcount, budget and actual pay, but no client rates, revenue,
+margin or forecast lines.

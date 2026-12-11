@@ -135,6 +135,8 @@ export interface Cockpit {
     /** Team positions with revenue but no salary or day cost. Absent from older servers. */
     teamWithoutPay?: number;
     teamEstimatedCost?: number;
+    teamSeatsLate?: number;
+    teamOffPlan?: number;
     overInvoicedPOs: number;
     flaggedLines: { code: string; check: string }[];
   };
@@ -603,6 +605,8 @@ export interface PurchaseOrder {
 export interface TeamMonth {
   days: number;
   chargedDays: number;
+  /** Charged days from open seats not yet filled. */
+  unfilledChargedDays?: number;
   revenue: number;
   /** pay.view only. */
   cost?: number;
@@ -637,6 +641,17 @@ export interface TeamPosition {
   costEstimated?: boolean;
   estimateMargin?: number;
   months: Record<string, TeamMonth>;
+  earnedRevenue: number;
+  firmRevenue: number;
+  unfilledRevenue: number;
+  gapDays: number;
+  gapRevenue: number;
+  unbilledDays: number;
+  openSeatsFrom: string | null;
+  seats: TeamSeats | null;
+  opening: TeamOpening | null;
+  /** team.people.view only. */
+  people?: TeamPerson[];
   /** pay.view only. */
   annualSalary?: number;
   dayCost?: number;
@@ -647,20 +662,121 @@ export interface TeamPosition {
   actualCost?: number;
 }
 
+export interface TeamSeats {
+  day: string | null;
+  planned: number;
+  filled: number;
+  offers: number;
+  open: number;
+  gap: number;
+}
+
+export interface TeamOpening {
+  seats: number;
+  neededFrom: string;
+  expectedFrom: string | null;
+  late: boolean;
+  /** costs.view only. */
+  weeklyRevenuePerSeat?: number;
+}
+
+export type TeamEndReason = '' | 'Resigned' | 'Terminated' | 'Moved' | 'End of role';
+
+export interface TeamPerson {
+  id: string;
+  positionId: string;
+  name: string;
+  status: 'Offer' | 'Confirmed';
+  startDate: string;
+  endDate: string | null;
+  /** The last day used: their end date, else the end of the plan. */
+  lastDay: string | null;
+  endReason: TeamEndReason;
+  replacesId: string | null;
+  note: string;
+  version: number;
+  days: number;
+  chargedDays: number;
+  unbilledDays: number;
+  /** pay.view only. */
+  annualSalary?: number;
+  dayCost?: number;
+  benefits?: number | null;
+  keepBonus?: boolean | null;
+  payKnown?: boolean;
+  loadedDayCost?: number;
+  bonus?: number;
+  cost?: number;
+  actualCost?: number;
+}
+
+/** A position as the staffing view shows it: no rates, revenue or margin. */
+export interface StaffingPosition {
+  id: string;
+  code: string;
+  area: string;
+  title: string;
+  employment: 'Employee' | 'Contractor';
+  weeks: Record<string, number>;
+  openSeatsFrom: string | null;
+  version: number;
+  seats: TeamSeats | null;
+  opening: TeamOpening | null;
+  gapDays: number;
+  unbilledDays: number;
+  firstDay: string | null;
+  lastDay: string | null;
+  people: TeamPerson[];
+  /** pay.view only. */
+  annualSalary?: number;
+  dayCost?: number;
+  loadedDayCost?: number;
+  costEstimated?: boolean;
+}
+
+export interface TeamOpeningRow extends TeamOpening {
+  positionId: string;
+  code: string;
+  title: string;
+  area: string;
+  annualSalary?: number;
+  dayCost?: number;
+  employment?: 'Employee' | 'Contractor';
+}
+
+export interface TeamStaffing {
+  asOfDate: string;
+  currency: string;
+  timeToFillWeeks: number;
+  canStaff: boolean;
+  canManage: boolean;
+  canSeePay: boolean;
+  positions: StaffingPosition[];
+  openings: TeamOpeningRow[];
+}
+
 export interface TeamPlan {
   set: 'active' | 'preview';
   currency: string;
-  settings: { daysPerWeek: number; workingDaysPerYear: number; version: number };
+  settings: { daysPerWeek: number; workingDaysPerYear: number; timeToFillWeeks: number; version: number };
+  asOfDate: string;
   canManage: boolean;
+  canStaff: boolean;
+  canSeePeople: boolean;
   canSeePay: boolean;
   positions: TeamPosition[];
   areas: { area: string; positions: number; days: number; chargedDays: number; revenue: number; cost?: number; grossProfit?: number }[];
-  totals: { positions: number; days: number; chargedDays: number; revenue: number; cost: number; grossProfit: number; uncharged?: number; estimatedCost?: number; withoutPay?: number };
+  totals: {
+    positions: number; days: number; chargedDays: number; revenue: number; cost: number; grossProfit: number; uncharged?: number; estimatedCost?: number; withoutPay?: number;
+    earnedRevenue: number; firmRevenue: number; unfilledRevenue: number; gapRevenue: number; seatsLate: number; offPlan: number;
+  };
 }
 
 export interface TeamActual {
   id: string;
   positionId: string;
+  personId: string | null;
+  person: string | null;
   code: string;
   title: string;
   month: string;

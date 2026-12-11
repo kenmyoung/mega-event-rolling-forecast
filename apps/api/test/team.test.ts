@@ -1,5 +1,6 @@
 // Team plan: positions with weekly headcount, priced into the forecast, with
-// individual pay limited to pay.view. Values are fictional.
+// individual pay limited to pay.view. Values are fictional. The demo program's
+// as-of date is 2029-03-31, so plans here start after it.
 
 import ExcelJS from 'exceljs';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -14,7 +15,7 @@ const url = (p: string) => `/programs/${ctx.programId}${p}`;
 const position = {
   code: 'T-001', area: 'Central', title: 'Team lead', employment: 'Employee', roleCode: 'LAB-SUP', tier: 'Approved',
   annualSalary: 130_000, benefitsAssumptionKey: 'TEAM-BEN', bonusAssumptionKey: 'TEAM-BON',
-  weeks: { '2028-03-06': 1, '2028-03-13': 1, '2028-03-20': 2 },
+  weeks: { '2029-06-04': 1, '2029-06-11': 1, '2029-06-18': 2 },
 };
 
 describe('team plan', () => {
@@ -60,7 +61,7 @@ describe('team plan', () => {
   it('charges a share, skips uncharged dates, and keeps the cost', async () => {
     const director = await ctx.as('director@example.com');
     const cur = (await director('GET', url('/team'))).json().positions[0];
-    const res = await director('PATCH', url(`/team/positions/${id}`), { version: cur.version, chargedShare: 0.5, unchargedWindows: [{ from: '2028-03-01', to: '2028-03-10' }] });
+    const res = await director('PATCH', url(`/team/positions/${id}`), { version: cur.version, chargedShare: 0.5, unchargedWindows: [{ from: '2029-06-01', to: '2029-06-08' }] });
     expect(res.statusCode, res.body).toBe(200);
     const p = (await director('GET', url('/team'))).json().positions[0];
     expect(p.chargedDays).toBe((20 - 5) * 0.5);
@@ -87,11 +88,11 @@ describe('team plan', () => {
 
   it('uses recorded actuals in place of the plan for their month', async () => {
     const finance = await ctx.as('finance@example.com');
-    const res = await finance('POST', url('/team/actuals'), { positionId: id, month: '2028-03', days: 18, cost: 15_000, source: 'Payroll' });
+    const res = await finance('POST', url('/team/actuals'), { positionId: id, month: '2029-06', days: 18, cost: 15_000, source: 'Payroll' });
     expect(res.statusCode, res.body).toBe(200);
-    expect((await finance('POST', url('/team/actuals'), { positionId: id, month: '2028-03', days: 18, cost: 16_000 })).json().version).toBe(2);
+    expect((await finance('POST', url('/team/actuals'), { positionId: id, month: '2029-06', days: 18, cost: 16_000 })).json().version).toBe(2);
     const p = (await finance('GET', url('/team'))).json().positions[0];
-    expect(p.months['2028-03']).toMatchObject({ days: 18, cost: 16_000 + p.bonus, actual: true });
+    expect(p.months['2029-06']).toMatchObject({ days: 18, cost: 16_000 + p.bonus, actual: true });
     expect(p.actualCost).toBe(16_000);
     const director = await ctx.as('director@example.com');
     const cur = (await director('GET', url('/team'))).json().positions[0];
@@ -100,7 +101,7 @@ describe('team plan', () => {
 
   it('estimates cost from the role rate and fallback margin when salary is blank, and flags it', async () => {
     const director = await ctx.as('director@example.com');
-    const res = await director('POST', url('/team/positions'), { ...position, code: 'T-002', annualSalary: 0, weeks: { '2028-04-03': 1 } });
+    const res = await director('POST', url('/team/positions'), { ...position, code: 'T-002', annualSalary: 0, weeks: { '2029-07-02': 1 } });
     expect(res.statusCode, res.body).toBe(201);
     const team = (await director('GET', url('/team'))).json();
     const p = team.positions.find((x: { code: string }) => x.code === 'T-002');
@@ -168,8 +169,8 @@ describe('importing a staffing sheet', () => {
   it('adds the chosen positions in one step, and refuses taken codes', async () => {
     const finance = await ctx.as('finance@example.com');
     const positions = [
-      { code: 'S-1', area: 'OFFICE', title: 'Coordinator', tier: 'Allowance', weeks: { '2029-01-01': 1, '2029-01-08': 1 } },
-      { code: 'S-2', area: 'OFFICE', title: 'Assistant', tier: 'Allowance', weeks: { '2029-01-01': 1 } },
+      { code: 'S-1', area: 'OFFICE', title: 'Coordinator', tier: 'Allowance', weeks: { '2029-07-02': 1, '2029-07-09': 1 } },
+      { code: 'S-2', area: 'OFFICE', title: 'Assistant', tier: 'Allowance', weeks: { '2029-07-02': 1 } },
     ];
     const res = await finance('POST', url('/team/positions/bulk'), { positions });
     expect(res.statusCode, res.body).toBe(201);
@@ -179,5 +180,117 @@ describe('importing a staffing sheet', () => {
     expect(team.positions.filter((p: any) => p.area === 'OFFICE').map((p: any) => p.days)).toEqual([10, 5]);
     const production = await ctx.as('production@example.com');
     expect((await production('POST', url('/team/positions/bulk'), { positions })).statusCode).toBe(403);
+  });
+});
+
+describe('people on the team plan', () => {
+  let positionId = '';
+  const seat = {
+    code: 'H-001', area: 'Central', title: 'Coordinator', employment: 'Employee', roleCode: 'LAB-SUP', tier: 'Approved',
+    annualSalary: 104_000, weeks: { '2029-06-04': 2, '2029-06-11': 2, '2029-06-18': 2, '2029-06-25': 2 },
+  };
+  const find = (team: any) => team.positions.find((p: any) => p.id === positionId);
+
+  it('starts with every seat open and forecast as Unfilled', async () => {
+    const director = await ctx.as('director@example.com');
+    const res = await director('POST', url('/team/positions'), seat);
+    expect(res.statusCode, res.body).toBe(201);
+    positionId = res.json().id;
+    const p = find((await director('GET', url('/team'))).json());
+    expect(p.seats).toMatchObject({ planned: 2, filled: 0, open: 2 });
+    expect(p.unfilledRevenue).toBeCloseTo(p.revenue, 6);
+    expect(p.people).toEqual([]);
+  });
+
+  it('lets HR fill seats and see pay, but not revenue or the plan', async () => {
+    const hr = await ctx.as('hr@example.com');
+    expect((await hr('GET', url('/team'))).statusCode).toBe(403);
+    expect((await hr('GET', url('/cockpit'))).statusCode).toBe(403);
+    // No forecast lines either: they carry client rates.
+    expect((await hr('GET', url('/lines'))).json()).toEqual([]);
+    expect((await hr('PATCH', url(`/team/positions/${positionId}`), { version: 1, title: 'x' })).statusCode).toBe(403);
+    let res = await hr('POST', url('/team/people'), { positionId, name: 'Person A', startDate: '2029-06-04', annualSalary: 98_000 });
+    expect(res.statusCode, res.body).toBe(201);
+    res = await hr('POST', url('/team/people'), { positionId, name: 'Person B', status: 'Offer', startDate: '2029-06-11' });
+    expect(res.statusCode, res.body).toBe(201);
+    expect((await hr('POST', url('/team/people'), { positionId, name: 'Bad', startDate: '2029-06-11', endDate: '2029-06-01' })).statusCode).toBe(400);
+    const staffing = (await hr('GET', url('/team/staffing'))).json();
+    expect(staffing.canStaff).toBe(true);
+    expect(staffing.canManage).toBe(false);
+    const p = staffing.positions.find((x: any) => x.id === positionId);
+    expect(p.annualSalary).toBe(104_000);
+    expect(p.people.map((x: any) => [x.name, x.annualSalary, x.payKnown])).toEqual([['Person A', 98_000, true], ['Person B', 0, false]]);
+    expect(p.revenue).toBeUndefined();
+    expect(JSON.stringify(staffing)).not.toContain('clientRate');
+    const opening = staffing.openings.find((o: any) => o.positionId === positionId);
+    expect(opening).toMatchObject({ seats: 1, neededFrom: '2029-06-04', expectedFrom: '2029-06-04' });
+    expect(opening.weeklyRevenuePerSeat).toBeUndefined();
+  });
+
+  it('shows names and dates to area managers, without pay', async () => {
+    const production = await ctx.as('production@example.com');
+    const p = find((await production('GET', url('/team'))).json());
+    expect(p.people.map((x: any) => x.name)).toEqual(['Person A', 'Person B']);
+    expect(p.people[0].annualSalary).toBeUndefined();
+    expect((await production('POST', url('/team/people'), { positionId, name: 'X', startDate: '2029-06-04' })).statusCode).toBe(403);
+  });
+
+  it('records a departure, opens a gap, and bills the replacement', async () => {
+    const director = await ctx.as('director@example.com');
+    let p = find((await director('GET', url('/team'))).json());
+    const full = p.revenue;
+    const b = p.people.find((x: any) => x.name === 'Person B');
+    expect(p.seats).toMatchObject({ filled: 1, open: 1 });
+    const hr = await ctx.as('hr@example.com');
+    let res = await hr('POST', url(`/team/people/${b.id}/departure`), { endDate: '2029-06-15', endReason: 'Resigned', version: b.version });
+    expect(res.statusCode, res.body).toBe(200);
+    p = find((await director('GET', url('/team'))).json());
+    // B leaves after a week; with 4 weeks to fill, the last two weeks are a gap.
+    expect(p.gapDays).toBe(10);
+    expect(p.revenue).toBeCloseTo(full - 10 * p.clientRate, 6);
+    res = await hr('POST', url('/team/people'), { positionId, name: 'Person C', startDate: '2029-06-25', replacesId: b.id });
+    expect(res.statusCode, res.body).toBe(201);
+    p = find((await director('GET', url('/team'))).json());
+    expect(p.gapDays).toBe(5);
+    expect(p.people.find((x: any) => x.name === 'Person C').replacesId).toBe(b.id);
+  });
+
+  it('records payroll per person, and lets the director raise the plan to match people', async () => {
+    const hr = await ctx.as('hr@example.com');
+    const director = await ctx.as('director@example.com');
+    let p = find((await director('GET', url('/team'))).json());
+    const a = p.people.find((x: any) => x.name === 'Person A');
+    const res = await hr('POST', url('/team/actuals'), { positionId, personId: a.id, month: '2029-06', days: 20, cost: 9_500, source: 'Payroll' });
+    expect(res.statusCode, res.body).toBe(200);
+    p = find((await director('GET', url('/team'))).json());
+    expect(p.people.find((x: any) => x.name === 'Person A').cost).toBeCloseTo(9_500, 6);
+    expect((await hr('DELETE', url(`/team/people/${a.id}`), { version: a.version, reason: 'Added by mistake' })).statusCode).toBe(409);
+
+    // An early start is not billed until the plan covers it.
+    const early = await hr('POST', url('/team/people'), { positionId, name: 'Person D', startDate: '2029-05-28', endDate: '2029-06-01' });
+    expect(early.statusCode, early.body).toBe(201);
+    p = find((await director('GET', url('/team'))).json());
+    expect(p.unbilledDays).toBe(5);
+    expect(p.check).toBe('People do not match the plan');
+    expect((await hr('POST', url(`/team/positions/${positionId}/match-people`), { version: p.version })).statusCode).toBe(403);
+    const matched = await director('POST', url(`/team/positions/${positionId}/match-people`), { version: p.version });
+    expect(matched.statusCode, matched.body).toBe(200);
+    expect(matched.json().weeks['2029-05-28']).toBe(1);
+    p = find((await director('GET', url('/team'))).json());
+    expect(p.unbilledDays).toBe(0);
+  });
+
+  it('lets HR set when open seats are expected, and the director set the time to fill', async () => {
+    const hr = await ctx.as('hr@example.com');
+    const director = await ctx.as('director@example.com');
+    let team = (await director('GET', url('/team'))).json();
+    expect(team.settings.timeToFillWeeks).toBe(4);
+    const res = await director('PATCH', url('/team/settings'), { version: team.settings.version, daysPerWeek: 5, workingDaysPerYear: team.settings.workingDaysPerYear, timeToFillWeeks: 0 });
+    expect(res.statusCode, res.body).toBe(200);
+    team = (await director('GET', url('/team'))).json();
+    expect(find(team).gapDays).toBe(0);
+    const p = find(team);
+    expect((await hr('PATCH', url(`/team/positions/${positionId}/open-seats`), { version: p.version, openSeatsFrom: '2029-07-01' })).statusCode).toBe(200);
+    expect(find((await director('GET', url('/team'))).json()).openSeatsFrom).toBe('2029-07-01');
   });
 });

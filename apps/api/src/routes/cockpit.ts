@@ -122,6 +122,8 @@ export function cockpitRoutes(app: FastifyInstance, db: Db) {
         unphasedEac: r.health.unphasedEac,
         teamWithoutPay: r.health.teamWithoutPay,
         teamEstimatedCost: r.health.teamEstimatedCost,
+        teamSeatsLate: r.health.teamSeatsLate,
+        teamOffPlan: r.health.teamOffPlan,
         overInvoicedPOs: overInvoiced,
         flaggedLines: flaggedLines.slice(0, 20),
       },

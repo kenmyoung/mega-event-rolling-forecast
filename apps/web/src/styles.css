@@ -381,3 +381,10 @@ tr.detail-row > td { background: #fafaf7; padding: 16px 20px; }
 .week-cell input { width: 48px; text-align: right; padding: 3px 6px; font-size: 13px; }
 .muted-row td { opacity: 0.55; }
 .team-table .detail-row .inline-form, .team-table .detail-row .item-detail { max-width: 1080px; }
+
+/* Team plan: people on a position. Sized to the row it opens in, never wider. */
+.people-panel { width: 0; min-width: 100%; margin-bottom: 16px; }
+/* In a wide table that scrolls, keep the panel in view rather than as wide as the table. */
+.team-table .people-panel { position: sticky; left: 0; min-width: 0; width: calc(100vw - 340px); max-width: 1100px; }
+.people-panel .action-bar { flex-wrap: wrap; }
+.people-panel .callout { margin-top: 8px; }

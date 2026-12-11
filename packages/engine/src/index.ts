@@ -4,4 +4,4 @@ export { priceRows, applyRanges, type PricedRow, type Discipline } from './quant
 export { computeLine, poCommittedCost, monthSpan, type LineResult } from './lines.js';
 export { calculateProgram, pert, type ProgramResult, type Scenario, type Breakdown } from './program.js';
 export { compareForecasts, gpBridge, type ComparableLine, type CompareLevel, type CompareRow, type GpBridge } from './compare.js';
-export { priceTeam, teamLineId, TEAM_VENUE, type TeamResult, type TeamPositionResult, type TeamMonth } from './team.js';
+export { priceTeam, teamLineId, keepsBonus, matchPlanToPeople, TEAM_VENUE, DEFAULT_TIME_TO_FILL_WEEKS, type TeamResult, type TeamPositionResult, type TeamPersonResult, type TeamSeats, type TeamOpening, type TeamMonth } from './team.js';

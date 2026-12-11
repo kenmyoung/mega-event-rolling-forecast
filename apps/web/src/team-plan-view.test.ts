@@ -54,3 +54,24 @@ describe('team plan view', () => {
     ).toBe('Not charged');
   });
 });
+
+describe('seat summary', () => {
+  it('describes filled, offered, open and gap seats', async () => {
+    const { seatSummary } = await import('./team-plan-view');
+    const day = '2030-01-07';
+    expect(seatSummary({ day, planned: 3, filled: 2, offers: 1, open: 1, gap: 0 } as any)).toEqual({ text: '1 hired · 1 offer · 1 open', kind: 'open' });
+    expect(seatSummary({ day, planned: 2, filled: 2, offers: 0, open: 0, gap: 0 } as any)).toEqual({ text: '2 hired', kind: 'good' });
+    expect(seatSummary({ day, planned: 2, filled: 1, offers: 0, open: 1, gap: 1 } as any)).toEqual({ text: '1 hired · 1 open, gap', kind: 'warn' });
+    expect(seatSummary({ day, planned: 1, filled: 2, offers: 0, open: 0, gap: 0 } as any)).toEqual({ text: '2 hired · 1 over plan', kind: 'warn' });
+    expect(seatSummary(null)).toEqual({ text: 'Plan ended', kind: 'none' });
+  });
+
+  it('places a person before, during or after their dates', async () => {
+    const { personState, nextDay } = await import('./team-plan-view');
+    const p = { startDate: '2030-01-07', lastDay: '2030-01-31', endReason: '' };
+    expect(personState(p, '2030-01-01')).toBe('upcoming');
+    expect(personState(p, '2030-01-31')).toBe('working');
+    expect(personState(p, '2030-02-01')).toBe('left');
+    expect(nextDay('2030-01-31')).toBe('2030-02-01');
+  });
+});
