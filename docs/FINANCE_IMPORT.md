@@ -13,7 +13,7 @@ The import uses the same upload → preview → commit flow as rate cards
 because a mapping says which column holds which field.
 
 1. **Upload.** Send `POST /programs/:id/imports/records?kind=<kind>&fileName=<name>` with the file as the body.
-   - The kind is `purchase_orders`, `supplier_invoices` or `client_commitments`.
+   - The kind is `purchase_orders`, `supplier_invoices` or `client_commitments`, or one of the two kinds below.
    - The file can be `.xlsx` (Content-Type `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet`) or `.csv` (`text/csv`). A CSV file appears as one sheet named `CSV`.
    - The response lists the sheets with their headings and sample rows, the fields this kind understands, and a suggested mapping, which is the last committed mapping for this kind if its sheet is present.
 2. **Preview.** Send `POST /imports/:importId/preview` with a mapping. It returns:
@@ -66,6 +66,25 @@ The first field listed for each kind is the record's number. The import uses it 
 - **Warnings** do not block commit:
   - a PO invoiced beyond its value, counting invoices already stored;
   - an invoice against a cancelled PO.
+
+## Expense-line cost rows and one-time team costs
+
+The same flow loads two more kinds, with their own permissions:
+
+- **`expense_rows`**: cost rows on expense lines. Needs `lines.manage` and `costs.view`
+  (Program Director, Finance lead, area managers). Fields: `line` (an expense line's code),
+  `description`, `quantity` (default 1), `unit`, `unitCost`, `basis` (`Estimate`, `Quoted` or
+  `Signed`), `month` (`YYYY-MM`, blank = spread over the line) and `note`. A row is matched
+  by its line and description. A typed unit cost replaces an assumption the row used. The
+  line must already exist and be an expense line.
+- **`one_time_costs`**: people's one-time team costs. Needs `team.staff` and `pay.view`
+  (Program Director, Finance lead, HR). Fields: `person` (their name on the team plan),
+  `rule` (the one-time cost's name), `override` (the person's own amount; blank = the
+  rule's), `actual` (the amount paid), `actualMonth` (`YYYY-MM`) and `note`. A row is
+  matched by person and rule. Two people with the same name can't be told apart, so
+  such a row is refused until one is renamed.
+
+Months can be written `2030-04`, or as a date or Excel date cell in that month.
 
 ## How the records reach the forecast
 

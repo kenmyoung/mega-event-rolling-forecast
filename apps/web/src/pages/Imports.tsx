@@ -20,7 +20,18 @@ export const KIND_LABELS: Record<ImportKind, string> = {
   purchase_orders: 'Purchase orders',
   supplier_invoices: 'Supplier invoices',
   client_commitments: 'Client commitments',
+  expense_rows: 'Expense line cost rows',
+  one_time_costs: 'One-time team costs',
 };
+/** Who may run each kind, as the server checks it. */
+export const mayImport = (k: ImportKind, can: (c: string) => boolean) =>
+  k === 'rate_card'
+    ? can('rates.manage')
+    : k === 'expense_rows'
+      ? can('lines.manage') && can('costs.view')
+      : k === 'one_time_costs'
+        ? can('team.staff') && can('pay.view')
+        : can('commitments.manage') && can('costs.view');
 const STATUS_CHIP: Record<string, string> = { uploaded: '', previewed: 'blue', committed: 'good', discarded: '' };
 const STATUS_LABEL: Record<string, string> = { uploaded: 'Uploaded', previewed: 'Previewed', committed: 'Committed', discarded: 'Discarded' };
 const FIELD_LABELS: Record<string, string> = {
@@ -37,8 +48,22 @@ const FIELD_LABELS: Record<string, string> = {
   type: 'Type',
   date: 'Date',
   note: 'Note',
+  description: 'Description',
+  quantity: 'Quantity',
+  unit: 'Unit',
+  unitCost: 'Unit cost',
+  basis: 'Basis (Estimate, Quoted or Signed)',
+  month: 'Month (YYYY-MM)',
+  person: 'Person (name as on the team plan)',
+  rule: 'One-time cost (rule name)',
+  override: "Amount for this person (blank = the rule's)",
+  actual: 'Amount paid',
+  actualMonth: 'Month paid (YYYY-MM)',
 };
 const label = (f: string) => FIELD_LABELS[f] ?? f;
+/** A record's money value: its amount, what was paid, a person's own amount, or quantity × unit cost. */
+const recordAmount = (f: Record<string, unknown>) =>
+  (f.amount ?? f.actual ?? f.override ?? (f.unitCost !== undefined && f.unitCost !== null ? Number(f.quantity ?? 1) * Number(f.unitCost) : null)) as string | number | null;
 
 /** Keys to refresh after a commit: rates change prices, records change commitments. */
 const AFTER_COMMIT = [...FORECAST_KEYS, 'imports', 'import', 'catalog', 'contingency'];
@@ -46,7 +71,7 @@ const AFTER_COMMIT = [...FORECAST_KEYS, 'imports', 'import', 'catalog', 'conting
 export function ImportsPage() {
   const { programId, can } = useProgram();
   const { import: importId } = importsRoute.useSearch();
-  const kinds = (Object.keys(KIND_LABELS) as ImportKind[]).filter((k) => (k === 'rate_card' ? can('rates.manage') : can('commitments.manage') && can('costs.view')));
+  const kinds = (Object.keys(KIND_LABELS) as ImportKind[]).filter((k) => mayImport(k, can as (c: string) => boolean));
   const list = useQuery({ queryKey: ['imports', programId], queryFn: () => api<ImportSummary[]>(`/programs/${programId}/imports`), enabled: kinds.length > 0 });
 
   return (
@@ -672,7 +697,7 @@ function RecordChanges({ detail, cur }: { detail: ImportDetail; cur: string }) {
                         </span>
                       ))}
                 </td>
-                <td className="num">{show(r.fields.amount, 'amount', cur)}</td>
+                <td className="num">{show(recordAmount(r.fields), 'amount', cur)}</td>
               </tr>
             ))}
           </tbody>

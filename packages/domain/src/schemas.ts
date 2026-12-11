@@ -442,8 +442,11 @@ export const invoiceCreateSchema = z.object({
   note: z.string().trim().max(1000).default(''),
 });
 
-/** Mapping for a tabular import of purchase orders, supplier invoices or client commitments. */
-export const RECORD_IMPORT_KINDS = ['purchase_orders', 'supplier_invoices', 'client_commitments'] as const;
+/**
+ * Mapping for a tabular import of purchase orders, supplier invoices, client
+ * commitments, expense-line cost rows or people's one-time team costs.
+ */
+export const RECORD_IMPORT_KINDS = ['purchase_orders', 'supplier_invoices', 'client_commitments', 'expense_rows', 'one_time_costs'] as const;
 export const recordImportMappingSchema = z.object({
   kind: z.enum(RECORD_IMPORT_KINDS),
   sheet: z.string().min(1).max(100),

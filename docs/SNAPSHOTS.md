@@ -26,4 +26,10 @@ needs `costs.view`.
   one side only are marked `added` or `removed`.
 - The bridge is by workstream: `prior GP + Σ(revenue change − cost change) = current GP`,
   exactly (`gpBridge` in the engine; also used for the cockpit).
+- Two steps are drivers rather than workstreams. **Expenses** holds every expense line,
+  whatever its workstream. **One-time team costs** holds the team lines' one-time costs
+  (onboarding, equipment), taken out of their area's step, so hiring changes explain
+  their own movement. Snapshots taken before these steps existed don't record them:
+  compared with such a snapshot, its expense lines sit in their workstream and its
+  one-time costs in their area, so those steps show the whole amount as new.
 - The cockpit shows the bridge from the latest snapshot to the live (or preview) forecast.

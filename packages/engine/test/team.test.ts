@@ -426,6 +426,15 @@ describe('one-time team costs and part-time people', () => {
     expect(r.team.positions[0]!.openSeatHires).toHaveLength(1);
   });
 
+  it('flags overrides above double the rule, and costs unpaid 3 months after a start', () => {
+    const entries: TeamOneTimeEntry[] = [{ personId: 'A', ruleId: 'ONB', amount: 40_000, actual: null }, { personId: 'A', ruleId: 'IT', amount: null, actual: 2_500 }];
+    const people = [person({ annualSalary: 100_000 })];
+    // A starts January 2030: in April 2030 the onboarding cost is still unpaid; IT was paid.
+    expect(run(people, { entries, asOfDate: '2030-04-01' }).health).toMatchObject({ oneTimeHighOverrides: 1, oneTimeUnpaid: 1 });
+    expect(run(people, { entries, asOfDate: '2030-03-31' }).health.oneTimeUnpaid).toBe(0);
+    expect(run(people, { asOfDate: '2030-01-01' }).health).toMatchObject({ oneTimeHighOverrides: 0, oneTimeUnpaid: 0 });
+  });
+
   it('takes overrides and actuals per person, and skips people who moved in', () => {
     const r = run([person({ annualSalary: 100_000 }), person({ id: 'B', annualSalary: 80_000, movedIn: true })], {
       entries: [{ personId: 'A', ruleId: 'ONB', amount: 40_000, actual: null }, { personId: 'A', ruleId: 'IT', amount: null, actual: 2_500, actualMonth: '2029-12' }],

@@ -3,5 +3,5 @@ export { resolveRates, assumptionResolver, pickVersion, CLIENT_TIERS, SUPPLIER_T
 export { priceRows, applyRanges, type PricedRow, type Discipline } from './quantities.js';
 export { computeLine, computeExpenseLine, priceExpenseRows, poCommittedCost, monthSpan, type LineResult, type PricedExpenseRow } from './lines.js';
 export { calculateProgram, pert, type ProgramResult, type Scenario, type Breakdown } from './program.js';
-export { compareForecasts, gpBridge, type ComparableLine, type CompareLevel, type CompareRow, type GpBridge } from './compare.js';
+export { compareForecasts, gpBridge, BRIDGE_EXPENSES, BRIDGE_ONE_TIME, type ComparableLine, type CompareLevel, type CompareRow, type GpBridge } from './compare.js';
 export { priceTeam, teamLineId, keepsBonus, fteOf, ruleApplies, type TeamOneTimeCost, type TeamOneTimeRow, matchPlanToPeople, addMissingWeeks, TEAM_VENUE, DEFAULT_TIME_TO_FILL_WEEKS, type TeamResult, type TeamPositionResult, type TeamPersonResult, type TeamSeats, type TeamOpening, type TeamMonth, type TeamUnbilledSpan } from './team.js';

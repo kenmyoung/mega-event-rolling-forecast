@@ -1,17 +1,20 @@
 // Plans a tabular import of purchase orders, supplier invoices or client
-// commitments from a finance-system export (CMT-03, INT-02). The column
+// commitments from a finance-system export (CMT-03, INT-02), of cost rows on
+// expense lines, or of people's one-time team costs (overrides and amounts
+// paid). The column
 // layout comes from a mapping, so a new export format needs a new mapping,
 // not new code.
 //
 // Rows are matched to existing records by their number (PO number, invoice
-// number within its PO, commitment reference): new numbers are created,
+// number within its PO, commitment reference; a cost row by its line and
+// description; a one-time cost by its person and rule): new numbers are created,
 // changed ones are updated, identical ones are left alone. Records missing
 // from the file are not touched; an export does not have to be complete.
 
 import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
-import { COMMITMENT_TYPES, PO_STATUSES, type RecordImportMapping } from '@rolling-forecast/domain';
+import { COMMITMENT_TYPES, EXPENSE_BASES, PO_STATUSES, type RecordImportMapping } from '@rolling-forecast/domain';
 import type { Db } from '../db/client.js';
-import { clientCommitments, forecastLines, purchaseOrders, supplierInvoices } from '../db/schema.js';
+import { clientCommitments, expenseRows, forecastLines, purchaseOrders, supplierInvoices, teamOneTimeEntries, teamOneTimeRules, teamPeople } from '../db/schema.js';
 import type { LogEntry } from './rate-card.js';
 import { columnIndex, type Cell, type Sheet } from './workbook.js';
 
@@ -19,7 +22,7 @@ type Kind = RecordImportMapping['kind'];
 type Value = string | number | null;
 
 interface FieldSpec {
-  type: 'text' | 'amount' | 'date' | 'line' | 'po' | 'choice';
+  type: 'text' | 'amount' | 'date' | 'month' | 'line' | 'expenseLine' | 'po' | 'person' | 'rule' | 'choice';
   required?: boolean;
   choices?: readonly string[];
   /** Becomes this field's default when the mapping gives no column or default. */
@@ -53,7 +56,29 @@ export const RECORD_FIELDS: Record<Kind, Record<string, FieldSpec>> = {
     date: { type: 'date', fallback: null },
     note: { type: 'text', fallback: '' },
   },
+  expense_rows: {
+    line: { type: 'expenseLine', required: true },
+    description: { type: 'text', required: true },
+    quantity: { type: 'amount', fallback: 1 },
+    unit: { type: 'text', fallback: '' },
+    unitCost: { type: 'amount', required: true },
+    basis: { type: 'choice', choices: EXPENSE_BASES, fallback: 'Fallback' },
+    month: { type: 'month', fallback: null },
+    note: { type: 'text', fallback: '' },
+  },
+  one_time_costs: {
+    person: { type: 'person', required: true },
+    rule: { type: 'rule', required: true },
+    /** The person's amount instead of the rule's; blank = the rule's. */
+    override: { type: 'amount', fallback: null },
+    actual: { type: 'amount', fallback: null },
+    actualMonth: { type: 'month', fallback: null },
+    note: { type: 'text', fallback: '' },
+  },
 };
+
+/** Words a sheet may use for a choice, beside the stored values. */
+const CHOICE_ALIASES: Record<string, string> = { estimate: 'Fallback' };
 
 export interface CurrentRecords {
   /** Line code → line id. */
@@ -62,6 +87,12 @@ export interface CurrentRecords {
   existing: Map<string, { id: string; version: number; fields: Record<string, Value> }>;
   /** PO number → { id, amount, status, invoiced } (invoices only). */
   pos: Map<string, { id: string; amount: number; status: string; invoiced: number }>;
+  /** Expense line codes (cost rows only). */
+  expenseLines?: Set<string>;
+  /** Person name (lower case) → { id, name }, or null when two people share the name (one-time costs only). */
+  people?: Map<string, { id: string; name: string } | null>;
+  /** Rule name (lower case) → { id, name } (one-time costs only). */
+  rules?: Map<string, { id: string; name: string }>;
 }
 
 export interface PlannedRecord {
@@ -85,7 +116,19 @@ export interface RecordPlan {
 }
 
 const keyField = (kind: Kind) => Object.keys(RECORD_FIELDS[kind])[0]!;
-const recordKey = (kind: Kind, f: Record<string, Value>) => (kind === 'supplier_invoices' ? `${f.poNumber}|${f.invoiceNumber}` : String(f[keyField(kind)]));
+const recordKey = (kind: Kind, f: Record<string, Value>) =>
+  kind === 'supplier_invoices'
+    ? `${f.poNumber}|${f.invoiceNumber}`
+    : kind === 'expense_rows'
+      ? `${f.line}|${f.description}`
+      : kind === 'one_time_costs'
+        ? `${f.person}|${f.rule}`
+        : String(f[keyField(kind)]);
+const recordLabel = (kind: Kind, f: Record<string, Value>, key: string) =>
+  kind === 'supplier_invoices' ? `${f.invoiceNumber} on ${f.poNumber}` : kind === 'expense_rows' ? `${f.line}: ${f.description}` : kind === 'one_time_costs' ? `${f.person}: ${f.rule}` : key;
+/** What a record is worth, for the import's total. */
+const recordValue = (kind: Kind, f: Record<string, Value>) =>
+  kind === 'expense_rows' ? Number(f.quantity ?? 1) * Number(f.unitCost ?? 0) : kind === 'one_time_costs' ? Number(f.actual ?? f.override ?? 0) : Number(f.amount ?? 0);
 const fmt = (n: number) => n.toLocaleString('en-US', { maximumFractionDigits: 2 });
 
 /** "1,250.50", "$1,250", "(300)" and 1250.5 all read as numbers. */
@@ -174,8 +217,34 @@ export function planRecords(sheets: Sheet[], mapping: RecordImportMapping, curre
           else fields[field] = d;
           break;
         }
+        case 'month': {
+          const d = parseDate(v);
+          const m = /^\d{4}-\d{2}$/.test(text) ? text : d ? d.slice(0, 7) : null;
+          if (!m || Number(m.slice(5)) < 1 || Number(m.slice(5)) > 12) { err(rowNo, key0, `${key0}: '${field}' value '${text}' is not a month. Use YYYY-MM.`); bad = true; }
+          else fields[field] = m;
+          break;
+        }
+        case 'expenseLine':
+          if (!current.lines.has(text)) { err(rowNo, key0, `${key0}: forecast line ${text} does not exist`, 'unknown_item'); bad = true; }
+          else if (!current.expenseLines?.has(text)) { err(rowNo, key0, `${key0}: forecast line ${text} is not an expense line`, 'invalid'); bad = true; }
+          else fields[field] = text;
+          break;
+        case 'person': {
+          const x = current.people?.get(text.toLowerCase());
+          if (x === undefined) { err(rowNo, key0, `${key0}: no one called ${text} is on the team plan`, 'unknown_item'); bad = true; }
+          else if (x === null) { err(rowNo, key0, `${key0}: more than one person is called ${text}. Rename one on the team plan first.`, 'invalid'); bad = true; }
+          else fields[field] = x.name;
+          break;
+        }
+        case 'rule': {
+          const r = current.rules?.get(text.toLowerCase());
+          if (!r) { err(rowNo, key0, `${key0}: there is no one-time cost called ${text}. Use: ${[...(current.rules?.values() ?? [])].map((x) => x.name).join(', ')}`, 'unknown_item'); bad = true; }
+          else fields[field] = r.name;
+          break;
+        }
         case 'choice': {
-          const match = spec.choices!.find((c) => c.toLowerCase() === text.toLowerCase());
+          const alias = CHOICE_ALIASES[text.toLowerCase()];
+          const match = spec.choices!.find((c) => c.toLowerCase() === text.toLowerCase() || c === alias);
           if (!match) { err(rowNo, key0, `${key0}: '${field}' value '${text}' is not one of ${spec.choices!.join(', ')}`); bad = true; }
           else fields[field] = match;
           break;
@@ -192,7 +261,7 @@ export function planRecords(sheets: Sheet[], mapping: RecordImportMapping, curre
     }
     if (bad) { skipped++; continue; }
     const key = recordKey(kind, fields);
-    const label = kind === 'supplier_invoices' ? `${fields.invoiceNumber} on ${fields.poNumber}` : key;
+    const label = recordLabel(kind, fields, key);
     if (seen.has(key)) {
       err(rowNo, key, `${label} appears twice in the file (rows ${seen.get(key)} and ${rowNo})`, 'duplicate_code');
       skipped++;
@@ -219,6 +288,7 @@ export function planRecords(sheets: Sheet[], mapping: RecordImportMapping, curre
     // An update writes only the fields the file supplies, so values entered by hand elsewhere stay.
     const update = Object.fromEntries(supplied.map((f): [string, Value] => [f, fields[f] ?? null]));
     if (kind === 'supplier_invoices') update.poNumber = fields.poNumber ?? null;
+    if (kind === 'one_time_costs') Object.assign(update, { person: fields.person ?? null, rule: fields.rule ?? null });
     records.push({ key, action: 'update', id: existing.id, version: existing.version, fields: update, changed, before: Object.fromEntries(changed.map((f): [string, Value] => [f, existing.fields[f] ?? null])), row: rowNo });
     log.push({ level: 'info', type: 'changed', sheet: mapping.sheet, row: rowNo, code: key, message: `${label}: ${changed.map((f) => `${f} ${existing.fields[f] ?? '–'} → ${fields[f] ?? '–'}`).join(', ')}` });
   }
@@ -247,7 +317,7 @@ export function planRecords(sheets: Sheet[], mapping: RecordImportMapping, curre
         rowsRead, created, updated, unchanged, skipped,
         warnings: log.filter((l) => l.level === 'warning').length,
         errors: log.filter((l) => l.level === 'error').length,
-        total: records.reduce((s, r) => s + Number(r.fields.amount ?? 0), 0),
+        total: records.reduce((s, r) => s + recordValue(kind, r.fields), 0),
       },
     };
   }
@@ -264,6 +334,38 @@ export async function currentRecords(db: Db, programId: string, kind: Kind): Pro
   const existing: CurrentRecords['existing'] = new Map();
   const pos: CurrentRecords['pos'] = new Map();
 
+  if (kind === 'expense_rows') {
+    const expense = await db.select({ id: forecastLines.id, code: forecastLines.code }).from(forecastLines).where(and(eq(forecastLines.programId, programId), eq(forecastLines.model, 'Expense'), isNull(forecastLines.deletedAt)));
+    const rows = await db.select().from(expenseRows).where(and(eq(expenseRows.programId, programId), isNull(expenseRows.deletedAt)));
+    for (const r of rows) {
+      const line = codeOf.get(r.lineId);
+      if (!line) continue;
+      const fields = { line, description: r.description, quantity: num(r.quantity), unit: r.unit, unitCost: num(r.unitCost), basis: r.basis, month: r.month, note: r.note };
+      existing.set(recordKey(kind, fields), { id: r.id, version: r.version, fields });
+    }
+    return { lines, existing, pos, expenseLines: new Set(expense.map((l) => l.code)) };
+  }
+  if (kind === 'one_time_costs') {
+    const peopleRows = await db.select({ id: teamPeople.id, name: teamPeople.name }).from(teamPeople).where(and(eq(teamPeople.programId, programId), isNull(teamPeople.deletedAt)));
+    const people = new Map<string, { id: string; name: string } | null>();
+    for (const x of peopleRows) {
+      const k = x.name.trim().toLowerCase();
+      people.set(k, people.has(k) ? null : { id: x.id, name: x.name.trim() });
+    }
+    const ruleRows = await db.select({ id: teamOneTimeRules.id, name: teamOneTimeRules.name }).from(teamOneTimeRules).where(and(eq(teamOneTimeRules.programId, programId), isNull(teamOneTimeRules.deletedAt)));
+    const rules = new Map(ruleRows.map((r) => [r.name.trim().toLowerCase(), r]));
+    const nameOf = new Map(peopleRows.map((x) => [x.id, x.name.trim()]));
+    const ruleOf = new Map(ruleRows.map((r) => [r.id, r.name]));
+    const entries = await db.select().from(teamOneTimeEntries).where(and(eq(teamOneTimeEntries.programId, programId), isNull(teamOneTimeEntries.deletedAt)));
+    for (const e of entries) {
+      const person = nameOf.get(e.personId);
+      const rule = ruleOf.get(e.ruleId);
+      if (!person || !rule) continue;
+      const fields = { person, rule, override: e.amount === null ? null : num(e.amount), actual: e.actual === null ? null : num(e.actual), actualMonth: e.actualMonth, note: e.note };
+      existing.set(recordKey(kind, fields), { id: e.id, version: e.version, fields });
+    }
+    return { lines, existing, pos, people, rules };
+  }
   if (kind === 'client_commitments') {
     const rows = await db.select().from(clientCommitments).where(and(eq(clientCommitments.programId, programId), isNull(clientCommitments.deletedAt)));
     for (const c of rows) {
@@ -295,8 +397,8 @@ export async function currentRecords(db: Db, programId: string, kind: Kind): Pro
   return { lines, existing, pos };
 }
 
-const TABLES = { purchase_orders: purchaseOrders, supplier_invoices: supplierInvoices, client_commitments: clientCommitments } as const;
-const ENTITY = { purchase_orders: 'purchase_order', supplier_invoices: 'supplier_invoice', client_commitments: 'client_commitment' } as const;
+const TABLES = { purchase_orders: purchaseOrders, supplier_invoices: supplierInvoices, client_commitments: clientCommitments, expense_rows: expenseRows, one_time_costs: teamOneTimeEntries } as const;
+const ENTITY = { purchase_orders: 'purchase_order', supplier_invoices: 'supplier_invoice', client_commitments: 'client_commitment', expense_rows: 'expense_row', one_time_costs: 'team_one_time_entry' } as const;
 
 /** Column values for a planned record; for updates, only the fields it carries. */
 function columnsFor(kind: Kind, f: Record<string, Value>, current: CurrentRecords): Record<string, unknown> {
@@ -306,9 +408,22 @@ function columnsFor(kind: Kind, f: Record<string, Value>, current: CurrentRecord
       ? { poNumber: ['poNumber', s], line: ['lineId', (v) => current.lines.get(s(v))], amount: ['amount', s], supplier: ['supplier', s], status: ['status', s], sellValueCovered: ['sellValueCovered', s], issuedOn: ['issuedOn', (v) => v], note: ['note', s] }
       : kind === 'supplier_invoices'
         ? { poNumber: ['purchaseOrderId', (v) => current.pos.get(s(v))!.id], invoiceNumber: ['invoiceNumber', s], amount: ['amount', s], invoicedOn: ['invoicedOn', (v) => v], note: ['note', s] }
-        : { reference: ['reference', s], line: ['lineId', (v) => current.lines.get(s(v))], type: ['type', s], amount: ['amount', s], date: ['date', (v) => v], note: ['note', s] };
+        : kind === 'client_commitments'
+          ? { reference: ['reference', s], line: ['lineId', (v) => current.lines.get(s(v))], type: ['type', s], amount: ['amount', s], date: ['date', (v) => v], note: ['note', s] }
+          : kind === 'expense_rows'
+            ? { line: ['lineId', (v) => current.lines.get(s(v))], description: ['description', s], quantity: ['quantity', s], unit: ['unit', s], unitCost: ['unitCost', s], basis: ['basis', s], month: ['month', (v) => v], note: ['note', s] }
+            : {
+                person: ['personId', (v) => current.people!.get(s(v).toLowerCase())!.id],
+                rule: ['ruleId', (v) => current.rules!.get(s(v).toLowerCase())!.id],
+                override: ['amount', (v) => (v === null ? null : String(v))],
+                actual: ['actual', (v) => (v === null ? null : String(v))],
+                actualMonth: ['actualMonth', (v) => v],
+                note: ['note', s],
+              };
   const out: Record<string, unknown> = {};
   for (const [field, [column, convert]] of Object.entries(map)) if (field in f) out[column] = convert(f[field] ?? null);
+  // A typed unit cost from the file replaces an assumption the row was using.
+  if (kind === 'expense_rows' && 'unitCost' in f) out.unitCostAssumptionKey = '';
   return out;
 }
 
@@ -324,8 +439,10 @@ export async function applyRecordPlan(tx: Db, o: { programId: string; actorId: s
   for (const r of plan.records) {
     const values = columnsFor(plan.kind, r.fields, current);
     if (r.action === 'create') {
+      // New cost rows go after the rows a line already has, in file order.
+      const order = plan.kind === 'expense_rows' ? { sortOrder: current.existing.size + created.length + 1 } : {};
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const [row] = await tx.insert(table as any).values({ ...values, programId, createdBy: actorId, updatedBy: actorId }).returning({ id: (table as typeof purchaseOrders).id });
+      const [row] = await tx.insert(table as any).values({ ...values, ...order, programId, createdBy: actorId, updatedBy: actorId }).returning({ id: (table as typeof purchaseOrders).id });
       created.push(row!.id);
     } else {
       const t = table as typeof purchaseOrders;

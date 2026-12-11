@@ -43,7 +43,10 @@ export async function loadProgramInput(db: Db, programId: string, set: Assumptio
     ...risk,
     ...(team.positions.length ? { team } : {}),
     ...(prior
-      ? { priorSnapshot: { lines: (prior.result as { lines: { id: string; workstream: string; revenueEac: number; costEac: number }[] }).lines.map((l) => ({ lineId: l.id, workstream: l.workstream, revenueEac: l.revenueEac, costEac: l.costEac })) } }
+      ? { priorSnapshot: { lines: (prior.result as { lines: { id: string; workstream: string; revenueEac: number; costEac: number; expense?: boolean; oneTimeCost?: number }[] }).lines.map((l) => ({
+          lineId: l.id, workstream: l.workstream, revenueEac: l.revenueEac, costEac: l.costEac,
+          ...(l.expense ? { expense: true } : {}), ...(l.oneTimeCost ? { oneTimeCost: l.oneTimeCost } : {}),
+        })) } }
       : {}),
   };
 }

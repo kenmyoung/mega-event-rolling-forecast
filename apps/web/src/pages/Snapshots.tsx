@@ -1,6 +1,7 @@
 // Snapshots: frozen copies of the forecast, taken on demand or at each month
 // end, and a comparison of any two (or one against live) with the
-// gross-profit bridge by workstream.
+// gross-profit bridge by workstream, with expenses and one-time team
+// costs as steps of their own.
 
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate } from '@tanstack/react-router';
@@ -98,7 +99,7 @@ export function SnapshotsPage() {
                 <div className="grid-4">
                   <Kpi label={`GP EAC at ${cmp.data.from.label}`} value={money(cmp.data.bridge.priorGrossProfit, cur)} note={when(cmp.data.from.takenAt)} />
                   <Kpi label={`GP EAC ${to === 'live' ? 'now' : `at ${cmp.data.to.label}`}`} value={money(cmp.data.bridge.currentGrossProfit, cur)} note={to === 'live' ? 'Live forecast' : when(cmp.data.to.takenAt)} />
-                  <Kpi label="Movement" value={money(cmp.data.bridge.currentGrossProfit - cmp.data.bridge.priorGrossProfit, cur, { sign: true })} note="Sum of the workstream steps below" delta />
+                  <Kpi label="Movement" value={money(cmp.data.bridge.currentGrossProfit - cmp.data.bridge.priorGrossProfit, cur, { sign: true })} note="Sum of the steps below" delta />
                   <Kpi
                     label="Revenue movement"
                     value={money(Object.values(cmp.data.bridge.steps).reduce((s, x) => s + x.revenue, 0), cur, { sign: true })}
@@ -108,6 +109,7 @@ export function SnapshotsPage() {
                 </div>
                 <div className="card-head">
                   <h2>Gross-profit bridge by workstream</h2>
+                  <span className="hint" style={{ marginLeft: 12 }}>Expense lines and the team's one-time costs have steps of their own</span>
                 </div>
                 <BridgeChart bridge={cmp.data.bridge} from={cmp.data.from.label} to={to === 'live' ? 'Now' : cmp.data.to.label} currency={cur} />
               </>

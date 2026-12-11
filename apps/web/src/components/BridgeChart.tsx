@@ -88,7 +88,7 @@ export function BridgeChart({ bridge, from, to, currency }: { bridge: BridgeData
         {active && active.kind !== 'total'
           ? `${active.label}: revenue ${m(active.revenue ?? 0, true)}, cost ${m(-(active.cost ?? 0), true)}, gross profit ${m(active.value, true)}.`
           : hidden > 0
-            ? `${hidden} workstream${hidden === 1 ? '' : 's'} with no movement not shown.`
+            ? `${hidden} step${hidden === 1 ? '' : 's'} with no movement not shown.`
             : 'Hover a bar for its revenue and cost change.'}
         {zoomed && ` The axis starts at ${f(d0)} so the movements are visible.`}
       </p>

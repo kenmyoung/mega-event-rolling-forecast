@@ -137,6 +137,10 @@ export interface Cockpit {
     teamEstimatedCost?: number;
     teamSeatsLate?: number;
     teamOffPlan?: number;
+    oneTimeHighOverrides?: number;
+    oneTimeUnpaid?: number;
+    expenseNoRows?: number;
+    expenseOverPlan?: number;
     overInvoicedPOs: number;
     flaggedLines: { code: string; check: string }[];
   };
@@ -532,7 +536,7 @@ export interface Contingency {
 
 // ---- File imports ----
 
-export type ImportKind = 'rate_card' | 'purchase_orders' | 'supplier_invoices' | 'client_commitments';
+export type ImportKind = 'rate_card' | 'purchase_orders' | 'supplier_invoices' | 'client_commitments' | 'expense_rows' | 'one_time_costs';
 export type ImportStatus = 'uploaded' | 'previewed' | 'committed' | 'discarded';
 export type Cell = string | number | boolean | null;
 
