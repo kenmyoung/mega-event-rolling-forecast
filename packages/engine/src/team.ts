@@ -540,3 +540,40 @@ function teamLine(area: string, ps: TeamPositionResult[], rs: PricedRow[]): Line
     profile: months.map((month) => ({ month, ...profile.get(month)! })),
   };
 }
+
+/**
+ * The plan raised to cover the people working: each week's headcount becomes
+ * the larger of the plan and the people working that week (person-days over
+ * the week's working days). Weeks are never lowered, so open seats stay
+ * planned. Days outside any planned week go into weeks starting on Monday.
+ */
+export function matchPlanToPeople(
+  weeks: Record<string, number>,
+  people: Pick<TeamPerson, 'start' | 'end'>[],
+  daysPerWeek: number,
+): Record<string, number> {
+  const workingDays = Math.ceil(daysPerWeek);
+  const weekOf = new Map<string, string>();
+  for (const week of Object.keys(weeks)) {
+    const start = parse(week);
+    if (Number.isNaN(start)) continue;
+    for (let d = 0; d < workingDays; d++) weekOf.set(iso(start + d * DAY), week);
+  }
+  const planEnd = [...weekOf.keys()].sort().at(-1) ?? null;
+  const personDays = new Map<string, number>();
+  for (const x of people) {
+    const last = x.end ?? planEnd ?? x.start;
+    for (let t = parse(x.start), n = 0; t <= parse(last) && n < MAX_PERSON_DAYS; t += DAY, n++) {
+      const day = iso(t);
+      const dow = (new Date(t).getUTCDay() + 6) % 7;
+      const week = weekOf.get(day) ?? (dow < workingDays ? iso(t - dow * DAY) : null);
+      if (week) personDays.set(week, (personDays.get(week) ?? 0) + 1);
+    }
+  }
+  const out: Record<string, number> = { ...weeks };
+  for (const [week, n] of personDays) {
+    const headcount = Math.round((n / workingDays) * 100) / 100;
+    if (headcount > (out[week] ?? 0)) out[week] = headcount;
+  }
+  return Object.fromEntries(Object.entries(out).sort(([a], [b]) => a.localeCompare(b)));
+}

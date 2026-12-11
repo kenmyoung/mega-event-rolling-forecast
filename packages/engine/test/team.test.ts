@@ -320,3 +320,13 @@ describe('team people', () => {
     expect(line.costEac).toBeCloseTo(p.cost, 6);
   });
 });
+
+describe('matching the plan to people', () => {
+  it('raises weeks to the people working and never lowers them', async () => {
+    const { matchPlanToPeople } = await import('../src/index.js');
+    const weeks = { '2030-01-07': 1, '2030-01-14': 2 };
+    // Two people from Wed 2 Jan (early), one leaves Fri 11 Jan.
+    const out = matchPlanToPeople(weeks, [{ start: '2030-01-02', end: null }, { start: '2030-01-07', end: '2030-01-11' }], 5);
+    expect(out).toEqual({ '2029-12-31': 0.6, '2030-01-07': 2, '2030-01-14': 2 });
+  });
+});

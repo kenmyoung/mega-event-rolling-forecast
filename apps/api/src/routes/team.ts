@@ -7,12 +7,13 @@
 
 import { and, asc, eq, isNull, sql } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
-import { bandsToEngine, can, deleteSchema, teamActualSchema, teamPositionBulkSchema, teamPositionCreateSchema, teamPositionUpdateSchema, teamSettingsSchema, type BandLists } from '@rolling-forecast/domain';
-import { calculateProgram, type TeamPositionResult } from '@rolling-forecast/engine';
+import { bandsToEngine, can, deleteSchema, teamActualSchema, teamDepartureSchema, teamPersonCreateSchema, teamPersonUpdateSchema, teamPositionBulkSchema, teamPositionCreateSchema, teamPositionUpdateSchema, teamSettingsSchema, type BandLists } from '@rolling-forecast/domain';
+import { calculateProgram, matchPlanToPeople, type TeamPersonResult, type TeamPositionResult } from '@rolling-forecast/engine';
+import { z } from 'zod';
 import { audit, businessFields } from '../audit.js';
 import { principalFor } from '../auth.js';
 import type { Db } from '../db/client.js';
-import { assumptions, catalogItems, programs, teamActuals, teamPositions } from '../db/schema.js';
+import { assumptions, catalogItems, programs, teamActuals, teamPeople, teamPositions } from '../db/schema.js';
 import { loadProgramInput } from '../forecast/input.js';
 import { readCsv } from '../imports/csv.js';
 import { readTeamSheet } from '../imports/team-sheet.js';
@@ -20,6 +21,8 @@ import { readWorkbook } from '../imports/workbook.js';
 import { conflict, forbidden, HttpError, notFound } from '../http.js';
 
 type PositionRow = typeof teamPositions.$inferSelect;
+type PersonRow = typeof teamPeople.$inferSelect;
+const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use YYYY-MM-DD');
 const badRequest = (m: string) => new HttpError(400, m);
 const stale = (what: string) => conflict(`This ${what} was changed by someone else. Reload and try again.`);
 
@@ -54,15 +57,20 @@ export function teamRoutes(app: FastifyInstance, db: Db) {
     if (!can(who, 'costs.view')) throw forbidden();
     const seesPay = can(who, 'pay.view');
     const set = (req.query as { set?: string }).set === 'preview' ? 'preview' : 'active';
-    const [input, rows, [program]] = await Promise.all([
+    const [input, rows, [program], peopleRows] = await Promise.all([
       loadProgramInput(db, programId, set),
       db.select().from(teamPositions).where(and(eq(teamPositions.programId, programId), isNull(teamPositions.deletedAt))).orderBy(asc(teamPositions.sortOrder), asc(teamPositions.code)),
-      db.select({ version: programs.version, daysPerWeek: programs.teamDaysPerWeek, workingDaysPerYear: programs.teamWorkingDaysPerYear }).from(programs).where(eq(programs.id, programId)),
+      db.select({ version: programs.version, daysPerWeek: programs.teamDaysPerWeek, workingDaysPerYear: programs.teamWorkingDaysPerYear, timeToFillWeeks: programs.teamTimeToFillWeeks, asOfDate: programs.asOfDate }).from(programs).where(eq(programs.id, programId)),
+      livePeople(programId),
     ]);
     const r = calculateProgram(input);
     const resultOf = new Map(r.team.positions.map((p) => [p.id, p]));
+    const seesPeople = can(who, 'team.people.view');
 
-    const positions = rows.map((row) => positionView(row, resultOf.get(row.code), seesPay));
+    const positions = rows.map((row) => ({
+      ...positionView(row, resultOf.get(row.code), seesPay),
+      ...(seesPeople ? { people: peopleView(peopleRows.filter((x) => x.positionId === row.id), resultOf.get(row.code), seesPay) } : {}),
+    }));
     const areas = [...new Set(rows.map((p) => p.area))].map((area) => {
       const line = r.team.lines.find((l) => l.workstream === area);
       const ps = r.team.positions.filter((p) => p.area === area);
@@ -80,8 +88,11 @@ export function teamRoutes(app: FastifyInstance, db: Db) {
     return {
       set,
       currency: input.settings.currency,
-      settings: { daysPerWeek: Number(program!.daysPerWeek), workingDaysPerYear: Number(program!.workingDaysPerYear), version: program!.version },
+      settings: { daysPerWeek: Number(program!.daysPerWeek), workingDaysPerYear: Number(program!.workingDaysPerYear), timeToFillWeeks: Number(program!.timeToFillWeeks), version: program!.version },
+      asOfDate: program!.asOfDate,
       canManage: can(who, 'team.manage'),
+      canStaff: can(who, 'team.staff'),
+      canSeePeople: seesPeople,
       canSeePay: seesPay,
       positions,
       areas,
@@ -95,6 +106,13 @@ export function teamRoutes(app: FastifyInstance, db: Db) {
         /** Planned cost estimated from rate-card margins for positions with no pay figures. */
         estimatedCost: r.health.teamEstimatedCost,
         withoutPay: r.health.teamWithoutPay,
+        earnedRevenue: r.team.positions.reduce((s, p) => s + p.earnedRevenue, 0),
+        firmRevenue: r.team.positions.reduce((s, p) => s + p.firmRevenue, 0),
+        unfilledRevenue: r.team.positions.reduce((s, p) => s + p.unfilledRevenue, 0),
+        /** Revenue the plan would have earned in seats left empty. */
+        gapRevenue: r.team.positions.reduce((s, p) => s + p.gapRevenue, 0),
+        seatsLate: r.health.teamSeatsLate,
+        offPlan: r.health.teamOffPlan,
         /** Cost of days not charged to the client, at each position's day cost. */
         ...(seesPay ? { uncharged: r.team.positions.reduce((s, p) => s + (p.days - p.chargedDays) * p.dayCost, 0) } : {}),
       },
@@ -108,8 +126,11 @@ export function teamRoutes(app: FastifyInstance, db: Db) {
       chargedShare: Number(row.chargedShare), unchargedWindows: row.unchargedWindows, weeks: row.weeks, note: row.note, version: row.version,
       days: res?.days ?? 0, chargedDays: res?.chargedDays ?? 0, clientRate: res?.clientRate ?? 0, clientStatus: res?.clientStatus ?? '',
       revenue: res?.revenue ?? 0, firstDay: res?.firstDay ?? null, lastDay: res?.lastDay ?? null, check: res?.check ?? 'OK',
+      earnedRevenue: res?.earnedRevenue ?? 0, firmRevenue: res?.firmRevenue ?? 0, unfilledRevenue: res?.unfilledRevenue ?? 0,
+      gapDays: res?.gapDays ?? 0, gapRevenue: res?.gapRevenue ?? 0, unbilledDays: res?.unbilledDays ?? 0, openSeatsFrom: row.openSeatsFrom,
+      seats: res?.seats ?? null, opening: res?.opening ?? null,
       costEstimated: res?.costEstimated ?? false, estimateMargin: res?.estimateMargin ?? 0,
-      months: Object.fromEntries(Object.entries(res?.months ?? {}).map(([m, x]) => [m, seesPay ? x : { days: x.days, chargedDays: x.chargedDays, revenue: x.revenue }])),
+      months: Object.fromEntries(Object.entries(res?.months ?? {}).map(([m, x]) => [m, seesPay ? x : { days: x.days, chargedDays: x.chargedDays, unfilledChargedDays: x.unfilledChargedDays, revenue: x.revenue }])),
     };
     if (!seesPay) return base;
     return {
@@ -117,6 +138,28 @@ export function teamRoutes(app: FastifyInstance, db: Db) {
       annualSalary: Number(row.annualSalary), dayCost: Number(row.dayCost),
       loadedDayCost: res?.dayCost ?? 0, bonus: res?.bonus ?? 0, paidBonusMonth: res?.bonusMonth ?? null, cost: res?.cost ?? 0, actualCost: res?.actualCost ?? 0,
     };
+  }
+
+  function livePeople(programId: string) {
+    return db.select().from(teamPeople).where(and(eq(teamPeople.programId, programId), isNull(teamPeople.deletedAt))).orderBy(asc(teamPeople.startDate), asc(teamPeople.name));
+  }
+
+  /** People on a position: names and dates for team.people.view; pay and cost only with pay.view. */
+  function peopleView(rows: PersonRow[], res: TeamPositionResult | undefined, seesPay: boolean) {
+    const resultOf = new Map((res?.people ?? []).map((x) => [x.id, x]));
+    return rows.map((row) => {
+      const x = resultOf.get(row.id) as TeamPersonResult | undefined;
+      const base = {
+        id: row.id, positionId: row.positionId, name: row.name, status: row.status, startDate: row.startDate, endDate: row.endDate,
+        lastDay: x?.end ?? row.endDate, endReason: row.endReason, replacesId: row.replacesId, note: row.note, version: row.version,
+        days: x?.days ?? 0, chargedDays: x?.chargedDays ?? 0, unbilledDays: x?.unbilledDays ?? 0,
+      };
+      if (!seesPay) return base;
+      return {
+        ...base, annualSalary: Number(row.annualSalary), dayCost: Number(row.dayCost), benefits: row.benefits === null ? null : Number(row.benefits),
+        keepBonus: row.keepBonus, payKnown: x?.payKnown ?? false, loadedDayCost: x?.dayCost ?? 0, bonus: x?.bonus ?? 0, cost: x?.cost ?? 0, actualCost: x?.actualCost ?? 0,
+      };
+    });
   }
 
   async function manager(req: Parameters<typeof principalFor>[1], programId: string) {
@@ -128,21 +171,25 @@ export function teamRoutes(app: FastifyInstance, db: Db) {
   app.patch('/programs/:programId/team/settings', async (req) => {
     const { programId } = req.params as { programId: string };
     const who = await manager(req, programId);
-    const { version, daysPerWeek, workingDaysPerYear } = teamSettingsSchema.parse(req.body);
+    const { version, daysPerWeek, workingDaysPerYear, timeToFillWeeks } = teamSettingsSchema.parse(req.body);
     return db.transaction(async (tx) => {
       const [before] = await tx.select().from(programs).where(eq(programs.id, programId));
       const [after] = await tx
         .update(programs)
-        .set({ teamDaysPerWeek: String(daysPerWeek), teamWorkingDaysPerYear: String(workingDaysPerYear), version: sql`${programs.version} + 1`, updatedAt: new Date(), updatedBy: who.userId })
+        .set({
+          teamDaysPerWeek: String(daysPerWeek), teamWorkingDaysPerYear: String(workingDaysPerYear),
+          ...(timeToFillWeeks !== undefined ? { teamTimeToFillWeeks: String(timeToFillWeeks) } : {}),
+          version: sql`${programs.version} + 1`, updatedAt: new Date(), updatedBy: who.userId,
+        })
         .where(and(eq(programs.id, programId), eq(programs.version, version), isNull(programs.deletedAt)))
         .returning();
       if (!after) throw stale('program');
       await audit(tx as Db, {
         programId, actorId: who.userId, entity: 'program', entityId: programId, action: 'update',
-        before: { teamDaysPerWeek: before?.teamDaysPerWeek, teamWorkingDaysPerYear: before?.teamWorkingDaysPerYear },
-        after: { teamDaysPerWeek: after.teamDaysPerWeek, teamWorkingDaysPerYear: after.teamWorkingDaysPerYear },
+        before: { teamDaysPerWeek: before?.teamDaysPerWeek, teamWorkingDaysPerYear: before?.teamWorkingDaysPerYear, teamTimeToFillWeeks: before?.teamTimeToFillWeeks },
+        after: { teamDaysPerWeek: after.teamDaysPerWeek, teamWorkingDaysPerYear: after.teamWorkingDaysPerYear, teamTimeToFillWeeks: after.teamTimeToFillWeeks },
       });
-      return { daysPerWeek: Number(after.teamDaysPerWeek), workingDaysPerYear: Number(after.teamWorkingDaysPerYear), version: after.version };
+      return { daysPerWeek: Number(after.teamDaysPerWeek), workingDaysPerYear: Number(after.teamWorkingDaysPerYear), timeToFillWeeks: Number(after.teamTimeToFillWeeks), version: after.version };
     });
   });
 
@@ -232,6 +279,8 @@ export function teamRoutes(app: FastifyInstance, db: Db) {
     const { reason, version } = deleteSchema.parse(req.body);
     const [actual] = await db.select({ id: teamActuals.id }).from(teamActuals).where(and(eq(teamActuals.positionId, positionId), isNull(teamActuals.deletedAt))).limit(1);
     if (actual) throw conflict('This position has actuals recorded. Remove them first, or set its future headcount to zero.');
+    const [someone] = await db.select({ id: teamPeople.id }).from(teamPeople).where(and(eq(teamPeople.positionId, positionId), isNull(teamPeople.deletedAt))).limit(1);
+    if (someone) throw conflict('This position has people on it. Remove them first, or set its future headcount to zero.');
     await db.transaction(async (tx) => {
       const [a] = await tx
         .update(teamPositions)
@@ -251,24 +300,38 @@ export function teamRoutes(app: FastifyInstance, db: Db) {
     const who = await principalFor(db, req, programId);
     if (!can(who, 'pay.view')) throw forbidden();
     const rows = await db
-      .select({ id: teamActuals.id, positionId: teamActuals.positionId, code: teamPositions.code, title: teamPositions.title, month: teamActuals.month, days: teamActuals.days, cost: teamActuals.cost, source: teamActuals.source, version: teamActuals.version })
+      .select({
+        id: teamActuals.id, positionId: teamActuals.positionId, personId: teamActuals.personId, person: teamPeople.name, code: teamPositions.code, title: teamPositions.title,
+        month: teamActuals.month, days: teamActuals.days, cost: teamActuals.cost, source: teamActuals.source, version: teamActuals.version,
+      })
       .from(teamActuals)
       .innerJoin(teamPositions, eq(teamPositions.id, teamActuals.positionId))
+      .leftJoin(teamPeople, eq(teamPeople.id, teamActuals.personId))
       .where(and(eq(teamActuals.programId, programId), isNull(teamActuals.deletedAt)))
       .orderBy(asc(teamActuals.month), asc(teamPositions.code));
     return rows.map((a) => ({ ...a, days: Number(a.days), cost: Number(a.cost) }));
   });
 
-  /** Records a month's actual for a position, replacing any earlier figure for that month. */
+  /**
+   * Records a month's actual for a person (payroll) or a whole position,
+   * replacing any earlier figure for the same person or position and month.
+   */
   app.post('/programs/:programId/team/actuals', async (req) => {
     const { programId } = req.params as { programId: string };
-    const who = await manager(req, programId);
+    const who = await staffer(req, programId);
     if (!can(who, 'pay.view')) throw forbidden();
     const b = teamActualSchema.parse(req.body);
     const [pos] = await db.select({ id: teamPositions.id }).from(teamPositions).where(and(eq(teamPositions.id, b.positionId), eq(teamPositions.programId, programId), isNull(teamPositions.deletedAt)));
     if (!pos) throw badRequest('Unknown position');
+    if (b.personId) {
+      const [person] = await db.select({ id: teamPeople.id }).from(teamPeople).where(and(eq(teamPeople.id, b.personId), eq(teamPeople.positionId, b.positionId), isNull(teamPeople.deletedAt)));
+      if (!person) throw badRequest('That person is not on this position');
+    }
     return db.transaction(async (tx) => {
-      const [before] = await tx.select().from(teamActuals).where(and(eq(teamActuals.positionId, b.positionId), eq(teamActuals.month, b.month), isNull(teamActuals.deletedAt)));
+      const [before] = await tx
+        .select()
+        .from(teamActuals)
+        .where(and(eq(teamActuals.positionId, b.positionId), eq(teamActuals.month, b.month), b.personId ? eq(teamActuals.personId, b.personId) : isNull(teamActuals.personId), isNull(teamActuals.deletedAt)));
       if (before) {
         const [a] = await tx
           .update(teamActuals)
@@ -280,7 +343,7 @@ export function teamRoutes(app: FastifyInstance, db: Db) {
       }
       const [a] = await tx
         .insert(teamActuals)
-        .values({ programId, positionId: b.positionId, month: b.month, days: String(b.days), cost: String(b.cost), source: b.source, createdBy: who.userId, updatedBy: who.userId })
+        .values({ programId, positionId: b.positionId, personId: b.personId, month: b.month, days: String(b.days), cost: String(b.cost), source: b.source, createdBy: who.userId, updatedBy: who.userId })
         .returning();
       await audit(tx as Db, { programId, actorId: who.userId, entity: 'team_actual', entityId: a!.id, action: 'create', after: businessFields(a!) });
       return { id: a!.id, version: a!.version };
@@ -289,7 +352,7 @@ export function teamRoutes(app: FastifyInstance, db: Db) {
 
   app.delete('/programs/:programId/team/actuals/:actualId', async (req) => {
     const { programId, actualId } = req.params as { programId: string; actualId: string };
-    const who = await manager(req, programId);
+    const who = await staffer(req, programId);
     const { reason, version } = deleteSchema.parse(req.body);
     await db.transaction(async (tx) => {
       const [a] = await tx
@@ -301,5 +364,189 @@ export function teamRoutes(app: FastifyInstance, db: Db) {
       await audit(tx as Db, { programId, actorId: who.userId, entity: 'team_actual', entityId: actualId, action: 'delete', after: { reason } });
     });
     return { ok: true };
+  });
+
+  async function staffer(req: Parameters<typeof principalFor>[1], programId: string) {
+    const who = await principalFor(db, req, programId);
+    if (!can(who, 'team.staff')) throw forbidden();
+    return who;
+  }
+
+  // ---------------------------------------------------------------- people
+
+  /**
+   * The staffing view: positions, seats, people and open seats, with no client
+   * rates, revenue or margin. For HR and anyone who may see who is in each seat.
+   */
+  app.get('/programs/:programId/team/staffing', async (req) => {
+    const { programId } = req.params as { programId: string };
+    const who = await principalFor(db, req, programId);
+    if (!can(who, 'team.people.view') && !can(who, 'team.staff')) throw forbidden();
+    const seesPay = can(who, 'pay.view');
+    const seesRevenue = can(who, 'costs.view');
+    const [input, rows, peopleRows, [program]] = await Promise.all([
+      loadProgramInput(db, programId, 'active'),
+      db.select().from(teamPositions).where(and(eq(teamPositions.programId, programId), isNull(teamPositions.deletedAt))).orderBy(asc(teamPositions.sortOrder), asc(teamPositions.code)),
+      livePeople(programId),
+      db.select({ asOfDate: programs.asOfDate, timeToFillWeeks: programs.teamTimeToFillWeeks, currency: programs.currency }).from(programs).where(eq(programs.id, programId)),
+    ]);
+    const r = calculateProgram(input);
+    const resultOf = new Map(r.team.positions.map((p) => [p.id, p]));
+    const positions = rows.map((row) => {
+      const res = resultOf.get(row.code);
+      const opening = res?.opening ? { ...res.opening, weeklyRevenuePerSeat: seesRevenue ? res.opening.weeklyRevenuePerSeat : undefined } : null;
+      return {
+        id: row.id, code: row.code, area: row.area, title: row.title, employment: row.employment, weeks: row.weeks, openSeatsFrom: row.openSeatsFrom,
+        version: row.version, seats: res?.seats ?? null, opening, gapDays: res?.gapDays ?? 0, unbilledDays: res?.unbilledDays ?? 0,
+        firstDay: res?.firstDay ?? null, lastDay: res?.lastDay ?? null,
+        ...(seesPay ? { annualSalary: Number(row.annualSalary), dayCost: Number(row.dayCost), loadedDayCost: res?.dayCost ?? 0, costEstimated: res?.costEstimated ?? false } : {}),
+        people: peopleView(peopleRows.filter((x) => x.positionId === row.id), res, seesPay),
+      };
+    });
+    const openings = positions
+      .filter((p) => p.opening)
+      .map((p) => ({ positionId: p.id, code: p.code, title: p.title, area: p.area, ...p.opening!, ...(seesPay ? { annualSalary: p.annualSalary, dayCost: p.dayCost, employment: p.employment } : {}) }))
+      .sort((a, b) => (a.expectedFrom ?? a.neededFrom).localeCompare(b.expectedFrom ?? b.neededFrom));
+    return {
+      asOfDate: program!.asOfDate,
+      currency: program!.currency,
+      timeToFillWeeks: Number(program!.timeToFillWeeks),
+      canStaff: can(who, 'team.staff'),
+      canManage: can(who, 'team.manage'),
+      canSeePay: seesPay,
+      positions,
+      openings,
+    };
+  });
+
+  async function positionOf(programId: string, positionId: string) {
+    const [pos] = await db.select().from(teamPositions).where(and(eq(teamPositions.id, positionId), eq(teamPositions.programId, programId), isNull(teamPositions.deletedAt)));
+    if (!pos) throw badRequest('Unknown position');
+    return pos;
+  }
+
+  async function personOf(programId: string, personId: string) {
+    const [person] = await db.select().from(teamPeople).where(and(eq(teamPeople.id, personId), eq(teamPeople.programId, programId), isNull(teamPeople.deletedAt)));
+    if (!person) throw notFound('Person not found');
+    return person;
+  }
+
+  type PersonInput = Partial<ReturnType<typeof teamPersonCreateSchema.parse>>;
+  function personColumns(b: PersonInput): Partial<typeof teamPeople.$inferInsert> {
+    const { annualSalary, dayCost, benefits, ...rest } = b;
+    const out: Partial<typeof teamPeople.$inferInsert> = { ...rest };
+    if (annualSalary !== undefined) out.annualSalary = String(annualSalary);
+    if (dayCost !== undefined) out.dayCost = String(dayCost);
+    if (benefits !== undefined) out.benefits = benefits === null ? null : String(benefits);
+    return out;
+  }
+
+  /** Fills a seat: adds a person to a position. */
+  app.post('/programs/:programId/team/people', async (req, reply) => {
+    const { programId } = req.params as { programId: string };
+    const who = await staffer(req, programId);
+    const b = teamPersonCreateSchema.parse(req.body);
+    await positionOf(programId, b.positionId);
+    if (b.replacesId) await personOf(programId, b.replacesId);
+    const created = await db.transaction(async (tx) => {
+      const [x] = await tx.insert(teamPeople).values({ ...(personColumns(b) as typeof teamPeople.$inferInsert), programId, createdBy: who.userId, updatedBy: who.userId }).returning();
+      await audit(tx as Db, { programId, actorId: who.userId, entity: 'team_person', entityId: x!.id, action: 'create', after: businessFields(x!) });
+      return x!;
+    });
+    reply.status(201);
+    return { id: created.id, version: created.version };
+  });
+
+  async function updatePerson(programId: string, personId: string, userId: string, version: number, changes: Partial<typeof teamPeople.$inferInsert>) {
+    const before = await personOf(programId, personId);
+    const start = changes.startDate ?? before.startDate;
+    const end = changes.endDate === undefined ? before.endDate : changes.endDate;
+    if (end && end < start) throw badRequest('The end date must be on or after the start date');
+    return db.transaction(async (tx) => {
+      const [a] = await tx
+        .update(teamPeople)
+        .set({ ...changes, version: sql`${teamPeople.version} + 1`, updatedAt: new Date(), updatedBy: userId })
+        .where(and(eq(teamPeople.id, personId), eq(teamPeople.version, version), isNull(teamPeople.deletedAt)))
+        .returning();
+      if (!a) throw stale('person');
+      await audit(tx as Db, { programId, actorId: userId, entity: 'team_person', entityId: personId, action: 'update', before: businessFields(before), after: businessFields(a) });
+      return { id: a.id, version: a.version };
+    });
+  }
+
+  app.patch('/programs/:programId/team/people/:personId', async (req) => {
+    const { programId, personId } = req.params as { programId: string; personId: string };
+    const who = await staffer(req, programId);
+    const { version, ...changes } = teamPersonUpdateSchema.parse(req.body);
+    if (changes.positionId) await positionOf(programId, changes.positionId);
+    if (changes.replacesId) await personOf(programId, changes.replacesId);
+    return updatePerson(programId, personId, who.userId, version, personColumns(changes));
+  });
+
+  /** Records that a person left: their last day and why. The seat reopens from the next day. */
+  app.post('/programs/:programId/team/people/:personId/departure', async (req) => {
+    const { programId, personId } = req.params as { programId: string; personId: string };
+    const who = await staffer(req, programId);
+    const { version, ...b } = teamDepartureSchema.parse(req.body);
+    return updatePerson(programId, personId, who.userId, version, b);
+  });
+
+  app.delete('/programs/:programId/team/people/:personId', async (req) => {
+    const { programId, personId } = req.params as { programId: string; personId: string };
+    const who = await staffer(req, programId);
+    const { reason, version } = deleteSchema.parse(req.body);
+    const [actual] = await db.select({ id: teamActuals.id }).from(teamActuals).where(and(eq(teamActuals.personId, personId), isNull(teamActuals.deletedAt))).limit(1);
+    if (actual) throw conflict('This person has payroll actuals recorded. Record a departure instead.');
+    await db.transaction(async (tx) => {
+      const [a] = await tx
+        .update(teamPeople)
+        .set({ deletedAt: new Date(), deletedBy: who.userId, deleteReason: reason, version: sql`${teamPeople.version} + 1` })
+        .where(and(eq(teamPeople.id, personId), eq(teamPeople.programId, programId), eq(teamPeople.version, version), isNull(teamPeople.deletedAt)))
+        .returning();
+      if (!a) throw stale('person');
+      await audit(tx as Db, { programId, actorId: who.userId, entity: 'team_person', entityId: personId, action: 'delete', after: { reason } });
+    });
+    return { ok: true };
+  });
+
+  /** Sets when a position's open seats are expected to be filled. Staffing, not the plan. */
+  app.patch('/programs/:programId/team/positions/:positionId/open-seats', async (req) => {
+    const { programId, positionId } = req.params as { programId: string; positionId: string };
+    const who = await staffer(req, programId);
+    const { version, openSeatsFrom } = z.object({ openSeatsFrom: isoDate.nullable(), version: z.number().int() }).parse(req.body);
+    const before = await positionOf(programId, positionId);
+    return db.transaction(async (tx) => {
+      const [a] = await tx
+        .update(teamPositions)
+        .set({ openSeatsFrom, version: sql`${teamPositions.version} + 1`, updatedAt: new Date(), updatedBy: who.userId })
+        .where(and(eq(teamPositions.id, positionId), eq(teamPositions.version, version)))
+        .returning();
+      if (!a) throw stale('position');
+      await audit(tx as Db, { programId, actorId: who.userId, entity: 'team_position', entityId: positionId, action: 'update', before: { openSeatsFrom: before.openSeatsFrom }, after: { openSeatsFrom } });
+      return { id: a.id, version: a.version };
+    });
+  });
+
+  /** Raises the weekly headcount to cover the people working. Never lowers it. */
+  app.post('/programs/:programId/team/positions/:positionId/match-people', async (req) => {
+    const { programId, positionId } = req.params as { programId: string; positionId: string };
+    const who = await manager(req, programId);
+    const { version } = z.object({ version: z.number().int() }).parse(req.body);
+    const [before, [program], people] = await Promise.all([
+      positionOf(programId, positionId),
+      db.select({ daysPerWeek: programs.teamDaysPerWeek }).from(programs).where(eq(programs.id, programId)),
+      db.select().from(teamPeople).where(and(eq(teamPeople.positionId, positionId), isNull(teamPeople.deletedAt))),
+    ]);
+    const weeks = matchPlanToPeople(before.weeks as Record<string, number>, people.map((x) => ({ start: x.startDate, end: x.endDate })), Number(program!.daysPerWeek));
+    return db.transaction(async (tx) => {
+      const [a] = await tx
+        .update(teamPositions)
+        .set({ weeks, version: sql`${teamPositions.version} + 1`, updatedAt: new Date(), updatedBy: who.userId })
+        .where(and(eq(teamPositions.id, positionId), eq(teamPositions.version, version), isNull(teamPositions.deletedAt)))
+        .returning();
+      if (!a) throw stale('position');
+      await audit(tx as Db, { programId, actorId: who.userId, entity: 'team_position', entityId: positionId, action: 'update', before: { weeks: before.weeks }, after: { weeks } });
+      return { id: a.id, version: a.version, weeks };
+    });
   });
 }

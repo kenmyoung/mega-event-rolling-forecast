@@ -41,6 +41,11 @@
       "key": "exec",
       "email": "exec@example.com",
       "displayName": "Eli Executive"
+    },
+    {
+      "key": "hr",
+      "email": "hr@example.com",
+      "displayName": "Harper HR"
     }
   ],
   "program": {
@@ -173,6 +178,10 @@
     {
       "user": "exec",
       "role": "executive_viewer"
+    },
+    {
+      "user": "hr",
+      "role": "hr"
     }
   ],
   "venues": [

@@ -498,6 +498,7 @@ export const teamPositionCreateSchema = z.object({
   chargedShare: share.default(1),
   unchargedWindows: z.array(dateWindow).max(50).default([]),
   weeks: teamWeeksSchema.default({}),
+  openSeatsFrom: isoDate.nullable().default(null),
   note,
 });
 export const teamPositionBulkSchema = z.object({ positions: z.array(teamPositionCreateSchema).min(1).max(500) });
@@ -506,13 +507,50 @@ export const teamPositionUpdateSchema = teamPositionCreateSchema.partial().exten
 export const teamSettingsSchema = z.object({
   daysPerWeek: z.number().min(1).max(7),
   workingDaysPerYear: z.number().min(1).max(366),
+  /** Weeks a seat stays empty after a departure, or after it fell due unfilled. */
+  timeToFillWeeks: z.number().min(0).max(104).optional(),
   version: z.number().int(),
 });
 
 export const teamActualSchema = z.object({
   positionId: z.string().uuid(),
+  /** A person's payroll actual. Absent = the whole position's month. */
+  personId: z.string().uuid().nullable().default(null),
   month,
   days: z.number().min(0).default(0),
   cost: money,
   source: z.string().trim().max(200).default(''),
 });
+
+export const TEAM_PERSON_STATUSES = ['Offer', 'Confirmed'] as const;
+export const TEAM_END_REASONS = ['Resigned', 'Terminated', 'Moved', 'End of role'] as const;
+
+const teamPersonFields = {
+  positionId: z.string().uuid(),
+  name: z.string().trim().min(1).max(200),
+  status: z.enum(TEAM_PERSON_STATUSES).default('Confirmed'),
+  startDate: isoDate,
+  endDate: isoDate.nullable().default(null),
+  annualSalary: money.default(0),
+  dayCost: money.default(0),
+  benefits: z.number().min(0).max(5).nullable().default(null),
+  endReason: z.union([z.enum(TEAM_END_REASONS), z.literal('')]).default(''),
+  keepBonus: z.boolean().nullable().default(null),
+  replacesId: z.string().uuid().nullable().default(null),
+  note,
+};
+const datesInOrder = (p: { startDate?: string; endDate?: string | null }) => !p.startDate || !p.endDate || p.endDate >= p.startDate;
+const reasonNeedsEnd = (p: { endReason?: string; endDate?: string | null }) => !p.endReason || p.endDate !== null;
+
+/** A person filling a seat on a position. */
+export const teamPersonCreateSchema = z
+  .object(teamPersonFields)
+  .refine(datesInOrder, 'The end date must be on or after the start date')
+  .refine(reasonNeedsEnd, 'Give a last day with an end reason');
+export const teamPersonUpdateSchema = z
+  .object(teamPersonFields)
+  .partial()
+  .extend({ version: z.number().int() })
+  .refine(datesInOrder, 'The end date must be on or after the start date');
+/** Records that a person left: their last day and why. */
+export const teamDepartureSchema = z.object({ endDate: isoDate, endReason: z.enum(TEAM_END_REASONS), keepBonus: z.boolean().nullable().default(null), version: z.number().int() });

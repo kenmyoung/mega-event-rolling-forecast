@@ -9,6 +9,7 @@ export const ROLES = [
   'venue_cluster_manager',
   'installation_manager',
   'executive_viewer',
+  'hr',
 ] as const;
 export type Role = (typeof ROLES)[number];
 
@@ -20,6 +21,7 @@ export const ROLE_LABELS: Record<Role, string> = {
   venue_cluster_manager: 'Venue Cluster Manager',
   installation_manager: 'Installation Manager',
   executive_viewer: 'Executive viewer',
+  hr: 'HR',
 };
 
 /** Roles that work at client rates only and are limited to assigned venues. */
@@ -55,16 +57,22 @@ export type Capability =
   /** Plan the program team: positions, headcount, charge rules and pay. */
   | 'team.manage'
   /** See individual pay: salaries, day costs and per-position cost. Others see team totals by workstream. */
-  | 'pay.view';
+  | 'pay.view'
+  /** Staff the team plan: add people to seats, set their pay and dates, record departures, payroll actuals and expected starts. Not the plan itself. */
+  | 'team.staff'
+  /** See who is in each seat (names and dates), without pay. */
+  | 'team.people.view';
 
 const MATRIX: Record<Role, Capability[]> = {
   steering_committee: ['program.read', 'program.manage', 'costs.view', 'assumptions.adopt', 'contingency.approve'],
-  program_director: ['program.read', 'program.manage', 'venues.manage', 'reference.manage', 'members.manage', 'costs.view', 'rates.manage', 'assumptions.propose', 'assumptions.adopt', 'lines.manage', 'quantities.edit', 'commitments.manage', 'snapshots.take', 'risks.manage', 'contingency.draw', 'contingency.approve', 'team.manage', 'pay.view'],
-  finance_lead: ['program.read', 'costs.view', 'rates.manage', 'assumptions.propose', 'assumptions.adopt', 'lines.manage', 'quantities.edit', 'commitments.manage', 'snapshots.take', 'risks.manage', 'contingency.draw', 'team.manage', 'pay.view'],
-  area_manager: ['program.read', 'costs.view', 'assumptions.propose', 'lines.manage', 'quantities.edit', 'risks.manage'],
+  program_director: ['program.read', 'program.manage', 'venues.manage', 'reference.manage', 'members.manage', 'costs.view', 'rates.manage', 'assumptions.propose', 'assumptions.adopt', 'lines.manage', 'quantities.edit', 'commitments.manage', 'snapshots.take', 'risks.manage', 'contingency.draw', 'contingency.approve', 'team.manage', 'pay.view', 'team.staff', 'team.people.view'],
+  finance_lead: ['program.read', 'costs.view', 'rates.manage', 'assumptions.propose', 'assumptions.adopt', 'lines.manage', 'quantities.edit', 'commitments.manage', 'snapshots.take', 'risks.manage', 'contingency.draw', 'team.manage', 'pay.view', 'team.staff', 'team.people.view'],
+  area_manager: ['program.read', 'costs.view', 'assumptions.propose', 'lines.manage', 'quantities.edit', 'risks.manage', 'team.people.view'],
   venue_cluster_manager: ['program.read', 'quantities.edit'],
   installation_manager: ['program.read', 'quantities.edit'],
   executive_viewer: ['program.read'],
+  // HR staffs the plan and sees pay, but not client rates, revenue or margin.
+  hr: ['program.read', 'pay.view', 'team.staff', 'team.people.view'],
 };
 
 export interface Principal {
@@ -79,7 +87,7 @@ export interface Principal {
 export const CAPABILITIES: readonly Capability[] = [
   'program.read', 'program.manage', 'venues.manage', 'reference.manage', 'members.manage', 'costs.view', 'rates.manage',
   'assumptions.propose', 'assumptions.adopt', 'lines.manage', 'quantities.edit', 'commitments.manage', 'snapshots.take',
-  'risks.manage', 'contingency.draw', 'contingency.approve', 'team.manage', 'pay.view',
+  'risks.manage', 'contingency.draw', 'contingency.approve', 'team.manage', 'pay.view', 'team.staff', 'team.people.view',
 ];
 
 /** Everything the user may do in the program, for showing and hiding controls. The API still checks every call. */
