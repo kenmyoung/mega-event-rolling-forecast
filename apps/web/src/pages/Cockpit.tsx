@@ -290,7 +290,7 @@ function BreakdownTable({
 
 function Attention({ c, programId, preview, proposals, currency, base }: { c: Cockpit; programId: string; preview: boolean; proposals: number; currency: string; base?: Cockpit }) {
   const a = c.attention;
-  const items: { tone: 'risk' | 'warn'; text: React.ReactNode; to?: 'lines' | 'assumptions' }[] = [];
+  const items: { tone: 'risk' | 'warn'; text: React.ReactNode; to?: 'lines' | 'assumptions' | 'team' }[] = [];
   if (proposals > 0) {
     items.push({
       tone: 'risk',
@@ -312,6 +312,20 @@ function Attention({ c, programId, preview, proposals, currency, base }: { c: Co
   }
   if (a.itemsOnFallback > 0) items.push({ tone: 'risk', text: <><strong>{a.itemsOnFallback} items</strong> still costed on a fallback target margin</> });
   if (a.linesFlagged > 0) items.push({ tone: 'risk', to: 'lines', text: <><strong>{a.linesFlagged} lines</strong> flagged by model checks{a.flaggedLines[0] ? ` (e.g. ${a.flaggedLines[0].code}: ${a.flaggedLines[0].check})` : ''}</> });
+  if (a.teamWithoutPay)
+    items.push({
+      tone: 'risk',
+      to: 'team',
+      text: (
+        <>
+          <strong>
+            {a.teamWithoutPay} team position{a.teamWithoutPay === 1 ? '' : 's'}
+          </strong>{' '}
+          {a.teamWithoutPay === 1 ? 'has' : 'have'} revenue but no salary
+          {a.teamEstimatedCost ? <>, so {money(a.teamEstimatedCost, currency)} of cost is estimated from rate-card margins</> : <>, so their cost is zero</>}
+        </>
+      ),
+    });
   if (a.rowsFlagged > 0) items.push({ tone: 'warn', to: 'lines', text: <><strong>{a.rowsFlagged} quantity rows</strong> could not be fully priced</> });
   if (a.overInvoicedPOs > 0) items.push({ tone: 'warn', text: <><strong>{a.overInvoicedPOs} purchase orders</strong> invoiced beyond their value</> });
   if (a.pendingCOs > 0) items.push({ tone: 'warn', text: <><strong>{money(a.pendingCOs, currency)}</strong> in pending change orders, not in revenue EAC</> });
@@ -328,7 +342,7 @@ function Attention({ c, programId, preview, proposals, currency, base }: { c: Co
       ) : (
         items.map((it, i) =>
           it.to ? (
-            <Link key={i} className="attention" to={it.to === 'assumptions' ? '/p/$programId/assumptions' : '/p/$programId/lines'} params={{ programId }} search={preview ? { preview: true } : {}}>
+            <Link key={i} className="attention" to={it.to === 'assumptions' ? '/p/$programId/assumptions' : it.to === 'team' ? '/p/$programId/team' : '/p/$programId/lines'} params={{ programId }} search={preview ? { preview: true } : {}}>
               <span className={`dot${it.tone === 'warn' ? ' warn' : ''}`} aria-hidden="true" />
               <span>{it.text}</span>
             </Link>

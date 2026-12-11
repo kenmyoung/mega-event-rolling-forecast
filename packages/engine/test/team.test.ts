@@ -125,6 +125,50 @@ describe('team plan', () => {
     expect(r.lines[0]!.check).toContain('Charged but no client rate');
   });
 
+  it('estimates cost from the role rate and its fallback margin when there is no salary', () => {
+    const base = input([{ ...lead, annualSalary: 0 }]);
+    const r = calculateProgram({
+      ...base,
+      assumptions: [...base.assumptions, { id: 'MGN', version: 1, status: 'Active', value: 0.35 }],
+      catalog: base.catalog.map((c) => (c.code === 'ROLE-A' ? { ...c, fallbackMarginId: 'MGN' } : c)),
+    });
+    const p = r.team.positions[0]!;
+    expect(p.costEstimated).toBe(true);
+    expect(p.estimateMargin).toBe(0.35);
+    expect(p.dayCost).toBeCloseTo(650, 6);
+    expect(p.bonus).toBe(0);
+    expect(p.cost).toBeCloseTo(15 * 650, 6);
+    expect(p.check).toBe('No salary, cost estimated');
+    const line = r.lines[0]!;
+    expect(line.costFallback).toBeCloseTo(15 * 650, 6);
+    expect(line.costSigned).toBe(0);
+    expect(line.check).toContain('No salary, cost estimated');
+    expect(r.health.teamWithoutPay).toBe(1);
+    expect(r.health.teamEstimatedCost).toBeCloseTo(15 * 650, 6);
+  });
+
+  it('uses real pay once entered, and estimates a contractor with no day cost', () => {
+    const contractor = { ...lead, id: 'P2', employment: 'Contractor' as const, annualSalary: 0, dayCost: 0 };
+    const r = calculateProgram(input([lead, contractor]));
+    const [a, b] = r.team.positions;
+    expect(a!.costEstimated).toBe(false);
+    expect(a!.check).toBe('OK');
+    // No margin key on the item: the estimate is the client rate itself, still flagged.
+    expect(b!.costEstimated).toBe(true);
+    expect(b!.dayCost).toBe(1000);
+    expect(b!.check).toBe('No day cost, cost estimated');
+    expect(r.health.teamWithoutPay).toBe(1);
+  });
+
+  it('leaves cost at zero with no salary and no client rate', () => {
+    const r = calculateProgram(input([{ ...lead, annualSalary: 0, roleCode: '', chargedShare: 0 }]));
+    const p = r.team.positions[0]!;
+    expect(p.costEstimated).toBe(false);
+    expect(p.cost).toBe(0);
+    expect(p.check).toBe('No salary');
+    expect(r.health.teamWithoutPay).toBe(0);
+  });
+
   it('leaves programs without a team unchanged', () => {
     const r = calculateProgram({ ...input([]), team: undefined });
     expect(r.team.lines).toEqual([]);

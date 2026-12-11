@@ -94,6 +94,25 @@ describe('team plan', () => {
     expect((await director('DELETE', url(`/team/positions/${id}`), { version: cur.version, reason: 'Not needed' })).statusCode).toBe(409);
   });
 
+  it('estimates cost from the role rate and fallback margin when salary is blank, and flags it', async () => {
+    const director = await ctx.as('director@example.com');
+    const res = await director('POST', url('/team/positions'), { ...position, code: 'T-002', annualSalary: 0, weeks: { '2028-04-03': 1 } });
+    expect(res.statusCode, res.body).toBe(201);
+    const team = (await director('GET', url('/team'))).json();
+    const p = team.positions.find((x: { code: string }) => x.code === 'T-002');
+    expect(p.costEstimated).toBe(true);
+    expect(p.loadedDayCost).toBeCloseTo(p.clientRate * (1 - p.estimateMargin), 6);
+    expect(p.cost).toBeCloseTo(5 * p.loadedDayCost, 6);
+    expect(p.check).toBe('No salary, cost estimated');
+    expect(team.totals).toMatchObject({ withoutPay: 1 });
+    expect(team.totals.estimatedCost).toBeCloseTo(p.cost, 6);
+    const cockpit = (await director('GET', url('/cockpit'))).json();
+    expect(cockpit.attention.teamWithoutPay).toBe(1);
+    expect(cockpit.attention.teamEstimatedCost).toBeCloseTo(p.cost, 2);
+    const cur = (await director('GET', url('/team'))).json().positions.find((x: { code: string }) => x.code === 'T-002');
+    expect((await director('DELETE', url(`/team/positions/${cur.id}`), { version: cur.version, reason: 'Test only' })).statusCode).toBe(200);
+  });
+
   it('lets the team settings change the day cost', async () => {
     const director = await ctx.as('director@example.com');
     const team = (await director('GET', url('/team'))).json();

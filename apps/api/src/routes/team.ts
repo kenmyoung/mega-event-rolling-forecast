@@ -92,6 +92,9 @@ export function teamRoutes(app: FastifyInstance, db: Db) {
         revenue,
         cost,
         grossProfit: revenue - cost,
+        /** Planned cost estimated from rate-card margins for positions with no pay figures. */
+        estimatedCost: r.health.teamEstimatedCost,
+        withoutPay: r.health.teamWithoutPay,
         /** Cost of days not charged to the client, at each position's day cost. */
         ...(seesPay ? { uncharged: r.team.positions.reduce((s, p) => s + (p.days - p.chargedDays) * p.dayCost, 0) } : {}),
       },
@@ -105,6 +108,7 @@ export function teamRoutes(app: FastifyInstance, db: Db) {
       chargedShare: Number(row.chargedShare), unchargedWindows: row.unchargedWindows, weeks: row.weeks, note: row.note, version: row.version,
       days: res?.days ?? 0, chargedDays: res?.chargedDays ?? 0, clientRate: res?.clientRate ?? 0, clientStatus: res?.clientStatus ?? '',
       revenue: res?.revenue ?? 0, firstDay: res?.firstDay ?? null, lastDay: res?.lastDay ?? null, check: res?.check ?? 'OK',
+      costEstimated: res?.costEstimated ?? false, estimateMargin: res?.estimateMargin ?? 0,
       months: Object.fromEntries(Object.entries(res?.months ?? {}).map(([m, x]) => [m, seesPay ? x : { days: x.days, chargedDays: x.chargedDays, revenue: x.revenue }])),
     };
     if (!seesPay) return base;

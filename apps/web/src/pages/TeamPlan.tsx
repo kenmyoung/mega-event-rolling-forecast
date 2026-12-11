@@ -143,6 +143,17 @@ function Plan({ team }: { team: TeamPlan }) {
         )}
       </section>
 
+      {!!t.withoutPay && (
+        <div className="callout warn" role="status">
+          <strong>
+            {number(t.withoutPay)} position{t.withoutPay === 1 ? ' has' : 's have'} revenue but no salary or day cost.
+          </strong>{' '}
+          {t.estimatedCost
+            ? `${m(t.estimatedCost)} of team cost is estimated from each charge-out role's client rate at its fallback margin. Enter pay to replace the estimate.`
+            : 'Their cost is zero until pay is entered.'}
+        </div>
+      )}
+
       {team.canManage && <Settings team={team} />}
 
       <section className="card" aria-label="Positions">
@@ -231,7 +242,12 @@ function Plan({ team }: { team: TeamPlan }) {
                                   <HeadcountStrip p={p} months={months} peak={peak} daysPerWeek={team.settings.daysPerWeek} />
                                 </td>
                                 <td className="num">{m(p.revenue)}</td>
-                                {team.canSeePay && <td className="num">{m(p.cost ?? 0)}</td>}
+                                {team.canSeePay && (
+                                  <td className="num" title={p.costEstimated ? 'Estimated from the role rate and fallback margin' : undefined}>
+                                    {p.costEstimated && <span className="chip risk" style={{ marginRight: 6 }}>Est.</span>}
+                                    {m(p.cost ?? 0)}
+                                  </td>
+                                )}
                                 {team.canSeePay && <td className="num">{m(p.revenue - (p.cost ?? 0))}</td>}
                                 <td style={{ minWidth: 150 }}>{p.check === 'OK' ? <span className="chip good">OK</span> : <span className="chip risk wrap">{p.check}</span>}</td>
                               </tr>
@@ -420,7 +436,11 @@ function PositionDetail({ team, p, onClose }: { team: TeamPlan; p: TeamPosition;
               <dt>Day cost</dt>
               <dd>
                 {m(p.loadedDayCost ?? 0)}
-                {p.employment === 'Employee' && <span className="hint"> with benefits ({p.benefitsAssumptionKey || 'none'})</span>}
+                {p.costEstimated ? (
+                  <span className="hint"> estimated: {m(p.clientRate)} client rate less {pct(p.estimateMargin ?? 0)} fallback margin, until pay is entered</span>
+                ) : (
+                  p.employment === 'Employee' && <span className="hint"> with benefits ({p.benefitsAssumptionKey || 'none'})</span>
+                )}
               </dd>
               <dt>Bonus</dt>
               <dd>{p.bonus ? `${m(p.bonus)} paid ${month(p.paidBonusMonth!)} (${p.bonusAssumptionKey})` : 'None'}</dd>

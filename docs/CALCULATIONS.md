@@ -32,10 +32,11 @@ The team plan is new in the app, so it has no workbook reference. Details are in
 
 - **Days.** Each headcount-week is the program's *days per week* of work, starting on the week's first day. Days fall in the month they land in, so a week that crosses a month end is split.
 - **Cost.** An employee's day cost is annual salary × (1 + benefits) ÷ *working days per year*. A contractor uses their day cost. The end-of-project bonus is salary × bonus % × days on the program ÷ working days per year, paid in the bonus month (default: the month of the last day worked).
+- **Estimated cost when pay is missing.** If a position has no salary (employee) or no day cost (contractor) but its charge-out role has a client rate, its day cost is estimated as the client rate × (1 − the role item's fallback margin). No bonus is added to an estimate. The estimate counts as Fallback cost, and the position's check reads "No salary, cost estimated" (or "No day cost, cost estimated"). Entering pay replaces the estimate. With no client rate either, cost stays zero and the check reads "No salary".
 - **Revenue.** Charged days × the role's client day rate. Charged days = days × charged share, and 0 inside an uncharged window.
 - **Cost is not derived from revenue.** Forecast lines cost uncommitted revenue at a margin. Team lines take cost directly from pay, so uncharged time still costs money and lowers GP.
 - **Phasing.** Team lines are phased from their monthly amounts, not spread evenly between start and end months.
-- **Confidence.** Revenue counts as rate-card revenue, Agreed or not by the role's client-rate status. Employee pay counts as Signed cost, contractor day cost as Quoted. Months with recorded actuals count as Actual cost and replace that month's planned cost. Ranges use the quantity band for the position's tier and the client- and supplier-rate bands.
+- **Confidence.** Revenue counts as rate-card revenue, Agreed or not by the role's client-rate status. Employee pay counts as Signed cost, contractor day cost as Quoted, an estimated cost as Fallback. Months with recorded actuals count as Actual cost and replace that month's planned cost. Ranges use the quantity band for the position's tier and the client- and supplier-rate bands.
 
 ## Precision
 

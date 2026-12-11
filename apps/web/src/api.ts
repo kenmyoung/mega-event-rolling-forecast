@@ -127,6 +127,9 @@ export interface Cockpit {
     linesFlagged: number;
     rowsFlagged: number;
     unphasedEac: number;
+    /** Team positions with revenue but no salary or day cost. Absent from older servers. */
+    teamWithoutPay?: number;
+    teamEstimatedCost?: number;
     overInvoicedPOs: number;
     flaggedLines: { code: string; check: string }[];
   };
@@ -625,6 +628,9 @@ export interface TeamPosition {
   firstDay: string | null;
   lastDay: string | null;
   check: string;
+  /** No pay figures yet: cost is estimated from the role's client rate at its fallback margin. */
+  costEstimated?: boolean;
+  estimateMargin?: number;
   months: Record<string, TeamMonth>;
   /** pay.view only. */
   annualSalary?: number;
@@ -644,7 +650,7 @@ export interface TeamPlan {
   canSeePay: boolean;
   positions: TeamPosition[];
   areas: { area: string; positions: number; days: number; chargedDays: number; revenue: number; cost?: number; grossProfit?: number }[];
-  totals: { positions: number; days: number; chargedDays: number; revenue: number; cost: number; grossProfit: number; uncharged?: number };
+  totals: { positions: number; days: number; chargedDays: number; revenue: number; cost: number; grossProfit: number; uncharged?: number; estimatedCost?: number; withoutPay?: number };
 }
 
 export interface TeamActual {
