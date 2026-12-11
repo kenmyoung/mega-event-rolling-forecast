@@ -400,7 +400,7 @@ tr.clickable.open td.pin { background: var(--blue-50); }
 .people-panel { width: 0; min-width: 100%; margin-bottom: 16px; }
 .table-wrap:has(> .team-table) { container-type: inline-size; }
 /* An opened position stays in view and as wide as the visible table, even when the table scrolls sideways. */
-.team-table .detail-row td > * { position: sticky; left: 20px; box-sizing: border-box; min-width: 0; width: calc(100cqw - 40px); max-width: 1100px; }
+.team-table .detail-row > td > * { position: sticky; left: 20px; box-sizing: border-box; min-width: 0; width: calc(100cqw - 40px); max-width: 1100px; }
 .people-panel .action-bar { flex-wrap: wrap; }
 .people-panel .callout { margin-top: 8px; }
 
