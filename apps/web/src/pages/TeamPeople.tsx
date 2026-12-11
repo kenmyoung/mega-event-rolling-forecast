@@ -6,7 +6,7 @@
 import { TEAM_END_REASONS } from '@rolling-forecast/domain';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Fragment, useId, useState, type ReactNode } from 'react';
-import { api, type TeamEndReason, type TeamOpening, type TeamPerson, type TeamSeats, type TeamStaffing } from '../api';
+import { api, type TeamUnbilledSpan, type TeamEndReason, type TeamOpening, type TeamPerson, type TeamSeats, type TeamStaffing } from '../api';
 import { DeleteWithReason } from '../components/LineEditing';
 import { useProgram } from '../components/Shell';
 import { ErrorBox, Kpi, Skeletons } from '../components/ui';
@@ -54,6 +54,7 @@ export interface SeatPosition {
   seats: TeamSeats | null;
   opening: TeamOpening | null;
   unbilledDays: number;
+  unbilledSpans?: TeamUnbilledSpan[];
   gapDays: number;
   lastDay: string | null;
   people?: TeamPerson[];
@@ -80,7 +81,7 @@ export function PeoplePanel({ p, access }: { p: SeatPosition; access: Access }) 
   const people = p.people ?? [];
   const replaced = new Set(people.map((x) => x.replacesId).filter(Boolean));
   const match = useMutation({
-    mutationFn: () => api(`/programs/${programId}/team/positions/${p.id}/match-people`, { method: 'POST', body: { version: p.version } }),
+    mutationFn: (charge: boolean) => api(`/programs/${programId}/team/positions/${p.id}/match-people`, { method: 'POST', body: { version: p.version, charge } }),
     onSuccess: refresh,
   });
   const fillFrom = p.opening?.expectedFrom ?? p.opening?.neededFrom ?? access.asOfDate;
@@ -245,23 +246,50 @@ export function PeoplePanel({ p, access }: { p: SeatPosition; access: Access }) 
 
       <OpenSeats p={p} access={access} />
 
-      {p.unbilledDays > 0 && (
-        <div className="callout warn" role="status">
-          <strong>{number(p.unbilledDays, 1)} person-days fall outside the planned headcount and are not billed.</strong> Their cost still counts. If the client has agreed the change, raise the plan
-          to cover them.{' '}
-          {access.canManage && (
-            <button type="button" className="btn small" onClick={() => match.mutate()} disabled={match.isPending}>
-              Update plan to match people
-            </button>
-          )}
-          {match.error && <ErrorBox error={match.error} />}
-        </div>
-      )}
+      {p.unbilledDays > 0 && <UnbilledDays p={p} canManage={access.canManage} pending={match.isPending} onMatch={(charge) => match.mutate(charge)} error={match.error} />}
     </div>
   );
 }
 
 const maxDate = (a: string, b: string) => (a > b ? a : b);
+
+const spanText = (x: TeamUnbilledSpan) => `${x.from === x.to ? date(x.from) : `${date(x.from)} – ${date(x.to)}`} (${number(x.days, 1)} day${x.days === 1 ? '' : 's'})`;
+
+/**
+ * People working where the plan has no seat for them. Two ways to settle it:
+ * bill them (raise the plan), or record days in empty weeks as not charged
+ * (they still cost money, as salaried staff are paid through a break).
+ */
+function UnbilledDays({ p, canManage, pending, onMatch, error }: { p: SeatPosition; canManage: boolean; pending: boolean; onMatch: (charge: boolean) => void; error: unknown }) {
+  const spans = p.unbilledSpans ?? [];
+  const unplanned = spans.filter((x) => x.kind === 'unplanned');
+  const over = spans.filter((x) => x.kind === 'over');
+  return (
+    <div className="callout warn" role="status">
+      <strong>{number(p.unbilledDays, 1)} person-days are worked or paid where the plan has no seat, so they are not billed.</strong> Their cost still counts.
+      {!!unplanned.length && <div>Weeks with no planned headcount: {unplanned.map(spanText).join(', ')}.</div>}
+      {!!over.length && <div>More people than planned seats: {over.map(spanText).join(', ')}.</div>}
+      {canManage && (
+        <div className="action-bar" style={{ marginTop: 8 }}>
+          {!!unplanned.length && (
+            <button type="button" className="btn small" onClick={() => onMatch(false)} disabled={pending} title="Adds the empty weeks to the plan with an uncharged window over them">
+              Record as not charged
+            </button>
+          )}
+          <button type="button" className="btn small" onClick={() => onMatch(true)} disabled={pending} title="Raises the plan to the people working, so the days are billed">
+            Bill them: raise the plan
+          </button>
+        </div>
+      )}
+      {canManage && !!unplanned.length && (
+        <p className="hint" style={{ margin: '6px 0 0' }}>
+          Not charged suits a break the client doesn't pay for, such as a holiday shutdown: the days stay costed and appear under Charging as uncharged dates.
+        </p>
+      )}
+      {!!error && <ErrorBox error={error} />}
+    </div>
+  );
+}
 
 /** Open seats ahead and when they are expected to be filled. Staffing can set the date. */
 function OpenSeats({ p, access }: { p: SeatPosition; access: Access }) {

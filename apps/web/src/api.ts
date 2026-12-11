@@ -647,6 +647,7 @@ export interface TeamPosition {
   gapDays: number;
   gapRevenue: number;
   unbilledDays: number;
+  unbilledSpans: TeamUnbilledSpan[];
   openSeatsFrom: string | null;
   seats: TeamSeats | null;
   opening: TeamOpening | null;
@@ -660,6 +661,14 @@ export interface TeamPosition {
   paidBonusMonth?: string | null;
   cost?: number;
   actualCost?: number;
+}
+
+export interface TeamUnbilledSpan {
+  from: string;
+  to: string;
+  days: number;
+  /** unplanned = no planned headcount those days; over = more people than seats. */
+  kind: 'unplanned' | 'over';
 }
 
 export interface TeamSeats {
@@ -724,6 +733,7 @@ export interface StaffingPosition {
   opening: TeamOpening | null;
   gapDays: number;
   unbilledDays: number;
+  unbilledSpans: TeamUnbilledSpan[];
   firstDay: string | null;
   lastDay: string | null;
   people: TeamPerson[];

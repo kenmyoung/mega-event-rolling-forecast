@@ -339,3 +339,37 @@ describe('matching the plan to people', () => {
     expect(out).toEqual({ '2029-12-31': 0.6, '2030-01-07': 2, '2030-01-14': 2 });
   });
 });
+
+describe('weeks the plan leaves empty', () => {
+  // One seat for 8 weeks, with two weeks (28 Jan and 4 Feb) left out of the plan, as a holiday break might be.
+  const weeks: Record<string, number> = {};
+  for (let t = Date.parse('2030-01-07T00:00:00Z'), i = 0; i < 8; i++, t += 7 * 86_400_000) {
+    const w = new Date(t).toISOString().slice(0, 10);
+    if (w !== '2030-01-28' && w !== '2030-02-04') weeks[w] = 1;
+  }
+  const seat: TeamPosition = { ...lead, bonusAssumptionId: '', weeks };
+  const run = (p: TeamPosition) => {
+    const base = input([p]);
+    return calculateProgram({ ...base, team: { ...base.team!, people: [person()] } }).team.positions[0]!;
+  };
+
+  it('counts a full-time person through the break and says where the unbilled days are', () => {
+    const p = run(seat);
+    expect(p.people[0]!.days).toBe(40);
+    expect(p.unbilledDays).toBe(10);
+    expect(p.unbilledSpans).toEqual([{ from: '2030-01-28', to: '2030-02-08', days: 10, kind: 'unplanned' }]);
+    expect(p.revenue).toBe(30 * 1000);
+  });
+
+  it('records the break as not charged: planned, costed, no revenue, nothing flagged', async () => {
+    const { addMissingWeeks } = await import('../src/index.js');
+    const before = run(seat);
+    const filled = addMissingWeeks(seat.weeks, [{ start: '2030-01-07', end: null }], 5);
+    expect(filled['2030-01-28']).toBe(1);
+    const p = run({ ...seat, weeks: filled, unchargedWindows: [{ from: '2030-01-28', to: '2030-02-08' }] });
+    expect(p.unbilledDays).toBe(0);
+    expect(p.check).toBe('OK');
+    expect(p.revenue).toBe(before.revenue);
+    expect(p.cost).toBeCloseTo(before.cost, 6);
+  });
+});

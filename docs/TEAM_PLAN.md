@@ -59,7 +59,10 @@ starts. The rules are in [CALCULATIONS.md](CALCULATIONS.md#seats-and-people).
 start, as a recruiting queue, and everyone in a seat by position. HR's work is
 done there. The Plan tab shows each position's seats today, and opening a
 position shows its people with Fill seat, Record departure, Replace and Set
-expected start.
+expected start. Where people are paid on days the plan has no seat for, the
+position lists those dates and offers **Bill them** (raise the plan) or
+**Record as not charged** (for a break the client doesn't pay for, such as a
+holiday shutdown: the days stay costed and show as uncharged dates).
 
 ## How it reaches the forecast
 

@@ -294,3 +294,29 @@ describe('people on the team plan', () => {
     expect(find((await director('GET', url('/team'))).json()).openSeatsFrom).toBe('2029-07-01');
   });
 });
+
+describe('days the plan leaves empty', () => {
+  it('records them as not charged: costed, not billed, no longer flagged', async () => {
+    const director = await ctx.as('director@example.com');
+    // One seat with a two-week break left out of the plan.
+    const weeks = { '2029-06-04': 1, '2029-06-11': 1, '2029-06-25': 1, '2029-07-02': 1 };
+    const res = await director('POST', url('/team/positions'), { code: 'N-001', area: 'Central', title: 'Director', roleCode: 'LAB-SUP', tier: 'Approved', annualSalary: 150_000, weeks });
+    expect(res.statusCode, res.body).toBe(201);
+    const id = res.json().id;
+    expect((await director('POST', url('/team/people'), { positionId: id, name: 'Person F', startDate: '2029-06-04' })).statusCode).toBe(201);
+    const find = async () => (await director('GET', url('/team'))).json().positions.find((p: any) => p.id === id);
+    let p = await find();
+    expect(p.unbilledDays).toBe(5);
+    expect(p.unbilledSpans).toEqual([{ from: '2029-06-18', to: '2029-06-22', days: 5, kind: 'unplanned' }]);
+    const { revenue, cost } = p;
+    const out = await director('POST', url(`/team/positions/${id}/match-people`), { version: p.version, charge: false });
+    expect(out.statusCode, out.body).toBe(200);
+    p = await find();
+    expect(p.unbilledDays).toBe(0);
+    expect(p.unchargedWindows).toEqual([{ from: '2029-06-18', to: '2029-06-22' }]);
+    expect(p.weeks['2029-06-18']).toBe(1);
+    expect(p.revenue).toBeCloseTo(revenue, 6);
+    expect(p.cost).toBeCloseTo(cost, 6);
+    expect((await director('POST', url(`/team/positions/${id}/match-people`), { version: p.version, charge: false })).statusCode).toBe(400);
+  });
+});
