@@ -206,6 +206,8 @@ export interface LineRow {
   phase?: string;
   billable?: boolean;
   uplift?: number;
+  /** Labor and equipment planned by day: ISO date → people or units. Null until days are entered. */
+  daily?: Record<string, number> | null;
   billableQuantity: number;
   clientRate: number;
   clientStatus: string;
@@ -454,6 +456,11 @@ export interface PlanRow extends LineRow {
   version: number;
   lineId: string;
   lineCode: string;
+  /** Labor and equipment: the days entered, or the assumed front-loaded spread; null when there is no window to spread from. */
+  byDay?: Record<string, number> | null;
+  spreadAssumed?: boolean;
+  /** Equipment hired per unit: charged on the most units on site at once. */
+  chargedOnPeak?: boolean;
 }
 
 export interface VenuePlan {
@@ -464,6 +471,7 @@ export interface VenuePlan {
   canEditDetails: boolean;
   windowsChangedSinceSignOff: boolean;
   canEdit: boolean;
+  canEditDays: boolean;
   canChangeStatus: boolean;
   lines: { id: string; code: string; workstream: string; category: string; subcategory: string }[];
   rows: PlanRow[];

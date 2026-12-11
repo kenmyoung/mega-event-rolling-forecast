@@ -374,6 +374,8 @@ export const quantityRows = pgTable(
     /** Labor and equipment: days. */
     days: numeric('days'),
     phase: text('phase').notNull().default(''),
+    /** Labor and equipment on a venue plan: ISO date → people or units that day. Null = days not entered; count and days then stand alone. */
+    daily: jsonb('daily'),
     billable: boolean('billable').notNull().default(true),
     uplift: numeric('uplift').notNull().default('0'),
     note: text('note').notNull().default(''),

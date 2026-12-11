@@ -36,10 +36,36 @@ the venue is kept on its Venue plan page:
 - API: `PUT /programs/:id/venues/:venueId/details` and `PUT /programs/:id/venues/:venueId/windows`
   (the whole list, in order; each carries `version`).
 
-## Timeline
+## Plan by day
 
-The timeline runs from the earliest window start to the latest window end, with one lane per
-window in the team's order. Labor rows are placed on it by name: each row starts on the first
-day of the window whose label matches its `phase` field and runs for its number of days; days
-beyond the window's end are reported as overflow. Rows whose phase matches no window are listed
-under the timeline. Quantities are stored as crew × days, not per day; day-level entry is a later step.
+Labor and equipment rows are planned day by day: one number per calendar day (people for labor,
+units for equipment). Print rows keep a single quantity.
+
+- **Chart.** The Plan by day card shows the venue's windows on top, then every labor row and every
+  equipment row on the same calendar, then two bar strips: **Crew on site** (people per day, all
+  labor rows added) and **Equipment on site** (units per day, kept apart from crew). Weekends are
+  shaded. **Weeks** shows crew-days and unit-days per week, with the busiest day of each week in
+  the bars.
+- **Entry.** **Edit days** turns the tiles into cells (Venue Owner, venue roles on their own venue,
+  and the Program Director, while the plan can be edited). Drag or Shift-click to select days and
+  type once to set them all; paste a run of numbers copied from a spreadsheet into a day; arrow keys
+  move between cells. Fill tools for the row in use: fill a window on weekdays, Mon to Sat or every
+  day; ramp across the selected days; copy another row times a scale; shift the row by ± days;
+  clear the selected days. A row saves when you leave it. Days are only edited here; the line page
+  shows the row's total and "planned by day".
+- **How days are priced.** The calculation engine is unchanged; the API turns the days into the
+  row's crew and days. Labor and machine-day equipment: days = days with a quantity, crew (or
+  units) = total ÷ those days, so the charge is the total crew-days or unit-days. Per-unit
+  equipment is charged on the most units on site at once, for the days on site. Minimum hire days
+  still apply.
+- **Rows with no days yet** (including rows from before this change) show an **assumed spread**
+  with dashed tiles: their crew from the first day of the window named in their phase, for their
+  number of days. Entering days replaces it. A labor row whose phase matches no window shows
+  "days not set".
+- **Sign-off.** The client signs off the cost of the plan, not the spread. After sign-off, days can
+  still move, but each row's charged total must stay as approved: the chart marks a changed labor
+  total in amber and does not save it, and the API refuses any change to a row's charge
+  (`409`, naming the signed-off and new totals). To change totals, start a new plan version.
+- API: `PUT /programs/:id/venues/:venueId/plan/rows/:rowId/days` with `{ daily: { "YYYY-MM-DD": n },
+  version }`. Rows in the plan carry `byDay`, `spreadAssumed` and `chargedOnPeak`. The forecast line
+  API refuses crew, units or days changes on a row planned by day.

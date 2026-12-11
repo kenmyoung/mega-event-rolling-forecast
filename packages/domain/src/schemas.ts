@@ -673,3 +673,9 @@ export const expenseRowUpdateSchema = z
   .object(expenseRowFields)
   .partial()
   .extend({ version: z.number().int() });
+
+/** A quantity row's days on a venue plan: ISO date → people or units that day. */
+export const rowDaysSchema = z.object({
+  daily: z.record(isoDate, z.number().min(0).max(100_000)).refine((d) => Object.keys(d).length <= 1000, 'At most 1,000 days'),
+  version: z.number().int(),
+});
