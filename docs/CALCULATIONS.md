@@ -38,6 +38,14 @@ The team plan is new in the app, so it has no workbook reference. Details are in
 - **Phasing.** Team lines are phased from their monthly amounts, not spread evenly between start and end months.
 - **Confidence.** Revenue counts as rate-card revenue, Agreed or not by the role's client-rate status. Employee pay counts as Signed cost, contractor day cost as Quoted, an estimated cost as Fallback. Months with recorded actuals count as Actual cost and replace that month's planned cost. Ranges use the quantity band for the position's tier and the client- and supplier-rate bands.
 
+## Program stage (not in the v3 workbook)
+
+A program has a stage: Pursuit, Awarded or Contracted (Program settings). Programs created before the setting existed are Contracted.
+
+- **Pursuit.** Nothing has been awarded yet, so the cockpit's revenue firmness puts all revenue (program total, venue and workstream rows) under Assumption, whatever the rate status, tier or commitment behind it.
+- **Awarded and Contracted.** Firmness follows the normal revenue ladder.
+- **Display only.** The stage regroups firmness for display. It does not change the engine's EAC, ranges, downside or upside, so it needs no reference case.
+
 ## Precision
 
 The engine computes in double precision, like Excel. Reference tests compare amounts to within half a cent, and ratios to within 1e-7. Rounding to 2 decimals for amounts and 4 for rates (NFR-08) happens at storage and display, never mid-calculation.

@@ -1,6 +1,8 @@
 // Thin fetch wrapper. The dev server proxies /api to the API, so cookies work
 // without CORS. Errors carry the API's message for display.
 
+import type { ProgramStage } from '@rolling-forecast/domain';
+
 export class ApiError extends Error {
   constructor(public status: number, message: string) {
     super(message);
@@ -58,6 +60,8 @@ export interface Program {
   code: string;
   name: string;
   client: string;
+  /** Where the deal stands. In Pursuit all revenue reads as an assumption. */
+  stage: ProgramStage;
   currency: string;
   asOfDate: string;
   /** Tier bands, ordered softest to firmest. Venue roles get quantity and client-rate bands only. */
@@ -114,6 +118,7 @@ export interface Cockpit {
   };
   atCompletion: { expected: Scenario; downside: Scenario; upside: Scenario };
   managementReservePct: number;
+  stage: ProgramStage;
   firmness: Firmness;
   costLadder: { actual: number; openPO: number; signed: number; quoted: number; fallback: number };
   venues: (Breakdown & { id: string; code: string; name: string; cluster: string; isShared: boolean })[];

@@ -47,6 +47,8 @@ export const programs = pgTable(
     code: text('code').notNull(),
     name: text('name').notNull(),
     client: text('client').notNull().default(''),
+    /** Pursuit, Awarded or Contracted. Existing programs count as Contracted. */
+    stage: text('stage').notNull().default('Contracted'),
     currency: text('currency').notNull(),
     asOfDate: date('as_of_date').notNull(),
     /** First day of the first phasing month. */

@@ -150,7 +150,8 @@ function CockpitBody({ c, base, currency, programId, preview, proposals }: { c: 
 }
 
 function FirmnessCard({ c, currency, programId, preview }: { c: Cockpit; currency: string; programId: string; preview: boolean }) {
-  const [sel, setSel] = useState<FirmnessKey>('locked');
+  const pursuit = c.stage === 'Pursuit';
+  const [sel, setSel] = useState<FirmnessKey>(pursuit ? 'assumption' : 'locked');
   const share = firmnessShares(c.firmness);
   const total = FIRMNESS.reduce((s, t) => s + c.firmness[t.key], 0);
   const picked = FIRMNESS.find((t) => t.key === sel)!;
@@ -160,6 +161,15 @@ function FirmnessCard({ c, currency, programId, preview }: { c: Cockpit; currenc
         <h2>How firm is revenue EAC?</h2>
         <span className="hint">Click a band to see what is in it</span>
       </div>
+      {pursuit && (
+        <p className="hint" role="note" style={{ margin: '0 0 8px' }}>
+          This program is still a pursuit, so all revenue counts as an assumption whatever its rate status. Move it to Awarded in{' '}
+          <Link to="/p/$programId/settings" params={{ programId }}>
+            Program settings
+          </Link>{' '}
+          once the client awards it.
+        </p>
+      )}
       <div className="bar" role="group" aria-label="Revenue EAC by firmness">
         {FIRMNESS.map((t) =>
           share[t.key] > 0 ? (
