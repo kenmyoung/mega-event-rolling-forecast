@@ -289,6 +289,49 @@ export interface TeamPerson {
   keepBonus: boolean | null;
   /** The person this one replaced, for history. */
   replacesId?: string | null;
+  /** Share of full time worked, 0–1. Absent = 1 (full time). Scales days, pay and the seats they fill. */
+  fte?: number;
+  /** Moved in from another position on the program: already onboarded, so one-time costs don't apply. */
+  movedIn?: boolean;
+}
+
+/** How a one-time cost is worked out for each new person. */
+export type TeamOneTimeBasis = 'Salary %' | 'Per person';
+/** Which positions a one-time cost applies to. */
+export type TeamOneTimeScope = 'Employees' | 'Contractors' | 'All' | 'Positions';
+
+/**
+ * A cost paid once for each new person in a seat, such as onboarding
+ * (recruiting, visas, relocation) or IT equipment. Triggered by each person's
+ * start and by each open seat forecast to be filled.
+ */
+export interface TeamOneTimeRule {
+  id: string;
+  name: string;
+  basis: TeamOneTimeBasis;
+  /** Assumption holding the value: a fraction of annual salary, or an amount per person. */
+  assumptionId: string;
+  /** Months from the start month when the cost begins (negative = before the start). */
+  offsetMonths: number;
+  /** Months the cost is spread over, evenly. At least 1. */
+  spreadMonths: number;
+  appliesTo: TeamOneTimeScope;
+  /** Position ids when `appliesTo` is 'Positions'. */
+  positionIds?: string[];
+  /** True: every new person, replacements too. False: only a seat's first hire (not people who replace someone). */
+  everyNewPerson: boolean;
+}
+
+/** A person's own amount for a one-time cost: an override of the forecast, and the actual once paid. */
+export interface TeamOneTimeEntry {
+  personId: string;
+  ruleId: string;
+  /** Replaces the rule's forecast for this person. Null = the rule's amount. */
+  amount: number | null;
+  /** Amount actually paid. Replaces the forecast or override. Null = not recorded. */
+  actual: number | null;
+  /** Month the actual was paid, 'YYYY-MM'. Null = the forecast's first month. */
+  actualMonth?: string | null;
 }
 
 export interface TeamActual {
@@ -317,4 +360,8 @@ export interface TeamPlan {
   timeToFillWeeks?: number;
   /** Pay or timesheet actuals by position and month. A month with actuals uses them in place of the plan's cost. */
   actuals?: TeamActual[];
+  /** Costs paid once per new person (onboarding, equipment). */
+  oneTimeRules?: TeamOneTimeRule[];
+  /** Per-person overrides and actuals for the one-time rules. */
+  oneTimeEntries?: TeamOneTimeEntry[];
 }

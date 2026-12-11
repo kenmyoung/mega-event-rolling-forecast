@@ -320,3 +320,88 @@ describe('days the plan leaves empty', () => {
     expect((await director('POST', url(`/team/positions/${id}/match-people`), { version: p.version, charge: false })).statusCode).toBe(400);
   });
 });
+
+describe('one-time team costs', () => {
+  let positionId = '';
+  let personId = '';
+  let ruleId = '';
+  const find = (team: any) => team.positions.find((p: any) => p.id === positionId);
+
+  it('lets the director add rules once their assumptions exist, and costs each new person', async () => {
+    const director = await ctx.as('director@example.com');
+    const res = await director('POST', url('/team/positions'), {
+      code: 'O-001', area: 'Onboard', title: 'Analyst', roleCode: 'LAB-SUP', tier: 'Approved', annualSalary: 90_000,
+      weeks: { '2029-07-02': 2, '2029-07-09': 2 },
+    });
+    expect(res.statusCode, res.body).toBe(201);
+    positionId = res.json().id;
+    const before = find((await director('GET', url('/team'))).json()).cost;
+    const rule = { name: 'Onboarding', basis: 'Salary %', assumptionKey: 'ONB-PCT', appliesTo: 'Employees' };
+    expect((await director('POST', url('/team/one-time-rules'), rule)).statusCode).toBe(400);
+    for (const [key, value] of [['ONB-PCT', 0.15], ['IT-EACH', 3000]] as const)
+      expect((await director('POST', url('/assumptions'), { key, value, unit: key === 'IT-EACH' ? 'USD' : '%', description: 'One-time' })).statusCode).toBe(201);
+    let r = await director('POST', url('/team/one-time-rules'), rule);
+    expect(r.statusCode, r.body).toBe(201);
+    ruleId = r.json().id;
+    expect((await director('POST', url('/team/one-time-rules'), rule)).statusCode).toBe(409);
+    r = await director('POST', url('/team/one-time-rules'), { name: 'IT equipment', basis: 'Per person', assumptionKey: 'IT-EACH' });
+    expect(r.statusCode, r.body).toBe(201);
+    const hr = await ctx.as('hr@example.com');
+    expect((await hr('POST', url('/team/one-time-rules'), { ...rule, name: 'X' })).statusCode).toBe(403);
+
+    const team = (await director('GET', url('/team'))).json();
+    const p = find(team);
+    // Two open seats forecast as hires at the budget salary.
+    expect(p.openSeatHires).toHaveLength(2);
+    expect(p.oneTimeCost).toBeCloseTo(2 * (90_000 * 0.15 + 3000), 6);
+    expect(p.cost).toBeCloseTo(before + p.oneTimeCost, 6);
+    const onboarding = team.oneTime.rules.find((x: any) => x.name === 'Onboarding');
+    // Other positions in this program have open seats too.
+    expect(onboarding.openSeats).toBeGreaterThanOrEqual(2);
+    expect(onboarding.total).toBeGreaterThanOrEqual(27_000 - 1e-6);
+    expect(team.oneTime.byArea.Onboard['2029-07'][ruleId]).toBeCloseTo(27_000, 6);
+  });
+
+  it('lets HR override and record what was paid, and a part-time person fills half a seat', async () => {
+    const hr = await ctx.as('hr@example.com');
+    const director = await ctx.as('director@example.com');
+    let res = await hr('POST', url('/team/people'), { positionId, name: 'Person P', startDate: '2029-07-02', annualSalary: 100_000, fte: 0.5 });
+    expect(res.statusCode, res.body).toBe(201);
+    personId = res.json().id;
+    res = await hr('POST', url('/team/people'), { positionId, name: 'Person M', startDate: '2029-07-02', movedIn: true });
+    expect(res.statusCode, res.body).toBe(201);
+    let p = find((await director('GET', url('/team'))).json());
+    const person = p.people.find((x: any) => x.id === personId);
+    expect(person.fte).toBe(0.5);
+    expect(person.days).toBe(5);
+    expect(person.oneTime.map((o: any) => o.amount)).toEqual([15_000, 3_000]);
+    expect(p.people.find((x: any) => x.name === 'Person M').oneTime).toEqual([]);
+    // Half a seat is still open, so one more hire is forecast.
+    expect(p.openSeatHires).toHaveLength(1);
+
+    res = await hr('POST', url(`/team/people/${personId}/one-time/${ruleId}`), { amount: 40_000 });
+    expect(res.statusCode, res.body).toBe(200);
+    p = find((await director('GET', url('/team'))).json());
+    expect(p.people.find((x: any) => x.id === personId).oneTime[0]).toMatchObject({ forecast: 15_000, override: 40_000, amount: 40_000 });
+    res = await hr('POST', url(`/team/people/${personId}/one-time/${ruleId}`), { amount: 40_000, actual: 38_200, actualMonth: '2029-06' });
+    expect(res.statusCode, res.body).toBe(200);
+    p = find((await director('GET', url('/team'))).json());
+    expect(p.actualCost).toBeCloseTo(38_200, 6);
+    expect(p.months['2029-06'].actual).toBe(true);
+    const staffing = (await hr('GET', url('/team/staffing'))).json();
+    expect(staffing.oneTimeRules.map((r: any) => r.name)).toEqual(['Onboarding', 'IT equipment']);
+
+    const production = await ctx.as('production@example.com');
+    const seen = find((await production('GET', url('/team'))).json());
+    expect(seen.people[0].oneTime).toBeUndefined();
+    expect((await production('POST', url(`/team/people/${personId}/one-time/${ruleId}`), { amount: 1 })).statusCode).toBe(403);
+
+    // A rule with paid amounts can't be removed; clearing an entry goes back to the forecast.
+    const rule = (await director('GET', url('/team'))).json().oneTime.rules.find((x: any) => x.id === ruleId);
+    expect((await director('DELETE', url(`/team/one-time-rules/${ruleId}`), { version: rule.version, reason: 'test' })).statusCode).toBe(409);
+    expect((await hr('POST', url(`/team/people/${personId}/one-time/${ruleId}`), {})).statusCode).toBe(200);
+    p = find((await director('GET', url('/team'))).json());
+    expect(p.people.find((x: any) => x.id === personId).oneTime[0].amount).toBe(15_000);
+    expect((await director('DELETE', url(`/team/one-time-rules/${ruleId}`), { version: rule.version, reason: 'test' })).statusCode).toBe(200);
+  });
+});

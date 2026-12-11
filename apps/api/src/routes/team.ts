@@ -7,13 +7,13 @@
 
 import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
-import { bandsToEngine, can, deleteSchema, teamActualSchema, teamDepartureSchema, teamPersonCreateSchema, teamPersonUpdateSchema, teamPositionBulkSchema, teamPositionCreateSchema, teamPositionUpdateSchema, teamSettingsSchema, type BandLists } from '@rolling-forecast/domain';
-import { addMissingWeeks, calculateProgram, matchPlanToPeople, type TeamPersonResult, type TeamPositionResult } from '@rolling-forecast/engine';
+import { bandsToEngine, can, deleteSchema, teamActualSchema, teamOneTimeEntrySchema, teamOneTimeRuleCreateSchema, teamOneTimeRuleUpdateSchema, teamDepartureSchema, teamPersonCreateSchema, teamPersonUpdateSchema, teamPositionBulkSchema, teamPositionCreateSchema, teamPositionUpdateSchema, teamSettingsSchema, type BandLists } from '@rolling-forecast/domain';
+import { addMissingWeeks, calculateProgram, matchPlanToPeople, type TeamOneTimeCost, type TeamPersonResult, type TeamPositionResult, type TeamResult } from '@rolling-forecast/engine';
 import { z } from 'zod';
 import { audit, businessFields } from '../audit.js';
 import { principalFor } from '../auth.js';
 import type { Db } from '../db/client.js';
-import { assumptions, catalogItems, programs, teamActuals, teamPeople, teamPositions } from '../db/schema.js';
+import { assumptions, catalogItems, programs, teamActuals, teamOneTimeEntries, teamOneTimeRules, teamPeople, teamPositions } from '../db/schema.js';
 import { loadProgramInput } from '../forecast/input.js';
 import { readCsv } from '../imports/csv.js';
 import { readTeamSheet } from '../imports/team-sheet.js';
@@ -22,6 +22,7 @@ import { conflict, forbidden, HttpError, notFound } from '../http.js';
 
 type PositionRow = typeof teamPositions.$inferSelect;
 type PersonRow = typeof teamPeople.$inferSelect;
+type RuleRow = typeof teamOneTimeRules.$inferSelect;
 const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use YYYY-MM-DD');
 const badRequest = (m: string) => new HttpError(400, m);
 const stale = (what: string) => conflict(`This ${what} was changed by someone else. Reload and try again.`);
@@ -57,11 +58,12 @@ export function teamRoutes(app: FastifyInstance, db: Db) {
     if (!can(who, 'costs.view')) throw forbidden();
     const seesPay = can(who, 'pay.view');
     const set = (req.query as { set?: string }).set === 'preview' ? 'preview' : 'active';
-    const [input, rows, [program], peopleRows] = await Promise.all([
+    const [input, rows, [program], peopleRows, ruleRows] = await Promise.all([
       loadProgramInput(db, programId, set),
       db.select().from(teamPositions).where(and(eq(teamPositions.programId, programId), isNull(teamPositions.deletedAt))).orderBy(asc(teamPositions.sortOrder), asc(teamPositions.code)),
       db.select({ version: programs.version, daysPerWeek: programs.teamDaysPerWeek, workingDaysPerYear: programs.teamWorkingDaysPerYear, timeToFillWeeks: programs.teamTimeToFillWeeks, asOfDate: programs.asOfDate }).from(programs).where(eq(programs.id, programId)),
       livePeople(programId),
+      liveRules(programId),
     ]);
     const r = calculateProgram(input);
     const resultOf = new Map(r.team.positions.map((p) => [p.id, p]));
@@ -96,6 +98,7 @@ export function teamRoutes(app: FastifyInstance, db: Db) {
       canSeePay: seesPay,
       positions,
       areas,
+      oneTime: oneTimeView(ruleRows, r.team),
       totals: {
         positions: rows.length,
         days: r.team.positions.reduce((s, p) => s + p.days, 0),
@@ -115,6 +118,7 @@ export function teamRoutes(app: FastifyInstance, db: Db) {
         offPlan: r.health.teamOffPlan,
         /** Cost of days not charged to the client, at each position's day cost. */
         ...(seesPay ? { uncharged: r.team.positions.reduce((s, p) => s + (p.days - p.chargedDays) * p.dayCost, 0) } : {}),
+        oneTimeCost: r.team.oneTime.reduce((s, o) => s + o.amount, 0),
       },
     };
   });
@@ -137,8 +141,41 @@ export function teamRoutes(app: FastifyInstance, db: Db) {
       ...base,
       annualSalary: Number(row.annualSalary), dayCost: Number(row.dayCost),
       loadedDayCost: res?.dayCost ?? 0, bonus: res?.bonus ?? 0, paidBonusMonth: res?.bonusMonth ?? null, cost: res?.cost ?? 0, actualCost: res?.actualCost ?? 0,
+      oneTimeCost: res?.oneTimeCost ?? 0, openSeatHires: res?.openSeatHires ?? [],
     };
   }
+
+  function liveRules(programId: string) {
+    return db.select().from(teamOneTimeRules).where(and(eq(teamOneTimeRules.programId, programId), isNull(teamOneTimeRules.deletedAt))).orderBy(asc(teamOneTimeRules.sortOrder), asc(teamOneTimeRules.name));
+  }
+
+  /**
+   * The program's one-time cost rules, with totals by rule, area and month.
+   * Totals hold no individual pay, so cost roles see them as they see team cost.
+   */
+  function oneTimeView(rules: RuleRow[], team: TeamResult) {
+    return {
+      rules: rules.map((r) => {
+        const rows = team.oneTime.filter((o) => o.ruleId === r.id);
+        return {
+          id: r.id, name: r.name, basis: r.basis, assumptionKey: r.assumptionKey, offsetMonths: r.offsetMonths, spreadMonths: r.spreadMonths,
+          appliesTo: r.appliesTo, positionIds: r.positionIds as string[], everyNewPerson: r.everyNewPerson, note: r.note, version: r.version,
+          total: rows.reduce((s, o) => s + o.amount, 0),
+          people: team.positions.reduce((n, p) => n + p.people.filter((x) => x.oneTime.some((o) => o.ruleId === r.id)).length, 0),
+          openSeats: team.positions.reduce((n, p) => n + p.openSeatHires.filter((h) => h.oneTime.some((o) => o.ruleId === r.id)).length, 0),
+        };
+      }),
+      /** area → month → rule id → amount */
+      byArea: team.oneTime.reduce<Record<string, Record<string, Record<string, number>>>>((acc, o) => {
+        const m = ((acc[o.area] ??= {})[o.month] ??= {});
+        m[o.ruleId] = (m[o.ruleId] ?? 0) + o.amount;
+        return acc;
+      }, {}),
+      actual: team.oneTime.filter((o) => o.actual).reduce((s, o) => s + o.amount, 0),
+    };
+  }
+
+  const oneTimeOut = (list: TeamOneTimeCost[]) => list.map((o) => ({ ruleId: o.ruleId, name: o.name, forecast: o.forecast, override: o.override, actual: o.actual, amount: o.amount, months: o.months, budget: o.budget }));
 
   function livePeople(programId: string) {
     return db.select().from(teamPeople).where(and(eq(teamPeople.programId, programId), isNull(teamPeople.deletedAt))).orderBy(asc(teamPeople.startDate), asc(teamPeople.name));
@@ -152,12 +189,13 @@ export function teamRoutes(app: FastifyInstance, db: Db) {
       const base = {
         id: row.id, positionId: row.positionId, name: row.name, status: row.status, startDate: row.startDate, endDate: row.endDate,
         lastDay: x?.end ?? row.endDate, endReason: row.endReason, replacesId: row.replacesId, note: row.note, version: row.version,
-        days: x?.days ?? 0, chargedDays: x?.chargedDays ?? 0, unbilledDays: x?.unbilledDays ?? 0,
+        days: x?.days ?? 0, chargedDays: x?.chargedDays ?? 0, unbilledDays: x?.unbilledDays ?? 0, fte: Number(row.fte), movedIn: row.movedIn,
       };
       if (!seesPay) return base;
       return {
         ...base, annualSalary: Number(row.annualSalary), dayCost: Number(row.dayCost), benefits: row.benefits === null ? null : Number(row.benefits),
         keepBonus: row.keepBonus, payKnown: x?.payKnown ?? false, loadedDayCost: x?.dayCost ?? 0, bonus: x?.bonus ?? 0, cost: x?.cost ?? 0, actualCost: x?.actualCost ?? 0,
+        oneTime: oneTimeOut(x?.oneTime ?? []), oneTimeCost: x?.oneTimeCost ?? 0,
       };
     });
   }
@@ -384,11 +422,12 @@ export function teamRoutes(app: FastifyInstance, db: Db) {
     if (!can(who, 'team.people.view') && !can(who, 'team.staff')) throw forbidden();
     const seesPay = can(who, 'pay.view');
     const seesRevenue = can(who, 'costs.view');
-    const [input, rows, peopleRows, [program]] = await Promise.all([
+    const [input, rows, peopleRows, [program], ruleRows] = await Promise.all([
       loadProgramInput(db, programId, 'active'),
       db.select().from(teamPositions).where(and(eq(teamPositions.programId, programId), isNull(teamPositions.deletedAt))).orderBy(asc(teamPositions.sortOrder), asc(teamPositions.code)),
       livePeople(programId),
       db.select({ asOfDate: programs.asOfDate, timeToFillWeeks: programs.teamTimeToFillWeeks, currency: programs.currency }).from(programs).where(eq(programs.id, programId)),
+      liveRules(programId),
     ]);
     const r = calculateProgram(input);
     const resultOf = new Map(r.team.positions.map((p) => [p.id, p]));
@@ -399,7 +438,12 @@ export function teamRoutes(app: FastifyInstance, db: Db) {
         id: row.id, code: row.code, area: row.area, title: row.title, employment: row.employment, weeks: row.weeks, openSeatsFrom: row.openSeatsFrom,
         version: row.version, seats: res?.seats ?? null, opening, gapDays: res?.gapDays ?? 0, unbilledDays: res?.unbilledDays ?? 0, unbilledSpans: res?.unbilledSpans ?? [],
         firstDay: res?.firstDay ?? null, lastDay: res?.lastDay ?? null,
-        ...(seesPay ? { annualSalary: Number(row.annualSalary), dayCost: Number(row.dayCost), loadedDayCost: res?.dayCost ?? 0, costEstimated: res?.costEstimated ?? false } : {}),
+        ...(seesPay
+          ? {
+              annualSalary: Number(row.annualSalary), dayCost: Number(row.dayCost), loadedDayCost: res?.dayCost ?? 0, costEstimated: res?.costEstimated ?? false,
+              openSeatHires: (res?.openSeatHires ?? []).map((h) => ({ ...h, oneTime: oneTimeOut(h.oneTime) })),
+            }
+          : {}),
         people: peopleView(peopleRows.filter((x) => x.positionId === row.id), res, seesPay),
       };
     });
@@ -414,6 +458,7 @@ export function teamRoutes(app: FastifyInstance, db: Db) {
       canStaff: can(who, 'team.staff'),
       canManage: can(who, 'team.manage'),
       canSeePay: seesPay,
+      oneTimeRules: ruleRows.map((r) => ({ id: r.id, name: r.name, basis: r.basis })),
       positions,
       openings,
     };
@@ -433,8 +478,9 @@ export function teamRoutes(app: FastifyInstance, db: Db) {
 
   type PersonInput = Partial<ReturnType<typeof teamPersonCreateSchema.parse>>;
   function personColumns(b: PersonInput): Partial<typeof teamPeople.$inferInsert> {
-    const { annualSalary, dayCost, benefits, ...rest } = b;
+    const { annualSalary, dayCost, benefits, fte, ...rest } = b;
     const out: Partial<typeof teamPeople.$inferInsert> = { ...rest };
+    if (fte !== undefined) out.fte = String(fte);
     if (annualSalary !== undefined) out.annualSalary = String(annualSalary);
     if (dayCost !== undefined) out.dayCost = String(dayCost);
     if (benefits !== undefined) out.benefits = benefits === null ? null : String(benefits);
@@ -497,6 +543,8 @@ export function teamRoutes(app: FastifyInstance, db: Db) {
     const { reason, version } = deleteSchema.parse(req.body);
     const [actual] = await db.select({ id: teamActuals.id }).from(teamActuals).where(and(eq(teamActuals.personId, personId), isNull(teamActuals.deletedAt))).limit(1);
     if (actual) throw conflict('This person has payroll actuals recorded. Record a departure instead.');
+    const [paid] = await db.select({ id: teamOneTimeEntries.id }).from(teamOneTimeEntries).where(and(eq(teamOneTimeEntries.personId, personId), isNull(teamOneTimeEntries.deletedAt), sql`${teamOneTimeEntries.actual} is not null`)).limit(1);
+    if (paid) throw conflict('This person has one-time costs recorded as paid. Record a departure instead.');
     await db.transaction(async (tx) => {
       const [a] = await tx
         .update(teamPeople)
@@ -568,6 +616,121 @@ export function teamRoutes(app: FastifyInstance, db: Db) {
         before: { weeks: before.weeks, unchargedWindows: before.unchargedWindows }, after: { weeks, unchargedWindows },
       });
       return { id: a.id, version: a.version, weeks, unchargedWindows };
+    });
+  });
+
+  // ---------------------------------------------------------------- one-time costs
+
+  async function checkRule(programId: string, b: { assumptionKey?: string; positionIds?: string[] }) {
+    if (b.assumptionKey) {
+      const [k] = await db.select({ key: assumptions.key }).from(assumptions).where(and(eq(assumptions.programId, programId), eq(assumptions.key, b.assumptionKey), isNull(assumptions.deletedAt), inArray(assumptions.status, ['Active', 'Proposed']))).limit(1);
+      if (!k) throw badRequest(`Unknown assumption "${b.assumptionKey}"`);
+    }
+    if (b.positionIds?.length) {
+      const found = await db.select({ id: teamPositions.id }).from(teamPositions).where(and(eq(teamPositions.programId, programId), inArray(teamPositions.id, b.positionIds), isNull(teamPositions.deletedAt)));
+      if (found.length !== new Set(b.positionIds).size) throw badRequest('Unknown position');
+    }
+  }
+
+  async function ruleOf(programId: string, ruleId: string) {
+    const [r] = await db.select().from(teamOneTimeRules).where(and(eq(teamOneTimeRules.id, ruleId), eq(teamOneTimeRules.programId, programId), isNull(teamOneTimeRules.deletedAt)));
+    if (!r) throw notFound('One-time cost not found');
+    return r;
+  }
+
+  const nameTaken = (e: unknown) => (e as { code?: string; cause?: { code?: string } })?.code === '23505' || (e as { cause?: { code?: string } })?.cause?.code === '23505';
+
+  app.post('/programs/:programId/team/one-time-rules', async (req, reply) => {
+    const { programId } = req.params as { programId: string };
+    const who = await manager(req, programId);
+    const b = teamOneTimeRuleCreateSchema.parse(req.body);
+    await checkRule(programId, b);
+    const created = await db
+      .transaction(async (tx) => {
+        const [{ n }] = (await tx.select({ n: sql<number>`count(*)::int` }).from(teamOneTimeRules).where(eq(teamOneTimeRules.programId, programId))) as [{ n: number }];
+        const [r] = await tx.insert(teamOneTimeRules).values({ ...b, programId, sortOrder: n, createdBy: who.userId, updatedBy: who.userId }).returning();
+        await audit(tx as Db, { programId, actorId: who.userId, entity: 'team_one_time_rule', entityId: r!.id, action: 'create', after: businessFields(r!) });
+        return r!;
+      })
+      .catch((e) => {
+        if (nameTaken(e)) throw conflict(`A one-time cost named "${b.name}" already exists.`);
+        throw e;
+      });
+    reply.status(201);
+    return { id: created.id, version: created.version };
+  });
+
+  app.patch('/programs/:programId/team/one-time-rules/:ruleId', async (req) => {
+    const { programId, ruleId } = req.params as { programId: string; ruleId: string };
+    const who = await manager(req, programId);
+    const { version, ...changes } = teamOneTimeRuleUpdateSchema.parse(req.body);
+    const before = await ruleOf(programId, ruleId);
+    await checkRule(programId, changes);
+    if ((changes.appliesTo ?? before.appliesTo) === 'Positions' && !(changes.positionIds ?? (before.positionIds as string[])).length) throw badRequest('Pick at least one position');
+    return db
+      .transaction(async (tx) => {
+        const [a] = await tx
+          .update(teamOneTimeRules)
+          .set({ ...changes, version: sql`${teamOneTimeRules.version} + 1`, updatedAt: new Date(), updatedBy: who.userId })
+          .where(and(eq(teamOneTimeRules.id, ruleId), eq(teamOneTimeRules.version, version), isNull(teamOneTimeRules.deletedAt)))
+          .returning();
+        if (!a) throw stale('one-time cost');
+        await audit(tx as Db, { programId, actorId: who.userId, entity: 'team_one_time_rule', entityId: ruleId, action: 'update', before: businessFields(before), after: businessFields(a) });
+        return { id: a.id, version: a.version };
+      })
+      .catch((e) => {
+        if (nameTaken(e)) throw conflict(`A one-time cost named "${changes.name}" already exists.`);
+        throw e;
+      });
+  });
+
+  app.delete('/programs/:programId/team/one-time-rules/:ruleId', async (req) => {
+    const { programId, ruleId } = req.params as { programId: string; ruleId: string };
+    const who = await manager(req, programId);
+    const { reason, version } = deleteSchema.parse(req.body);
+    await ruleOf(programId, ruleId);
+    const [paid] = await db.select({ id: teamOneTimeEntries.id }).from(teamOneTimeEntries).where(and(eq(teamOneTimeEntries.ruleId, ruleId), isNull(teamOneTimeEntries.deletedAt), sql`${teamOneTimeEntries.actual} is not null`)).limit(1);
+    if (paid) throw conflict('Amounts have been recorded as paid against this cost, so it can’t be removed. Set it to apply to picked positions instead.');
+    await db.transaction(async (tx) => {
+      const [a] = await tx
+        .update(teamOneTimeRules)
+        .set({ deletedAt: new Date(), deletedBy: who.userId, deleteReason: reason, version: sql`${teamOneTimeRules.version} + 1` })
+        .where(and(eq(teamOneTimeRules.id, ruleId), eq(teamOneTimeRules.version, version), isNull(teamOneTimeRules.deletedAt)))
+        .returning();
+      if (!a) throw stale('one-time cost');
+      await tx.update(teamOneTimeEntries).set({ deletedAt: new Date(), deletedBy: who.userId, deleteReason: reason }).where(and(eq(teamOneTimeEntries.ruleId, ruleId), isNull(teamOneTimeEntries.deletedAt)));
+      await audit(tx as Db, { programId, actorId: who.userId, entity: 'team_one_time_rule', entityId: ruleId, action: 'delete', after: { reason } });
+    });
+    return { ok: true };
+  });
+
+  /**
+   * Sets a person's own amount for a one-time cost: an override of the
+   * forecast, and the amount actually paid. Both empty = back to the rule.
+   */
+  app.post('/programs/:programId/team/people/:personId/one-time/:ruleId', async (req) => {
+    const { programId, personId, ruleId } = req.params as { programId: string; personId: string; ruleId: string };
+    const who = await staffer(req, programId);
+    const b = teamOneTimeEntrySchema.parse(req.body);
+    await Promise.all([personOf(programId, personId), ruleOf(programId, ruleId)]);
+    return db.transaction(async (tx) => {
+      const [before] = await tx.select().from(teamOneTimeEntries).where(and(eq(teamOneTimeEntries.personId, personId), eq(teamOneTimeEntries.ruleId, ruleId), isNull(teamOneTimeEntries.deletedAt)));
+      const values = { amount: b.amount === null ? null : String(b.amount), actual: b.actual === null ? null : String(b.actual), actualMonth: b.actual === null ? null : b.actualMonth, note: b.note };
+      if (b.amount === null && b.actual === null) {
+        if (before) {
+          await tx.update(teamOneTimeEntries).set({ deletedAt: new Date(), deletedBy: who.userId, deleteReason: 'Back to the forecast' }).where(eq(teamOneTimeEntries.id, before.id));
+          await audit(tx as Db, { programId, actorId: who.userId, entity: 'team_one_time_entry', entityId: before.id, action: 'delete', before: businessFields(before) });
+        }
+        return { ok: true };
+      }
+      if (before) {
+        const [a] = await tx.update(teamOneTimeEntries).set({ ...values, version: sql`${teamOneTimeEntries.version} + 1`, updatedAt: new Date(), updatedBy: who.userId }).where(eq(teamOneTimeEntries.id, before.id)).returning();
+        await audit(tx as Db, { programId, actorId: who.userId, entity: 'team_one_time_entry', entityId: before.id, action: 'update', before: businessFields(before), after: businessFields(a!) });
+      } else {
+        const [a] = await tx.insert(teamOneTimeEntries).values({ ...values, programId, personId, ruleId, createdBy: who.userId, updatedBy: who.userId }).returning();
+        await audit(tx as Db, { programId, actorId: who.userId, entity: 'team_one_time_entry', entityId: a!.id, action: 'create', after: businessFields(a!) });
+      }
+      return { ok: true };
     });
   });
 }

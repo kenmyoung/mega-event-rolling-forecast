@@ -365,7 +365,7 @@ export interface AssumptionImpact {
   preview: ImpactFigures;
   delta: ImpactFigures;
   perKey: Record<string, ImpactFigures>;
-  usedBy: Record<string, { revenueLines: number; marginLines: number; fallbackItems: number; teamPositions: number }>;
+  usedBy: Record<string, { revenueLines: number; marginLines: number; fallbackItems: number; teamPositions: number; teamOneTimeCosts?: number }>;
 }
 
 export interface AssumptionHistory extends AssumptionVersion {
@@ -675,6 +675,48 @@ export interface TeamPosition {
   paidBonusMonth?: string | null;
   cost?: number;
   actualCost?: number;
+  oneTimeCost?: number;
+  openSeatHires?: TeamOpenSeatHire[];
+}
+
+/** One rule's one-time cost for a person or a forecast open seat. pay.view only. */
+export interface TeamOneTimeCost {
+  ruleId: string;
+  name: string;
+  forecast: number;
+  override: number | null;
+  actual: number | null;
+  amount: number;
+  months: Record<string, number>;
+  /** Salary used is the position's budget (pay not entered) or an estimate. */
+  budget: boolean;
+}
+
+/** An open seat forecast to be filled by a new person. pay.view only. */
+export interface TeamOpenSeatHire {
+  start: string;
+  replacement: boolean;
+  oneTime: TeamOneTimeCost[];
+}
+
+export type TeamOneTimeBasis = 'Salary %' | 'Per person';
+export type TeamOneTimeScope = 'Employees' | 'Contractors' | 'All' | 'Positions';
+
+export interface TeamOneTimeRule {
+  id: string;
+  name: string;
+  basis: TeamOneTimeBasis;
+  assumptionKey: string;
+  offsetMonths: number;
+  spreadMonths: number;
+  appliesTo: TeamOneTimeScope;
+  positionIds: string[];
+  everyNewPerson: boolean;
+  note: string;
+  version: number;
+  total: number;
+  people: number;
+  openSeats: number;
 }
 
 export interface TeamUnbilledSpan {
@@ -721,7 +763,13 @@ export interface TeamPerson {
   days: number;
   chargedDays: number;
   unbilledDays: number;
+  /** Share of full time, 0–1. */
+  fte: number;
+  /** Moved in from another position: no one-time costs. */
+  movedIn: boolean;
   /** pay.view only. */
+  oneTime?: TeamOneTimeCost[];
+  oneTimeCost?: number;
   annualSalary?: number;
   dayCost?: number;
   benefits?: number | null;
@@ -756,6 +804,7 @@ export interface StaffingPosition {
   dayCost?: number;
   loadedDayCost?: number;
   costEstimated?: boolean;
+  openSeatHires?: TeamOpenSeatHire[];
 }
 
 export interface TeamOpeningRow extends TeamOpening {
@@ -775,6 +824,7 @@ export interface TeamStaffing {
   canStaff: boolean;
   canManage: boolean;
   canSeePay: boolean;
+  oneTimeRules: { id: string; name: string; basis: TeamOneTimeBasis }[];
   positions: StaffingPosition[];
   openings: TeamOpeningRow[];
 }
@@ -790,9 +840,15 @@ export interface TeamPlan {
   canSeePay: boolean;
   positions: TeamPosition[];
   areas: { area: string; positions: number; days: number; chargedDays: number; revenue: number; cost?: number; grossProfit?: number }[];
+  oneTime: {
+    rules: TeamOneTimeRule[];
+    /** area → month → rule id → amount */
+    byArea: Record<string, Record<string, Record<string, number>>>;
+    actual: number;
+  };
   totals: {
     positions: number; days: number; chargedDays: number; revenue: number; cost: number; grossProfit: number; uncharged?: number; estimatedCost?: number; withoutPay?: number;
-    earnedRevenue: number; firmRevenue: number; unfilledRevenue: number; gapRevenue: number; seatsLate: number; offPlan: number;
+    earnedRevenue: number; firmRevenue: number; unfilledRevenue: number; gapRevenue: number; seatsLate: number; offPlan: number; oneTimeCost: number;
   };
 }
 

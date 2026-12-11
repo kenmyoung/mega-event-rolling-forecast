@@ -14,7 +14,7 @@
 import type { LineResult } from './lines.js';
 import { applyRanges, type PricedRow } from './quantities.js';
 import { CLIENT_TIERS, SUPPLIER_TIERS, type RateBook } from './rates.js';
-import type { Bands, TeamPerson, TeamPlan, TeamPosition } from './types.js';
+import type { Bands, TeamOneTimeRule, TeamPerson, TeamPlan, TeamPosition } from './types.js';
 
 export interface TeamMonth {
   /** Days costed: people working plus open seats expected to be filled. */
@@ -52,6 +52,45 @@ export interface TeamPersonResult {
   actualCost: number;
   /** Days worked beyond the planned headcount, so not billed. */
   unbilledDays: number;
+  /** Share of full time, 0–1. */
+  fte: number;
+  movedIn: boolean;
+  /** One-time costs for this person, one per rule that applies. */
+  oneTime: TeamOneTimeCost[];
+  /** Total of `oneTime` (actual where recorded, else override, else forecast). Included in `cost`. */
+  oneTimeCost: number;
+}
+
+/** One rule's one-time cost for one person or one forecast open seat. */
+export interface TeamOneTimeCost {
+  ruleId: string;
+  name: string;
+  /** The rule's own amount: salary × % or the amount per person. */
+  forecast: number;
+  /** The person's override, else null. */
+  override: number | null;
+  /** The amount actually paid, else null. */
+  actual: number | null;
+  /** What is counted: the actual, else the override, else the forecast. */
+  amount: number;
+  /** Months the amount falls in, 'YYYY-MM' → amount. */
+  months: Record<string, number>;
+  /** True when the salary used is the position's budget (pay not entered) or an estimate. */
+  budget: boolean;
+}
+
+/** A row of the program's one-time team costs, for totals by rule, area and month. */
+export interface TeamOneTimeRow {
+  ruleId: string;
+  positionId: string;
+  area: string;
+  /** Person id, or null for a forecast open seat. */
+  personId: string | null;
+  /** First day of the person or the open seat. */
+  start: string;
+  month: string;
+  amount: number;
+  actual: boolean;
 }
 
 export interface TeamUnbilledSpan {
@@ -137,6 +176,10 @@ export interface TeamPositionResult {
   firstDay: string | null;
   lastDay: string | null;
   months: Record<string, TeamMonth>;
+  /** One-time costs for people and forecast open seats, included in `cost`. */
+  oneTimeCost: number;
+  /** Forecast open seats expected to be filled (new people not entered yet), each picking up the one-time costs. */
+  openSeatHires: { start: string; replacement: boolean; oneTime: TeamOneTimeCost[] }[];
   check: string;
 }
 
@@ -144,6 +187,8 @@ export interface TeamResult {
   positions: TeamPositionResult[];
   rows: PricedRow[];
   lines: LineResult[];
+  /** One-time cost rows by rule, position, person or open seat, and month. */
+  oneTime: TeamOneTimeRow[];
 }
 
 /** Line id for a workstream's team line. Never collides with a forecast line code, which has no colon prefix. */
@@ -155,6 +200,29 @@ const DAY = 86_400_000;
 /** Longest span walked for one person, so a typo in a date can't stall the calculation. */
 const MAX_PERSON_DAYS = 366 * 12;
 const iso = (t: number) => new Date(t).toISOString().slice(0, 10);
+const shiftMonth = (ym: string, n: number) => {
+  const [y, m] = ym.split('-').map(Number) as [number, number];
+  const t = y * 12 + (m - 1) + n;
+  return `${Math.floor(t / 12)}-${String((t % 12) + 1).padStart(2, '0')}`;
+};
+/** A person's share of full time, 0–1 (absent or invalid = full time). */
+export const fteOf = (x: Pick<TeamPerson, 'fte'>) => (x.fte !== undefined && x.fte !== null && x.fte > 0 ? Math.min(1, x.fte) : 1);
+
+/** Whether a one-time rule applies to a position. */
+export function ruleApplies(r: TeamOneTimeRule, p: Pick<TeamPosition, 'id' | 'employment'>) {
+  if (r.appliesTo === 'All') return true;
+  if (r.appliesTo === 'Employees') return p.employment === 'Employee';
+  if (r.appliesTo === 'Contractors') return p.employment === 'Contractor';
+  return (r.positionIds ?? []).includes(p.id);
+}
+
+/** Spread `amount` evenly over `spread` months from `start` shifted by `offset`. */
+function spreadMonths(amount: number, startMonth: string, offset: number, spread: number) {
+  const n = Math.max(1, Math.round(spread || 1));
+  const out: Record<string, number> = {};
+  for (let i = 0; i < n; i++) out[shiftMonth(startMonth, Math.round(offset || 0) + i)] = amount / n;
+  return out;
+}
 const parse = (d: string) => Date.parse(`${d}T00:00:00Z`);
 const addDays = (d: string, n: number) => iso(parse(d) + n * DAY);
 
@@ -226,6 +294,8 @@ export function priceTeam(plan: TeamPlan, book: RateBook, bands: Bands, assumpti
 
   const positions: TeamPositionResult[] = [];
   const rows: PricedRow[] = [];
+  const oneTimeRows: TeamOneTimeRow[] = [];
+  const entriesBy = new Map((plan.oneTimeEntries ?? []).map((e) => [`${e.personId}|${e.ruleId}`, e]));
 
   for (const p of plan.positions) {
     const item = p.roleCode ? book.items.get(p.roleCode) : undefined;
@@ -258,7 +328,7 @@ export function priceTeam(plan: TeamPlan, book: RateBook, bands: Bands, assumpti
     const isWorkDay = workCalendar(p.weeks, workingDays);
 
     // People and the days each works.
-    type Person = TeamPerson & { last: string; pay: number; own: boolean; days: Set<string> };
+    type Person = TeamPerson & { last: string; pay: number; own: boolean; days: Set<string>; share: number };
     const people: Person[] = (peopleBy.get(p.id) ?? []).map((x) => {
       const last = x.end ?? planEnd ?? x.start;
       const own = isEmployee ? x.annualSalary > 0 : x.dayCost > 0;
@@ -268,15 +338,16 @@ export function priceTeam(plan: TeamPlan, book: RateBook, bands: Bands, assumpti
         const day = iso(t);
         if (isWorkDay(day)) days.add(day);
       }
-      return { ...x, last, pay, own, days };
+      return { ...x, last, pay, own, days, share: fteOf(x) };
     });
     people.sort((a, b) => a.start.localeCompare(b.start));
     const working = (day: string) => people.filter((x) => x.days.has(day));
+    const heads = (xs: Person[]) => xs.reduce((s, x) => s + x.share, 0);
     const departures = people.filter((x) => x.end && x.endReason && x.endReason !== 'End of role').map((x) => ({ from: x.end!, to: addDays(x.end!, ttfDays) }));
 
     // Seats already due and still open on the last planned day before the as-of date roll forward.
     const lastPast = planDays.filter((d) => d < asOf).at(-1);
-    const lateSeats = lastPast ? Math.max(0, planned.get(lastPast)! - working(lastPast).length) : 0;
+    const lateSeats = lastPast ? Math.max(0, planned.get(lastPast)! - heads(working(lastPast))) : 0;
 
     const months: Record<string, TeamMonth> = {};
     const monthOf = (day: string) => (months[day.slice(0, 7)] ??= { days: 0, chargedDays: 0, unfilledChargedDays: 0, revenue: 0, cost: 0, actual: false });
@@ -299,13 +370,38 @@ export function priceTeam(plan: TeamPlan, book: RateBook, bands: Bands, assumpti
     let lastWorkDay: string | null = null;
     let earnedDays = 0;
     let opening: TeamOpening | null = null;
+    // Forecast hires: each time more open seats are expected to be filled, a new person is
+    // forecast to start. A seat that stops being forecast because someone on record starts
+    // is cancelled (that person brings their own one-time costs); one that stops because the
+    // plan dips is held, so a plan that goes 3, 2, 3 doesn't forecast a second hire.
+    const seatStarts: string[] = [];
+    let activeSeats = 0;
+    let heldSeats = 0;
+    let prevHeads = 0;
+    const trackSeats = (day: string, unfilled: number, n: number) => {
+      const u = Math.ceil(unfilled - 1e-9);
+      if (u > activeSeats) {
+        const need = u - activeSeats;
+        const reuse = Math.min(heldSeats, need);
+        heldSeats -= reuse;
+        for (let i = 0; i < need - reuse; i++) seatStarts.push(day);
+      } else if (u < activeSeats) {
+        const drop = activeSeats - u;
+        const joined = Math.max(0, Math.ceil(n - prevHeads - 1e-9));
+        const cancel = Math.min(drop, joined);
+        for (let i = 0; i < cancel && seatStarts.length; i++) seatStarts.pop();
+        heldSeats += drop - cancel;
+      }
+      activeSeats = u;
+      prevHeads = n;
+    };
 
     const allDays = new Set(planDays);
     for (const x of people) for (const d of x.days) allDays.add(d);
     for (const day of [...allDays].sort()) {
       const h = planned.get(day) ?? 0;
       const here = working(day);
-      const n = here.length;
+      const n = heads(here);
       const billable = Math.min(n, h);
       const open = Math.max(0, h - n);
       const charged = chargedOn(day);
@@ -317,6 +413,7 @@ export function priceTeam(plan: TeamPlan, book: RateBook, bands: Bands, assumpti
         gap = Math.min(open, leavers + (day < lateUntil ? lateSeats : 0));
       }
       const unfilled = open - gap;
+      trackSeats(day, unfilled, n);
       if (n === 0 && unfilled === 0) {
         gapDays += gap;
         gapRevenue += gap * charged * clientRate;
@@ -330,13 +427,14 @@ export function priceTeam(plan: TeamPlan, book: RateBook, bands: Bands, assumpti
       if (day < asOf) earnedDays += billable * charged;
       for (const x of here) {
         const pp = perPerson.get(x.id)!;
-        pp.days += 1;
-        pp.charged += (billable / n) * charged;
-        pp.unbilled += 1 - billable / n;
-        pp.months.set(day.slice(0, 7), (pp.months.get(day.slice(0, 7)) ?? 0) + x.pay);
-        pp.monthDays.set(day.slice(0, 7), (pp.monthDays.get(day.slice(0, 7)) ?? 0) + 1);
-        addCost(day.slice(0, 7), x.own ? 'own' : 'budget', x.pay);
-        m.cost += x.pay;
+        const pay = x.pay * x.share;
+        pp.days += x.share;
+        pp.charged += (billable / n) * charged * x.share;
+        pp.unbilled += x.share * (1 - billable / n);
+        pp.months.set(day.slice(0, 7), (pp.months.get(day.slice(0, 7)) ?? 0) + pay);
+        pp.monthDays.set(day.slice(0, 7), (pp.monthDays.get(day.slice(0, 7)) ?? 0) + x.share);
+        addCost(day.slice(0, 7), x.own ? 'own' : 'budget', pay);
+        m.cost += pay;
       }
       m.cost += unfilled * dayCost;
       addCost(day.slice(0, 7), 'budget', unfilled * dayCost);
@@ -410,6 +508,79 @@ export function priceTeam(plan: TeamPlan, book: RateBook, bands: Bands, assumpti
       unfilledCharged += m.unfilledChargedDays;
     }
 
+    // One-time costs: once per new person (on their start) and per forecast open-seat hire
+    // (on its expected start). Not scaled by part-time share. Never billed.
+    const rules = (plan.oneTimeRules ?? []).filter((r) => ruleApplies(r, p));
+    const budgetSalary = isEmployee ? (p.annualSalary > 0 ? p.annualSalary : dayCost * plan.workingDaysPerYear) : dayCost * plan.workingDaysPerYear;
+    const ruleAmount = (r: TeamOneTimeRule, salary: number) => {
+      const v = r.assumptionId ? assumption(r.assumptionId) : 0;
+      return r.basis === 'Salary %' ? salary * v : v;
+    };
+    const oneTimeByPerson = new Map<string, { list: TeamOneTimeCost[]; total: number }>();
+    let oneTimeCost = 0;
+    const bookOneTime = (months: Record<string, number>, b: Bucket | 'actual', personId: string | null, start: string, ruleId: string) => {
+      for (const [month, v] of Object.entries(months)) {
+        if (!v) continue;
+        const m = monthOf(`${month}-01`);
+        m.cost += v;
+        if (b === 'actual') {
+          m.actual = true;
+          actualCost += v;
+          if (personId) actualPeopleCost.set(personId, (actualPeopleCost.get(personId) ?? 0) + v);
+        } else addCost(month, b, v);
+        oneTimeCost += v;
+        oneTimeRows.push({ ruleId, positionId: p.id, area: p.area, personId, start, month, amount: v, actual: b === 'actual' });
+      }
+    };
+    for (const x of people) {
+      const list: TeamOneTimeCost[] = [];
+      let total = 0;
+      for (const r of rules) {
+        if (x.movedIn) continue;
+        if (!r.everyNewPerson && x.replacesId) continue;
+        const salary = x.own ? (isEmployee ? x.annualSalary : x.dayCost * plan.workingDaysPerYear) : budgetSalary;
+        const forecast = ruleAmount(r, salary);
+        const entry = entriesBy.get(`${x.id}|${r.id}`);
+        const override = entry?.amount ?? null;
+        const actual = entry?.actual ?? null;
+        const planned = spreadMonths(override ?? forecast, x.start.slice(0, 7), r.offsetMonths, r.spreadMonths);
+        let months = planned;
+        if (actual !== null) {
+          months = { [entry?.actualMonth || Object.keys(planned)[0]!]: actual };
+          bookOneTime(months, 'actual', x.id, x.start, r.id);
+        } else bookOneTime(months, override !== null || x.own ? 'own' : 'budget', x.id, x.start, r.id);
+        const amount = actual ?? override ?? forecast;
+        total += amount;
+        list.push({ ruleId: r.id, name: r.name, forecast, override, actual, amount, months, budget: !x.own });
+      }
+      oneTimeByPerson.set(x.id, { list, total });
+    }
+    // Forecast open-seat hires. A hire after a departure is a replacement (for rules that skip replacements).
+    let replacementSlots = 0;
+    const leavers = people.filter((x) => x.end && x.endReason && x.endReason !== 'End of role').map((x) => x.end!).sort();
+    const replacedIds = new Set(people.map((x) => x.replacesId).filter(Boolean));
+    let replacedOnRecord = replacedIds.size;
+    let li = 0;
+    const openSeatHires: TeamPositionResult['openSeatHires'] = [];
+    for (const start of seatStarts) {
+      while (li < leavers.length && leavers[li]! < start) {
+        li++;
+        if (replacedOnRecord > 0) replacedOnRecord--;
+        else replacementSlots++;
+      }
+      const replacement = replacementSlots > 0;
+      if (replacement) replacementSlots--;
+      const list: TeamOneTimeCost[] = [];
+      for (const r of rules) {
+        if (replacement && !r.everyNewPerson) continue;
+        const forecast = ruleAmount(r, budgetSalary);
+        const months = spreadMonths(forecast, start.slice(0, 7), r.offsetMonths, r.spreadMonths);
+        bookOneTime(months, 'budget', null, start, r.id);
+        list.push({ ruleId: r.id, name: r.name, forecast, override: null, actual: null, amount: forecast, months, budget: true });
+      }
+      openSeatHires.push({ start, replacement, oneTime: list });
+    }
+
     // Bonus: a fraction of the salary earned over the days on the program, paid in one month.
     // Each person on their own salary and days (unless forfeited); open seats at the budget salary.
     const bonusMonth = p.bonusMonth ?? (lastDay ? lastDay.slice(0, 7) : null);
@@ -426,11 +597,12 @@ export function priceTeam(plan: TeamPlan, book: RateBook, bands: Bands, assumpti
       const salary = x.own ? x.annualSalary : p.annualSalary;
       const own = isEmployee && keepsBonus(x) && plan.workingDaysPerYear > 0 ? (salary * bonusPct * pp.days) / plan.workingDaysPerYear : 0;
       payBonus(p.bonusMonth ?? x.last.slice(0, 7), own, x.own ? 'own' : 'budget');
-      const cost = [...pp.months.values()].reduce((s, v) => s + v, 0) + own;
+      const ot = oneTimeByPerson.get(x.id) ?? { list: [], total: 0 };
+      const cost = [...pp.months.values()].reduce((s, v) => s + v, 0) + own + ot.total;
       personResults.push({
         id: x.id, positionId: p.id, name: x.name, status: x.status, start: x.start, end: x.last, endReason: x.endReason,
         days: pp.days, chargedDays: pp.charged, revenue: pp.charged * clientRate, dayCost: x.pay, payKnown: x.own, bonus: own, cost,
-        actualCost: actualPeopleCost.get(x.id) ?? 0, unbilledDays: pp.unbilled,
+        actualCost: actualPeopleCost.get(x.id) ?? 0, unbilledDays: pp.unbilled, fte: x.share, movedIn: !!x.movedIn, oneTime: ot.list, oneTimeCost: ot.total,
       });
     }
     const unfilledDays = [...unfilledDaysBy.values()].reduce((s, v) => s + v, 0);
@@ -446,11 +618,11 @@ export function priceTeam(plan: TeamPlan, book: RateBook, bands: Bands, assumpti
     const refDay = planned.has(asOf) ? asOf : planDays.find((d) => d >= asOf) ?? null;
     const atRef = refDay ? working(refDay) : [];
     const plannedAtRef = refDay ? planned.get(refDay)! : 0;
-    const openAtRef = Math.max(0, plannedAtRef - atRef.length);
+    const openAtRef = Math.max(0, plannedAtRef - heads(atRef));
     const seats: TeamSeats = {
       day: refDay,
       planned: plannedAtRef,
-      filled: atRef.length,
+      filled: heads(atRef),
       offers: atRef.filter((x) => x.status === 'Offer').length,
       open: openAtRef,
       gap: refDay && opening && (!opening.expectedFrom || opening.expectedFrom > refDay) ? openAtRef : 0,
@@ -468,7 +640,8 @@ export function priceTeam(plan: TeamPlan, book: RateBook, bands: Bands, assumpti
     positions.push({
       id: p.id, area: p.area, title: p.title, employment: p.employment, tier: String(p.tier), days, chargedDays, clientRate, clientStatus,
       dayCost, costEstimated, estimateMargin, bonus, bonusMonth: bonus ? bonusMonth : null, revenue, earnedRevenue, firmRevenue, unfilledRevenue,
-      cost, actualCost, gapDays, gapRevenue, unbilledDays, unbilledSpans, seats, opening, people: personResults, firstDay, lastDay, months, check,
+      cost, actualCost, gapDays, gapRevenue, unbilledDays, unbilledSpans, seats, opening, people: personResults, firstDay, lastDay, months,
+      oneTimeCost, openSeatHires, check,
     });
 
     // Two rows for ranges: people (the position's tier) and open seats (one tier less firm).
@@ -504,7 +677,7 @@ export function priceTeam(plan: TeamPlan, book: RateBook, bands: Bands, assumpti
     const rs = rows.filter((r) => r.lineId === teamLineId(area));
     lines.push(teamLine(area, ps, rs));
   }
-  return { positions, rows, lines };
+  return { positions, rows, lines, oneTime: oneTimeRows };
 }
 
 function teamLine(area: string, ps: TeamPositionResult[], rs: PricedRow[]): LineResult {
@@ -594,7 +767,7 @@ function teamLine(area: string, ps: TeamPositionResult[], rs: PricedRow[]): Line
  */
 export function matchPlanToPeople(
   weeks: Record<string, number>,
-  people: Pick<TeamPerson, 'start' | 'end'>[],
+  people: Pick<TeamPerson, 'start' | 'end' | 'fte'>[],
   daysPerWeek: number,
 ): Record<string, number> {
   const workingDays = Math.ceil(daysPerWeek);
@@ -617,7 +790,7 @@ export function matchPlanToPeople(
       if (!isWorkDay(day)) continue;
       const dow = (new Date(t).getUTCDay() + 6) % 7;
       const week = weekOf.get(day) ?? iso(t - dow * DAY);
-      personDays.set(week, (personDays.get(week) ?? 0) + 1);
+      personDays.set(week, (personDays.get(week) ?? 0) + fteOf(x));
     }
   }
   const out: Record<string, number> = { ...weeks };
@@ -633,7 +806,7 @@ export function matchPlanToPeople(
  * at zero), leaving every planned week as it is. Used when people work weeks
  * the plan left empty and those days are to be recorded as not charged.
  */
-export function addMissingWeeks(weeks: Record<string, number>, people: Pick<TeamPerson, 'start' | 'end'>[], daysPerWeek: number): Record<string, number> {
+export function addMissingWeeks(weeks: Record<string, number>, people: Pick<TeamPerson, 'start' | 'end' | 'fte'>[], daysPerWeek: number): Record<string, number> {
   const matched = matchPlanToPeople(weeks, people, daysPerWeek);
   return Object.fromEntries(Object.entries(matched).filter(([w]) => !(weeks[w]! > 0)).concat(Object.entries(weeks).filter(([, n]) => n > 0)).sort(([a], [b]) => a.localeCompare(b)));
 }

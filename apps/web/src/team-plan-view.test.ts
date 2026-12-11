@@ -75,3 +75,22 @@ describe('seat summary', () => {
     expect(nextDay('2030-01-31')).toBe('2030-02-01');
   });
 });
+
+describe('one-time costs', () => {
+  it('totals by month across workstreams, or for one', async () => {
+    const { oneTimeByMonth } = await import('./team-plan-view');
+    const byArea = { A: { '2030-02': { r1: 100 }, '2030-01': { r1: 50, r2: 10 } }, B: { '2030-01': { r1: 5 } } };
+    expect(oneTimeByMonth(byArea)).toEqual([
+      { month: '2030-01', byRule: { r1: 55, r2: 10 }, total: 65 },
+      { month: '2030-02', byRule: { r1: 100 }, total: 100 },
+    ]);
+    expect(oneTimeByMonth(byArea, 'B')).toEqual([{ month: '2030-01', byRule: { r1: 5 }, total: 5 }]);
+  });
+
+  it('says when a cost falls', async () => {
+    const { ruleTiming } = await import('./team-plan-view');
+    expect(ruleTiming(0, 1)).toBe('Start month');
+    expect(ruleTiming(-1, 1)).toBe('1 month before the start');
+    expect(ruleTiming(2, 3)).toBe('2 months after the start, spread over 3 months');
+  });
+});

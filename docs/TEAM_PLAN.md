@@ -47,6 +47,8 @@ and are replaced.
 | End reason | Resigned, Terminated, Moved or End of role, recorded with **Record departure** |
 | Bonus | Kept or forfeited. By default Resigned and Terminated forfeit it |
 | Replaces | The person they replaced, set by **Replace** |
+| Time | Share of full time, 100% by default. A part-time person fills that share of a seat: their days, pay and billing scale with it |
+| Moved from another position | Already onboarded, so one-time costs don't apply |
 
 Each seat moves through four cost stages on its own: the fallback estimate
 (no pay known), the budget salary, the person's own salary, then payroll
@@ -63,6 +65,34 @@ expected start. Where people are paid on days the plan has no seat for, the
 position lists those dates and offers **Bill them** (raise the plan) or
 **Record as not charged** (for a break the client doesn't pay for, such as a
 holiday shutdown: the days stay costed and show as uncharged dates).
+
+## One-time costs
+
+Costs paid once for each new person in a seat, such as onboarding (recruiting
+fees, visas, relocation) or IT equipment, are set as rules on the **One-time
+costs** tab.
+
+| Field | Meaning |
+| --- | --- |
+| Name | What the cost is |
+| Worked out as | % of annual salary, or an amount per person |
+| Value | An assumption key, so changes can be previewed and adopted |
+| Months from start, spread | When the cost falls: 0 = the start month, −1 = the month before; spread evenly over that many months |
+| Applies to | Employees, contractors, everyone, or picked positions |
+| Every new person | On (default): replacements pick it up too. Off: only a seat's first hire |
+
+Every person picks up each rule that applies on their start date, at their own
+salary, or the position's budget until their pay is entered. Each open seat
+forecast to be filled picks them up on its expected start at the budget salary;
+when someone is added to that seat, their own amounts replace the forecast. A
+person who moved from another position picks up none. The amounts are not
+scaled by part-time share and are never billed, so they lower GP.
+
+On a person, **One-time costs** shows each rule's amount and takes an amount for
+that person (more for a visa and relocation, nothing for a local hire) and the
+amount actually paid, with its month. A paid amount counts as an actual and
+replaces the forecast. The tab totals the costs by rule and month, for all
+workstreams or one.
 
 ## How it reaches the forecast
 
@@ -107,8 +137,8 @@ is still accepted and replaces the position's planned days and cost.
 | --- | --- | --- |
 | `costs.view` | cost roles | See the plan: headcount, days, charge rules, revenue, team total cost |
 | `pay.view` | Program Director, Finance lead | See salaries, day costs, bonus and cost per position and area |
-| `team.manage` | Program Director, Finance lead | Add and change positions and settings, and update the plan to match people |
-| `team.staff` | Program Director, Finance lead, HR | Add people, set their pay and dates, record departures, set expected starts, record payroll actuals |
+| `team.manage` | Program Director, Finance lead | Add and change positions, settings and one-time cost rules, and update the plan to match people |
+| `team.staff` | Program Director, Finance lead, HR | Add people, set their pay and dates, record departures, set expected starts, record payroll actuals, set a person's one-time amounts and what was paid |
 | `team.people.view` | Program Director, Finance lead, area managers, HR | See who is in each seat (names and dates). Pay still needs `pay.view` |
 
 HR has `team.staff`, `team.people.view` and `pay.view`, but not `costs.view`: it

@@ -554,6 +554,10 @@ const teamPersonFields = {
   endReason: z.union([z.enum(TEAM_END_REASONS), z.literal('')]).default(''),
   keepBonus: z.boolean().nullable().default(null),
   replacesId: z.string().uuid().nullable().default(null),
+  /** Share of full time, 0–1. */
+  fte: z.number().gt(0).max(1).default(1),
+  /** Moved in from another position: one-time costs don't apply. */
+  movedIn: z.boolean().default(false),
   note,
 };
 const datesInOrder = (p: { startDate?: string; endDate?: string | null }) => !p.startDate || !p.endDate || p.endDate >= p.startDate;
@@ -571,3 +575,43 @@ export const teamPersonUpdateSchema = z
   .refine(datesInOrder, 'The end date must be on or after the start date');
 /** Records that a person left: their last day and why. */
 export const teamDepartureSchema = z.object({ endDate: isoDate, endReason: z.enum(TEAM_END_REASONS), keepBonus: z.boolean().nullable().default(null), version: z.number().int() });
+
+export const TEAM_ONE_TIME_BASES = ['Salary %', 'Per person'] as const;
+export const TEAM_ONE_TIME_SCOPES = ['Employees', 'Contractors', 'All', 'Positions'] as const;
+
+/** A one-time cost per new person in a seat, such as onboarding or IT equipment. */
+export const teamOneTimeRuleCreateSchema = z
+  .object({
+    name: z.string().trim().min(1).max(120),
+    basis: z.enum(TEAM_ONE_TIME_BASES),
+    assumptionKey: z.string().trim().min(1).max(64),
+    offsetMonths: z.number().int().min(-24).max(24).default(0),
+    spreadMonths: z.number().int().min(1).max(36).default(1),
+    appliesTo: z.enum(TEAM_ONE_TIME_SCOPES).default('All'),
+    positionIds: z.array(z.string().uuid()).max(500).default([]),
+    everyNewPerson: z.boolean().default(true),
+    note,
+  })
+  .refine((r) => r.appliesTo !== 'Positions' || r.positionIds.length > 0, { message: 'Pick at least one position', path: ['positionIds'] });
+export const teamOneTimeRuleUpdateSchema = z
+  .object({
+    name: z.string().trim().min(1).max(120),
+    basis: z.enum(TEAM_ONE_TIME_BASES),
+    assumptionKey: z.string().trim().min(1).max(64),
+    offsetMonths: z.number().int().min(-24).max(24),
+    spreadMonths: z.number().int().min(1).max(36),
+    appliesTo: z.enum(TEAM_ONE_TIME_SCOPES),
+    positionIds: z.array(z.string().uuid()).max(500),
+    everyNewPerson: z.boolean(),
+    note,
+  })
+  .partial()
+  .extend({ version: z.number().int() });
+
+/** A person's own amount for a one-time cost. Both null = back to the rule's forecast. */
+export const teamOneTimeEntrySchema = z.object({
+  amount: money.nullable().default(null),
+  actual: money.nullable().default(null),
+  actualMonth: month.nullable().default(null),
+  note: z.string().trim().max(1000).default(''),
+});

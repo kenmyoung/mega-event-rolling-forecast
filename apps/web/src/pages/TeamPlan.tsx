@@ -15,6 +15,7 @@ import { ErrorBox, Kpi, Skeletons } from '../components/ui';
 import { date, money, month, number, pct, rateStatusLabel } from '../format';
 import { FORECAST_KEYS, useCatalog } from '../queries';
 import { teamRoute, type TeamTab } from '../router';
+import { OneTimeCosts } from './TeamOneTime';
 import { PeoplePanel, SeatChip, Staffing } from './TeamPeople';
 import { averageHeadcount, chargeRule, editingWeeks, fillWeeks, matchRole, monthSpan, nextCodes, tidyCase, weeksByMonth } from '../team-plan-view';
 
@@ -60,6 +61,7 @@ export function TeamPlanPage() {
   const tabs: [TeamTab, string, boolean][] = [
     ['plan', 'Plan', seesPlan],
     ['people', 'People and open seats', seesPeople],
+    ['one-time', 'One-time costs', seesPlan],
     ['actuals', 'Actuals', can('pay.view') && seesPeople],
     ['import', 'Import a sheet', can('team.manage')],
   ];
@@ -105,6 +107,8 @@ export function TeamPlanPage() {
         <ErrorBox error={team.error} />
       ) : !team.data ? (
         <Skeletons count={4} />
+      ) : tab === 'one-time' ? (
+        <OneTimeCosts team={team.data} />
       ) : tab === 'import' && can('team.manage') ? (
         <ImportSheet
           team={team.data}
@@ -513,6 +517,18 @@ function PositionDetail({ team, p, onClose }: { team: TeamPlan; p: TeamPosition;
               </dd>
               <dt>Bonus</dt>
               <dd>{p.bonus ? `${m(p.bonus)} paid ${month(p.paidBonusMonth!)} (${p.bonusAssumptionKey})` : 'None'}</dd>
+              {!!p.oneTimeCost && (
+                <>
+                  <dt>One-time costs</dt>
+                  <dd>
+                    {m(p.oneTimeCost)}
+                    <span className="hint">
+                      {' '}
+                      for people in seats{p.openSeatHires?.length ? ` and ${number(p.openSeatHires.length)} forecast hire${p.openSeatHires.length === 1 ? '' : 's'}` : ''}. See One-time costs
+                    </span>
+                  </dd>
+                </>
+              )}
               {!!p.actualCost && (
                 <>
                   <dt>Actuals so far</dt>
@@ -786,6 +802,8 @@ function WeekEditor({ weeks, start, onChange }: { weeks: Record<string, number>;
     headcount: '1',
   });
   const [extra, setExtra] = useState<string[]>([]);
+  // What is typed in each week cell, kept as text while editing so "0." or "." on the way to 0.5 isn't cleared.
+  const [typed, setTyped] = useState<Record<string, string>>({});
   const ids = { f: useId(), t: useId(), h: useId() };
   const shown = useMemo(() => [...new Set([...editingWeeks(weeks, start), ...extra])].sort(), [weeks, start, extra]);
   const total = Object.values(weeks).reduce((s, n) => s + n, 0);
@@ -827,13 +845,20 @@ function WeekEditor({ weeks, start, onChange }: { weeks: Record<string, number>;
                 <input
                   inputMode="decimal"
                   aria-label={`Headcount for week starting ${date(w)}`}
-                  value={weeks[w] ?? ''}
+                  value={typed[w] ?? weeks[w] ?? ''}
                   onChange={(e) => {
-                    const n = parseNum(e.target.value);
+                    const text = e.target.value;
+                    setTyped({ ...typed, [w]: text });
+                    const n = parseNum(text);
                     const next = { ...weeks };
                     if (n && n > 0) next[w] = n;
                     else delete next[w];
                     onChange(next);
+                  }}
+                  onBlur={() => {
+                    const { [w]: _, ...rest } = typed;
+                    void _;
+                    setTyped(rest);
                   }}
                 />
               </label>

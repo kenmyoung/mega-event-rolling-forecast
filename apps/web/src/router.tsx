@@ -147,8 +147,8 @@ export const commitmentsRoute = createRoute({
   component: CommitmentsPage,
 });
 
-export type TeamTab = 'plan' | 'people' | 'actuals' | 'import';
-const TEAM_TABS: TeamTab[] = ['plan', 'people', 'actuals', 'import'];
+export type TeamTab = 'plan' | 'people' | 'one-time' | 'actuals' | 'import';
+const TEAM_TABS: TeamTab[] = ['plan', 'people', 'one-time', 'actuals', 'import'];
 
 export const teamRoute = createRoute({
   getParentRoute: () => programRoute,
