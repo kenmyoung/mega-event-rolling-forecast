@@ -15,6 +15,7 @@ import {
   lineUpdateSchema,
   quantityRowSchema,
   quantityRowUpdateSchema,
+  type Daily,
   type Principal,
 } from '@rolling-forecast/domain';
 import { calculateProgram, type LineResult, type PricedRow } from '@rolling-forecast/engine';
@@ -39,7 +40,7 @@ export async function venueScope(db: Db, who: Principal, programId: string): Pro
   const rows = await db
     .select({ id: venues.id })
     .from(venues)
-    .where(and(eq(venues.programId, programId), isNull(venues.deletedAt), or(eq(venues.clusterManagerId, who.userId), eq(venues.installationManagerId, who.userId))));
+    .where(and(eq(venues.programId, programId), isNull(venues.deletedAt), or(eq(venues.ownerId, who.userId), eq(venues.installManagerId, who.userId))));
   return new Set(rows.map((r) => r.id));
 }
 
@@ -92,8 +93,9 @@ function costFigures(l: LineRow, r: LineResult | undefined) {
 export function rowFields(q: QtyRow) {
   const base = { id: q.id, discipline: q.discipline, code: q.code, tier: q.tier, note: q.note, version: q.version };
   if (q.discipline === 'print') return { ...base, quantity: Number(q.quantity) };
-  if (q.discipline === 'labor') return { ...base, crew: Number(q.count), days: Number(q.days), phase: q.phase, billable: q.billable, uplift: Number(q.uplift) };
-  return { ...base, units: Number(q.count), days: Number(q.days) };
+  const daily = (q.daily as Daily | null) ?? null;
+  if (q.discipline === 'labor') return { ...base, crew: Number(q.count), days: Number(q.days), phase: q.phase, billable: q.billable, uplift: Number(q.uplift), daily };
+  return { ...base, units: Number(q.count), days: Number(q.days), daily };
 }
 
 export const clientRow = (p: PricedRow | undefined) => ({
@@ -359,6 +361,9 @@ export function lineRoutes(app: FastifyInstance, db: Db) {
     const [before] = await db.select().from(quantityRows).where(and(eq(quantityRows.id, rowId), eq(quantityRows.lineId, line.id), isNull(quantityRows.deletedAt)));
     if (!before) throw notFound('Row not found');
     if (code !== undefined) await checkRowCode(programId, before.discipline, code);
+    if (before.daily && (crew !== undefined || units !== undefined || days !== undefined)) {
+      throw badRequest('This row is planned day by day. Change its days on the venue plan.');
+    }
     const changes: Partial<typeof quantityRows.$inferInsert> = { ...rest };
     if (code !== undefined) changes.code = code;
     if (quantity !== undefined) changes.quantity = String(quantity);

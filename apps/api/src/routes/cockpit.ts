@@ -131,6 +131,7 @@ export function cockpitRoutes(app: FastifyInstance, db: Db) {
         expenseNoRows: r.health.expenseNoRows,
         expenseOverPlan: r.health.expenseOverPlan,
         overInvoicedPOs: overInvoiced,
+        venuesWithoutOwner: stored.venues.filter((v) => !v.deletedAt && !v.isShared && !v.ownerId).length,
         flaggedLines: flaggedLines.slice(0, 20),
       },
     };

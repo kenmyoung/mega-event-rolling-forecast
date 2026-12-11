@@ -67,27 +67,57 @@ export type ProgramCreate = z.infer<typeof programCreateSchema>;
 /** Updates carry the version the client last read (optimistic locking, NFR-06). */
 export const programUpdateSchema = programCreateSchema.omit({ code: true }).partial().extend({ version: z.number().int() });
 
-export const phaseDatesSchema = z
-  .object({
-    exclusiveUseStart: isoDate,
-    installStart: isoDate,
-    competitionStart: isoDate,
-    transitionStart: isoDate,
-    derigStart: isoDate,
-    derigEnd: isoDate,
-  })
-  .partial();
-
+/** Program setup creates a venue and names its owner; the owner keeps the rest on the Venue plan page. */
 export const venueCreateSchema = z.object({
   code: z.string().trim().min(1).max(32),
   name: z.string().trim().min(1).max(200),
-  cluster: z.string().trim().max(100).default(''),
-  clusterManagerId: z.string().uuid().nullable().default(null),
-  installationManagerId: z.string().uuid().nullable().default(null),
-  phaseDates: phaseDatesSchema.default({}),
+  ownerId: z.string().uuid().nullable().default(null),
   isShared: z.boolean().default(false),
 });
 export const venueUpdateSchema = venueCreateSchema.partial().extend({ version: z.number().int() });
+
+const text = (max: number) => z.string().trim().max(max).default('');
+
+/** Venue details kept on the Venue plan page by the venue's owner. */
+export const venueDetailsSchema = z.object({
+  addressLine1: text(200),
+  addressLine2: text(200),
+  city: text(100),
+  region: text(100),
+  postalCode: text(20),
+  country: text(100),
+  contactName: text(200),
+  contactPhone: text(40),
+  contactEmail: z.union([z.literal(''), z.string().trim().email('Enter an email address like name@example.com').max(200)]).default(''),
+  installManagerId: z.string().uuid().nullable().default(null),
+  cluster: text(100),
+  version: z.number().int(),
+});
+export type VenueDetails = z.infer<typeof venueDetailsSchema>;
+
+export const venueWindowSchema = z
+  .object({
+    id: z.string().trim().min(1).max(64).optional(),
+    label: z.string().trim().min(1, 'Give the window a label').max(60),
+    start: isoDate,
+    end: isoDate,
+  })
+  .refine((w) => w.end >= w.start, { message: 'End is before start', path: ['end'] });
+
+export const venueWindowsSchema = z.object({
+  windows: z
+    .array(venueWindowSchema)
+    .max(200)
+    .superRefine((list, ctx) => {
+      const seen = new Map<string, number>();
+      list.forEach((w, i) => {
+        const key = w.label.toLowerCase();
+        if (seen.has(key)) ctx.addIssue({ code: z.ZodIssueCode.custom, message: `Another window is already called ${w.label}`, path: [i, 'label'] });
+        else seen.set(key, i);
+      });
+    }),
+  version: z.number().int(),
+});
 
 export const REFERENCE_LISTS = ['workstream', 'category', 'subcategory', 'unit', 'labor_phase'] as const;
 export const referenceCreateSchema = z.object({
@@ -643,3 +673,9 @@ export const expenseRowUpdateSchema = z
   .object(expenseRowFields)
   .partial()
   .extend({ version: z.number().int() });
+
+/** A quantity row's days on a venue plan: ISO date → people or units that day. */
+export const rowDaysSchema = z.object({
+  daily: z.record(isoDate, z.number().min(0).max(100_000)).refine((d) => Object.keys(d).length <= 1000, 'At most 1,000 days'),
+  version: z.number().int(),
+});

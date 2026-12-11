@@ -30,7 +30,21 @@ export function promoteTier(current: string, target: string, order: readonly str
   return target;
 }
 
-// ---- Phase timeline ----
+// ---- Venue windows ----
+//
+// A venue's windows are labelled date ranges the team sets, in their own
+// order. They are context for when quantities are set, may overlap or leave
+// gaps, and are what labor rows are placed on: a row starts on the first day
+// of the window whose label matches its phase.
+
+export interface VenueWindow {
+  id: string;
+  label: string;
+  /** First day, ISO date. */
+  start: string;
+  /** Last day, inclusive, ISO date. */
+  end: string;
+}
 
 export interface PhaseWindow {
   key: string;
@@ -42,32 +56,45 @@ export interface PhaseWindow {
   days: number;
 }
 
-/** Phase start keys in date order; each phase runs to the day before the next starts. */
-const PHASE_KEYS = ['exclusiveUseStart', 'installStart', 'competitionStart', 'transitionStart', 'derigStart'] as const;
-const END_KEY = 'derigEnd';
-
 const DAY = 86_400_000;
 const toTime = (iso: string) => Date.parse(`${iso}T00:00:00Z`);
 export const addDays = (iso: string, n: number) => new Date(toTime(iso) + n * DAY).toISOString().slice(0, 10);
 export const daysBetween = (a: string, b: string) => Math.round((toTime(b) - toTime(a)) / DAY);
 export const isSunday = (iso: string) => new Date(toTime(iso)).getUTCDay() === 0;
 
-function labelOf(key: string): string {
-  const words = key.replace(/Start$/, '').replace(/([A-Z])/g, ' $1').toLowerCase();
-  return words.charAt(0).toUpperCase() + words.slice(1);
+/** A venue's windows, in the team's order, with their length in days (inclusive). Windows that end before they start are left out. */
+export function timelineWindows(windows: readonly VenueWindow[]): PhaseWindow[] {
+  return windows
+    .filter((w) => w.start && w.end && w.end >= w.start)
+    .map((w) => ({ key: w.id, label: w.label, start: w.start, end: w.end, days: daysBetween(w.start, w.end) + 1 }));
 }
 
-export function phaseWindows(phaseDates: Partial<Record<string, string>>): PhaseWindow[] {
-  const starts = PHASE_KEYS.filter((k) => phaseDates[k]).map((k) => ({ key: k, start: phaseDates[k]! }));
-  starts.sort((a, b) => a.start.localeCompare(b.start));
-  const out: PhaseWindow[] = [];
-  starts.forEach((s, i) => {
-    const next = starts[i + 1];
-    const end = next ? addDays(next.start, -1) : phaseDates[END_KEY];
-    if (!end || end < s.start) return;
-    out.push({ key: s.key, label: labelOf(s.key), start: s.start, end, days: daysBetween(s.start, end) + 1 });
-  });
+/** First and last day covered by any window, or null when there are none. */
+export function windowsSpan(windows: readonly { start: string; end: string }[]): { start: string; end: string } | null {
+  if (!windows.length) return null;
+  let start = windows[0]!.start;
+  let end = windows[0]!.end;
+  for (const w of windows) {
+    if (w.start < start) start = w.start;
+    if (w.end > end) end = w.end;
+  }
+  return { start, end };
+}
+
+/** For each window, the labels of the other windows it shares at least one day with. */
+export function windowOverlaps(windows: readonly { id: string; label: string; start: string; end: string }[]): Map<string, string[]> {
+  const out = new Map<string, string[]>();
+  for (const w of windows) {
+    if (!w.start || !w.end || w.end < w.start) continue;
+    const others = windows.filter((o) => o !== w && o.start && o.end && o.end >= o.start && o.start <= w.end && w.start <= o.end).map((o) => o.label);
+    if (others.length) out.set(w.id, others);
+  }
   return out;
+}
+
+/** Windows sorted by start date, then end date; ties keep their order. */
+export function sortWindowsByStart<T extends { start: string; end: string }>(windows: readonly T[]): T[] {
+  return [...windows].sort((a, b) => a.start.localeCompare(b.start) || a.end.localeCompare(b.end));
 }
 
 export interface CrewInput {

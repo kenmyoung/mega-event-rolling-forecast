@@ -4,16 +4,17 @@
 // Everyone sees this screen at client rates only. Cost and margin stay on the
 // line screens, behind costs.view.
 
-import { and, eq, isNull, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { can, type PlanStatus, type Principal, phaseWindows, promoteTier, resolvePlanTiers } from '@rolling-forecast/domain';
-import { audit, type AuditAction } from '../audit.js';
+import { assumedDaily, can, canEditVenueDetails, chargedQuantity, cleanDaily, dailyTotal, engineCounts, type Daily, type PlanStatus, type Principal, promoteTier, resolvePlanTiers, rowDaysSchema, timelineWindows, type VenueWindow } from '@rolling-forecast/domain';
+import { audit, businessFields, type AuditAction } from '../audit.js';
 import { principalFor } from '../auth.js';
 import type { Db } from '../db/client.js';
-import { programs, quantityRows, users, venues } from '../db/schema.js';
+import { catalogItems, forecastLines, programs, quantityRows, users, venues } from '../db/schema.js';
 import { conflict, forbidden, HttpError, notFound } from '../http.js';
 import { clientRow, describeCodes, priced, rowFields, venueScope } from './lines.js';
+import { serializeVenue } from './venues.js';
 
 const versionBody = z.object({ version: z.number().int() });
 
@@ -39,6 +40,57 @@ export function venuePlanRoutes(app: FastifyInstance, db: Db) {
     return { order, tiers: resolvePlanTiers(order, (p?.venuePlanTiers ?? {}) as { submitted?: string; signedOff?: string }) };
   }
 
+  async function itemUnits(programId: string, codes: string[]) {
+    if (!codes.length) return new Map<string, { unit: string; minHireDays: number }>();
+    const items = await db
+      .select({ code: catalogItems.code, unit: catalogItems.unit, minHireDays: catalogItems.minHireDays })
+      .from(catalogItems)
+      .where(and(eq(catalogItems.programId, programId), isNull(catalogItems.deletedAt), inArray(catalogItems.code, codes)));
+    return new Map(items.map((i) => [i.code, { unit: i.unit, minHireDays: i.minHireDays }]));
+  }
+  // Equipment hired per unit (not per machine-day) is charged on the most units on site at once.
+  const perUnit = (item: { unit: string } | undefined) => !!item && item.unit !== 'machine-day';
+
+  // A row's quantity on each day. After client sign-off the days can still move,
+  // but the quantity the row is charged on must stay what the client approved.
+  app.put('/programs/:programId/venues/:venueId/plan/rows/:rowId/days', async (req) => {
+    const { programId, venueId, rowId } = req.params as { programId: string; venueId: string; rowId: string };
+    const who = await principalFor(db, req, programId);
+    if (!can(who, 'quantities.edit')) throw forbidden();
+    const venue = await requireVenue(programId, venueId, who);
+    const body = rowDaysSchema.parse(req.body);
+    const [found] = await db
+      .select({ row: quantityRows })
+      .from(quantityRows)
+      .innerJoin(forecastLines, eq(forecastLines.id, quantityRows.lineId))
+      .where(and(eq(quantityRows.id, rowId), eq(quantityRows.programId, programId), isNull(quantityRows.deletedAt), eq(forecastLines.venueId, venue.id), isNull(forecastLines.deletedAt)));
+    if (!found) throw notFound('Row not found');
+    const before = found.row;
+    if (before.discipline !== 'labor' && before.discipline !== 'equipment') throw new HttpError(400, 'Only labor and equipment rows are planned by day.');
+    const discipline = before.discipline;
+    const item = discipline === 'equipment' ? (await itemUnits(programId, [before.code])).get(before.code) : undefined;
+    const daily = cleanDaily(body.daily);
+    const next = engineCounts(discipline, daily, perUnit(item));
+    if (venue.planStatus === 'signed_off') {
+      const was = chargedQuantity(discipline, Number(before.count), Number(before.days), item);
+      const now = chargedQuantity(discipline, next.count, next.days, item);
+      if (Math.abs(was - now) > 1e-6) {
+        const what = discipline === 'labor' ? 'crew-days' : 'units charged';
+        throw conflict(`The client signed off ${+was.toFixed(2)} ${what} for this row; these days make ${+now.toFixed(2)}. Keep the total the same, or start a new plan version to change it.`);
+      }
+    }
+    return db.transaction(async (tx) => {
+      const [after] = await tx
+        .update(quantityRows)
+        .set({ daily, count: String(next.count), days: String(next.days), version: sql`${quantityRows.version} + 1`, updatedAt: new Date(), updatedBy: who.userId })
+        .where(and(eq(quantityRows.id, rowId), eq(quantityRows.version, body.version)))
+        .returning();
+      if (!after) throw conflict('This row was changed by someone else. Reload and try again.');
+      await audit(tx as Db, { programId, actorId: who.userId, entity: 'quantity_row', entityId: rowId, action: 'update', before: businessFields(before), after: businessFields(after) });
+      return { ...rowFields(after), total: dailyTotal(daily) };
+    });
+  });
+
   app.get('/programs/:programId/venues/:venueId/plan', async (req) => {
     const { programId, venueId } = req.params as { programId: string; venueId: string };
     const who = await principalFor(db, req, programId);
@@ -50,21 +102,33 @@ export function venuePlanRoutes(app: FastifyInstance, db: Db) {
     const lineById = new Map(lines.map((l) => [l.id, l]));
     const rows = stored.rows.filter((r) => lineById.has(r.lineId));
     const described = await describeCodes(db, programId, [...new Set(rows.map((r) => r.code))]);
-    const [by] = venue.planStatusBy ? await db.select({ name: users.displayName }).from(users).where(eq(users.id, venue.planStatusBy)) : [];
+    const nameOf = async (id: string | null) => (id ? ((await db.select({ name: users.displayName }).from(users).where(eq(users.id, id)))[0]?.name ?? null) : null);
+    const [statusBy, ownerName, installManagerName] = await Promise.all([nameOf(venue.planStatusBy), nameOf(venue.ownerId), nameOf(venue.installManagerId)]);
     const editable = can(who, 'quantities.edit');
+    const windows = venue.windows as VenueWindow[];
+    const timeline = timelineWindows(windows);
+    const units = await itemUnits(programId, [...new Set(rows.filter((r) => r.discipline === 'equipment').map((r) => r.code))]);
     return {
-      venue: {
-        id: venue.id, code: venue.code, name: venue.name, cluster: venue.cluster, phaseDates: venue.phaseDates, version: venue.version,
-        planStatus: venue.planStatus, planVersion: venue.planVersion, planStatusAt: venue.planStatusAt, planStatusByName: by?.name ?? null,
-      },
+      venue: { ...serializeVenue(venue), planStatusByName: statusBy, ownerName, installManagerName },
       tiers,
-      windows: phaseWindows(venue.phaseDates as Record<string, string>),
+      windows: timeline,
+      canEditDetails: canEditVenueDetails(who, venue),
+      // Windows are context, so they stay editable after sign-off; the plan says when they changed since.
+      windowsChangedSinceSignOff: venue.planStatus === 'signed_off' && !!venue.windowsUpdatedAt && !!venue.planStatusAt && venue.windowsUpdatedAt > venue.planStatusAt,
       canEdit: editable && venue.planStatus !== 'signed_off',
+      // Days stay editable after sign-off; the totals the client approved hold.
+      canEditDays: editable,
       canChangeStatus: editable && tiers !== null,
       lines: lines.map((l) => ({ id: l.id, code: l.code, workstream: l.workstream, category: l.category, subcategory: l.subcategory })),
       rows: rows.map((r) => {
         const l = lineById.get(r.lineId)!;
-        return { ...rowFields(r), lineId: l.id, lineCode: l.code, description: described.get(r.code)?.description ?? '', unit: described.get(r.code)?.unit ?? '', ...clientRow(pricedRow.get(r.id)) };
+        const fields = rowFields(r);
+        // Labor and equipment show by day: the days entered, or until then the old front-loaded spread, marked as assumed.
+        const byDay = r.discipline === 'print' ? null : ((r.daily as Daily | null) ?? assumedDaily({ discipline: r.discipline, count: Number(r.count), days: Number(r.days), phase: r.phase }, timeline));
+        return {
+          ...fields, lineId: l.id, lineCode: l.code, description: described.get(r.code)?.description ?? '', unit: described.get(r.code)?.unit ?? '', ...clientRow(pricedRow.get(r.id)),
+          ...(r.discipline === 'print' ? {} : { byDay, spreadAssumed: !r.daily && !!byDay, chargedOnPeak: r.discipline === 'equipment' && perUnit(units.get(r.code)) }),
+        };
       }),
     };
   });

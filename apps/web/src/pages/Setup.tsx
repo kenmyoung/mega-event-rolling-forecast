@@ -2,9 +2,9 @@
 // and their roles, and the tiers that drive confidence bands. Each tab shows
 // only to roles that can change it. The tab lives in the URL (?tab=…).
 
-import { ROLE_LABELS, ROLES, REFERENCE_LISTS, type Role } from '@rolling-forecast/domain';
+import { ROLE_LABELS, ROLES, REFERENCE_LISTS, windowsSpan, type Role } from '@rolling-forecast/domain';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useNavigate } from '@tanstack/react-router';
+import { Link, useNavigate } from '@tanstack/react-router';
 import { useId, useState, type ReactNode } from 'react';
 import { api, type Band, type Member, type Person, type Program, type ReferenceItem, type Venue } from '../api';
 import { DeleteWithReason } from '../components/LineEditing';
@@ -12,9 +12,10 @@ import { useProgram } from '../components/Shell';
 import { UnsavedNote, UnsavedScope, useDiscardGuard, useUnsavedChanges } from '../components/Unsaved';
 import { ErrorBox, Skeletons } from '../components/ui';
 import { date } from '../format';
-import { FORECAST_KEYS, useReference, useVenues } from '../queries';
+import { FORECAST_KEYS, useMembers, useReference, useVenues } from '../queries';
 import { setupRoute, type SetupTab } from '../router';
-import { PHASES, phaseOrderError, rowsToBands, toRows, type BandRow } from '../setup-rules';
+import { rowsToBands, toRows, type BandRow } from '../setup-rules';
+import { PersonPicker } from '../components/PersonPicker';
 
 const TABS: { key: SetupTab; label: string; cap: string }[] = [
   { key: 'venues', label: 'Venues', cap: 'venues.manage' },
@@ -61,7 +62,6 @@ export function SetupPage() {
   );
 }
 
-const useMembers = (programId: string) => useQuery({ queryKey: ['members', programId], queryFn: () => api<Member[]>(`/programs/${programId}/members`) });
 
 function Field({ label, hint, wide, children }: { label: string; hint?: string; wide?: boolean; children: (id: string) => ReactNode }) {
   const id = useId();
@@ -86,11 +86,11 @@ function VenuesTab() {
   const qc = useQueryClient();
   if (venues.error) return <ErrorBox error={venues.error} />;
   if (!venues.data) return <Skeletons count={1} />;
-  const name = (id: string | null) => members.data?.find((m) => m.userId === id)?.displayName ?? '';
+  const name = (id: string | null) => members.data?.find((m) => m.userId === id)?.displayName;
+  const person = (id: string | null) => name(id) ?? <span className="muted">Nobody yet</span>;
   const span = (v: Venue) => {
-    const s = v.phaseDates.exclusiveUseStart ?? v.phaseDates.installStart;
-    const e = v.phaseDates.derigEnd;
-    return s && e ? `${date(s)} – ${date(e)}` : s ? `From ${date(s)}` : 'Not set';
+    const s = windowsSpan(v.windows);
+    return s ? `${date(s.start)} – ${date(s.end)}` : <span className="muted">No windows yet</span>;
   };
   return (
     <UnsavedScope scope={edit.scope}>
@@ -103,6 +103,9 @@ function VenuesTab() {
           </button>
         )}
       </div>
+      <p className="hint" style={{ marginTop: 0 }}>
+        Create each venue and name its Venue Owner. The owner keeps the address, contact, Install Manager and windows on the venue’s page in Venue plans.
+      </p>
       {editing === 'new' && <VenueForm members={members.data ?? []} onDone={() => setEditing(null)} />}
       {!venues.data.length && editing !== 'new' ? (
         <p className="empty">No venues yet. Add the first one to start planning.</p>
@@ -113,10 +116,9 @@ function VenuesTab() {
               <tr>
                 <th>Code</th>
                 <th>Name</th>
-                <th>Cluster</th>
-                <th>Cluster manager</th>
-                <th>Installation manager</th>
-                <th>On site</th>
+                <th>Venue Owner</th>
+                <th>Install Manager</th>
+                <th>Windows</th>
                 <th />
               </tr>
             </thead>
@@ -124,13 +126,13 @@ function VenuesTab() {
               {venues.data.map((v) =>
                 editing === v.id ? (
                   <tr key={v.id}>
-                    <td colSpan={7}>
+                    <td colSpan={6}>
                       <VenueForm venue={v} members={members.data ?? []} onDone={() => setEditing(null)} />
                     </td>
                   </tr>
                 ) : removing?.id === v.id ? (
                   <tr key={v.id}>
-                    <td colSpan={7}>
+                    <td colSpan={6}>
                       <DeleteWithReason
                         what={`venue ${v.code}`}
                         path={`/programs/${programId}/venues/${v.id}`}
@@ -147,13 +149,19 @@ function VenuesTab() {
                   <tr key={v.id}>
                     <td className="mono">{v.code}</td>
                     <td>
-                      {v.name}
+                      {v.isShared ? (
+                        v.name
+                      ) : (
+                        <Link to="/p/$programId/venues/$venueId" params={{ programId, venueId: v.id }}>
+                          {v.name}
+                        </Link>
+                      )}
                       {v.isShared && <span className="chip"> Shared</span>}
+                      {v.city && <div className="hint">{v.city}</div>}
                     </td>
-                    <td>{v.cluster}</td>
-                    <td>{name(v.clusterManagerId)}</td>
-                    <td>{name(v.installationManagerId)}</td>
-                    <td>{span(v)}</td>
+                    <td>{v.isShared ? '' : person(v.ownerId)}</td>
+                    <td>{v.isShared ? '' : person(v.installManagerId)}</td>
+                    <td>{v.isShared ? '' : span(v)}</td>
                     <td style={{ whiteSpace: 'nowrap', textAlign: 'right' }}>
                       <button type="button" className="btn small" onClick={() => void edit.guard(() => (setEditing(v.id), setRemoving(null)))} aria-label={`Edit ${v.name}`}>
                         Edit
@@ -180,27 +188,13 @@ function VenueForm({ venue, members, onDone }: { venue?: Venue; members: Member[
   const [f, setF] = useState({
     code: venue?.code ?? '',
     name: venue?.name ?? '',
-    cluster: venue?.cluster ?? '',
     isShared: venue?.isShared ?? false,
-    clusterManagerId: venue?.clusterManagerId ?? '',
-    installationManagerId: venue?.installationManagerId ?? '',
+    ownerId: venue?.ownerId ?? '',
   });
-  const [dates, setDates] = useState<Record<string, string>>({ ...(venue?.phaseDates ?? {}) });
-  const { dirty } = useUnsavedChanges({ f, dates });
-  const people = [...new Map(members.map((m) => [m.userId, m])).values()].sort((a, b) => a.displayName.localeCompare(b.displayName));
-  const withRole = (role: string) => people.filter((p) => members.some((m) => m.userId === p.userId && m.role === role));
-  const orderError = phaseOrderError(dates);
+  const { dirty } = useUnsavedChanges({ f });
   const save = useMutation({
     mutationFn: () => {
-      const body = {
-        code: f.code.trim(),
-        name: f.name.trim(),
-        cluster: f.cluster.trim(),
-        isShared: f.isShared,
-        clusterManagerId: f.clusterManagerId || null,
-        installationManagerId: f.installationManagerId || null,
-        phaseDates: Object.fromEntries(Object.entries(dates).filter(([, v]) => v)),
-      };
+      const body = { code: f.code.trim(), name: f.name.trim(), isShared: f.isShared, ownerId: f.isShared ? null : f.ownerId || null };
       return venue
         ? api(`/programs/${programId}/venues/${venue.id}`, { method: 'PATCH', body: { ...body, version: venue.version } })
         : api(`/programs/${programId}/venues`, { method: 'POST', body });
@@ -210,40 +204,13 @@ function VenueForm({ venue, members, onDone }: { venue?: Venue; members: Member[
       onDone();
     },
   });
-  const managerSelect = (key: 'clusterManagerId' | 'installationManagerId', role: string) => (id: string) => {
-    const preferred = withRole(role);
-    const others = people.filter((p) => !preferred.includes(p));
-    return (
-      <select id={id} value={f[key]} onChange={(e) => setF({ ...f, [key]: e.target.value })}>
-        <option value="">Nobody yet</option>
-        {preferred.length > 0 && (
-          <optgroup label={ROLE_LABELS[role as Role]}>
-            {preferred.map((p) => (
-              <option key={p.userId} value={p.userId}>
-                {p.displayName}
-              </option>
-            ))}
-          </optgroup>
-        )}
-        {others.length > 0 && (
-          <optgroup label="Other team members">
-            {others.map((p) => (
-              <option key={p.userId} value={p.userId}>
-                {p.displayName}
-              </option>
-            ))}
-          </optgroup>
-        )}
-      </select>
-    );
-  };
   return (
     <form
       className="inline-form"
       aria-label={venue ? `Edit ${venue.name}` : 'New venue'}
       onSubmit={(e) => {
         e.preventDefault();
-        if (!orderError) save.mutate();
+        save.mutate();
       }}
     >
       <div className="form-grid">
@@ -251,31 +218,18 @@ function VenueForm({ venue, members, onDone }: { venue?: Venue; members: Member[
         <Field label="Name" wide>
           {(id) => <input id={id} value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} required maxLength={200} />}
         </Field>
-        <Field label="Cluster">{(id) => <input id={id} value={f.cluster} onChange={(e) => setF({ ...f, cluster: e.target.value })} maxLength={100} />}</Field>
-        <Field label="Cluster manager">{managerSelect('clusterManagerId', 'venue_cluster_manager')}</Field>
-        <Field label="Installation manager">{managerSelect('installationManagerId', 'installation_manager')}</Field>
+        {!f.isShared && (
+          <Field label="Venue Owner" hint="Anyone on the team. They keep this venue’s details and windows.">
+            {(id) => <PersonPicker id={id} value={f.ownerId} onChange={(ownerId) => setF({ ...f, ownerId })} members={members} preferRole="venue_cluster_manager" />}
+          </Field>
+        )}
         <label className="form-check">
-          <input type="checkbox" checked={f.isShared} onChange={(e) => setF({ ...f, isShared: e.target.checked })} /> Shared venue
+          <input type="checkbox" checked={f.isShared} onChange={(e) => setF({ ...f, isShared: e.target.checked })} /> Shared venue (holds program-wide lines)
         </label>
       </div>
-      <h3 className="mini-head" style={{ marginTop: 16 }}>
-        Phase dates
-      </h3>
-      <div className="form-grid">
-        {PHASES.map((p) => (
-          <Field key={p.key} label={p.label}>
-            {(id) => <input id={id} type="date" value={dates[p.key] ?? ''} onChange={(e) => setDates({ ...dates, [p.key]: e.target.value })} aria-invalid={!!orderError || undefined} />}
-          </Field>
-        ))}
-      </div>
-      {orderError && (
-        <p className="hint risk-text" role="alert">
-          {orderError}.
-        </p>
-      )}
       {save.error && <ErrorBox error={save.error} />}
       <div className="action-bar" style={{ marginTop: 12 }}>
-        <button type="submit" className="btn primary small" disabled={save.isPending || !f.code.trim() || !f.name.trim() || !!orderError}>
+        <button type="submit" className="btn primary small" disabled={save.isPending || !f.code.trim() || !f.name.trim()}>
           {save.isPending ? 'Saving…' : venue ? 'Save venue' : 'Add venue'}
         </button>
         <button type="button" className="btn small" onClick={onDone}>

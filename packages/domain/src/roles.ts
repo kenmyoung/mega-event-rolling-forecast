@@ -18,8 +18,8 @@ export const ROLE_LABELS: Record<Role, string> = {
   program_director: 'Program Director',
   finance_lead: 'Finance / Commercial lead',
   area_manager: 'Production / Install / Logistics manager',
-  venue_cluster_manager: 'Venue Cluster Manager',
-  installation_manager: 'Installation Manager',
+  venue_cluster_manager: 'Venue Owner',
+  installation_manager: 'Install Manager',
   executive_viewer: 'Executive viewer',
   hr: 'HR',
 };
@@ -110,4 +110,12 @@ export function isVenueScoped(p: Principal): boolean {
   // HR works only on the team plan. Scoping it like a venue role with no venues
   // keeps forecast lines, and the client rates on them, out of its reads.
   return p.roles.every((r) => VENUE_ROLES.has(r) || r === 'hr');
+}
+
+/**
+ * A venue's details and windows can be kept by whoever is named as its Venue
+ * Owner, whatever their role, and by anyone who manages venues.
+ */
+export function canEditVenueDetails(p: Principal, venue: { ownerId: string | null }): boolean {
+  return can(p, 'venues.manage') || (venue.ownerId !== null && venue.ownerId === p.userId);
 }

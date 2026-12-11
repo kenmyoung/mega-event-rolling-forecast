@@ -1,18 +1,23 @@
 // One venue's plan: where it stands with the client, its totals, a
-// day-by-day crew timeline across the venue's phases, and the quantities,
+// venue's details and windows, the plan by day across the windows,
+// and the quantities,
 // editable while the plan is open. Everything here is at client rates.
 
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
+import { windowFor, windowsSpan } from '@rolling-forecast/domain';
 import { useMemo, useState } from 'react';
 import { api, type PlanRow, type VenuePlan } from '../api';
 import { useProgram } from '../components/Shell';
+import { VenueDetailsCard, WindowsCard } from '../components/VenueDetails';
 import { ErrorBox, Kpi, Skeletons } from '../components/ui';
 import { date, money, number, rateStatusLabel } from '../format';
 import { FORECAST_KEYS, useVenuePlan } from '../queries';
 import { QtyInput } from '../components/QtyInput';
 import { venuePlanRoute } from '../router';
-import { buildTimeline, planTotals, STATUS_STEPS, statusLabel, type Timeline } from '../venue-plan-view';
+import { planTotals, STATUS_STEPS, statusLabel } from '../venue-plan-view';
+import { onSite } from '../day-plan';
+import { DayPlanCard } from '../components/DayPlan';
 
 
 export function VenuePlanPage() {
@@ -21,12 +26,20 @@ export function VenuePlanPage() {
   const q = useVenuePlan(programId, venueId, preview);
   const cur = program?.currency ?? 'USD';
   const plan = q.data;
-  const timeline = useMemo(() => (plan ? buildTimeline(plan.rows, plan.windows) : null), [plan]);
+  const crewPeak = useMemo(() => {
+    if (!plan) return { crew: 0, day: null as string | null };
+    const labor = plan.rows.filter((r) => r.discipline === 'labor').map((r) => r.byDay);
+    const days = [...new Set(labor.flatMap((d) => Object.keys(d ?? {})))].sort();
+    const crew = onSite(labor, days);
+    const max = Math.max(0, ...crew);
+    return { crew: max, day: max > 0 ? days.at(crew.indexOf(max)) ?? null : null };
+  }, [plan]);
 
   if (q.error) return <ErrorBox error={q.error} />;
-  if (!plan || !timeline) return <Skeletons />;
+  if (!plan) return <Skeletons />;
 
   const totals = planTotals(plan.rows);
+  const span = windowsSpan(plan.windows);
   const back = preview ? { preview: true } : {};
 
   return (
@@ -45,21 +58,25 @@ export function VenuePlanPage() {
         <div className="page-head">
           <h1 style={{ fontSize: 26 }}>{plan.venue.name} venue plan</h1>
           <span className="hint">
-            {[plan.venue.cluster && `${plan.venue.cluster} cluster`, `Plan version ${plan.venue.planVersion}`, plan.windows.length ? `${date(plan.windows[0]!.start)} to ${date(plan.windows.at(-1)!.end)}` : null].filter(Boolean).join(' · ')}
+            {[plan.venue.city, plan.venue.cluster && `${plan.venue.cluster} cluster`, `Plan version ${plan.venue.planVersion}`, span ? `${date(span.start)} to ${date(span.end)}` : null].filter(Boolean).join(' · ')}
           </span>
         </div>
       </div>
 
       <StatusCard plan={plan} programId={programId} />
 
+      <VenueDetailsCard plan={plan} programId={programId} />
+
       <section aria-label="Plan totals" className="grid-4">
         <Kpi label="Plan value at client rates" value={money(totals.value, cur)} note={`${plan.lines.length} forecast ${plan.lines.length === 1 ? 'line' : 'lines'}`} />
         <Kpi label="Labor man-days" value={number(totals.manDays)} note="Crew × days, all labor rows" />
-        <Kpi label="Peak crew on site" value={number(timeline.peak.crew)} note={timeline.peak.day ? `On ${date(timeline.peak.day)}` : 'No labor scheduled'} />
+        <Kpi label="Peak crew on site" value={number(crewPeak.crew)} note={crewPeak.day ? `On ${date(crewPeak.day)}` : 'No labor planned by day'} />
         <Kpi label="Rows mapped to forecast" value={number(totals.rows)} note="Every row feeds a forecast line" />
       </section>
 
-      <TimelineCard timeline={timeline} windows={plan.windows} />
+      <WindowsCard plan={plan} programId={programId} />
+
+      <DayPlanCard plan={plan} programId={programId} />
 
       <QuantitiesCard plan={plan} programId={programId} cur={cur} />
     </>
@@ -142,87 +159,12 @@ function StatusCard({ plan, programId }: { plan: VenuePlan; programId: string })
   );
 }
 
-// -------------------------------------------------------------- timeline
-
-const COL = 18;
-
-function TimelineCard({ timeline, windows }: { timeline: Timeline; windows: VenuePlan['windows'] }) {
-  const { days, bars, crew, peak, unscheduled } = timeline;
-  if (!windows.length) {
-    return (
-      <section className="card">
-        <h2>Crew on site by day</h2>
-        <div className="empty">This venue has no phase dates yet, so its labor cannot be placed on a timeline.</div>
-      </section>
-    );
-  }
-  const cols = `var(--tl-label) repeat(${days.length}, ${COL}px)`;
-  const max = Math.max(1, peak.crew);
-  return (
-    <section className="card" aria-label="Crew on site by day">
-      <div className="card-head">
-        <h2>Crew on site by day</h2>
-        <span className="hint">Each labor row starts on the first day of its phase. Sundays are shaded.</span>
-      </div>
-      <div className="table-wrap">
-        <div className="tl" style={{ gridTemplateColumns: cols, minWidth: `calc(var(--tl-label) + ${days.length * COL}px)` }}>
-          <span className="tl-label" />
-          {windows.map((w, i) => (
-            <span key={w.key} className={`tl-phase p${i % 4}`} style={{ gridColumn: `span ${w.days}` }} title={`${w.label}: ${date(w.start)} to ${date(w.end)}`}>
-              {w.days * COL >= 60 ? w.label : ''}
-            </span>
-          ))}
-          <span className="tl-label hint">Day</span>
-          {days.map((d) => (
-            <span key={d.date} className={`tl-day${d.sunday ? ' sun' : ''}`} title={date(d.date)}>
-              {Number(d.date.slice(8))}
-            </span>
-          ))}
-          {bars.map((b) => (
-            <BarRow key={b.row.id} bar={b} days={days} />
-          ))}
-          <span className="tl-label">
-            <strong>Crew on site</strong>
-          </span>
-          {crew.map((c, i) => (
-            <span key={days[i]!.date} className={`tl-crew${days[i]!.sunday ? ' sun' : ''}`} title={`${date(days[i]!.date)}: ${c} crew`}>
-              <span style={{ height: `${(c / max) * 100}%` }} className={c === peak.crew && c > 0 ? 'peak' : ''} />
-            </span>
-          ))}
-        </div>
-      </div>
-      {unscheduled.length > 0 && (
-        <p className="small">
-          Not on the timeline (phase has no dates): {unscheduled.map((r) => `${r.description || r.code} (${r.phase || 'no phase'})`).join(', ')}.
-        </p>
-      )}
-    </section>
-  );
-}
-
-function BarRow({ bar, days }: { bar: Timeline['bars'][number]; days: Timeline['days'] }) {
-  const r = bar.row;
-  return (
-    <>
-      <span className="tl-label" title={`${r.lineCode} · ${r.code}`}>
-        {r.description || r.code}
-        <span className="hint"> · {r.phase}</span>
-      </span>
-      {bar.start > 0 && <span style={{ gridColumn: `span ${bar.start}` }} />}
-      <span className="tl-bar" style={{ gridColumn: `span ${Math.max(1, bar.length)}` }} title={`${r.crew} crew × ${r.days} days`}>
-        {bar.length * COL >= 40 ? `${number(r.crew ?? 0, 1)} crew` : ''}
-      </span>
-      {bar.overflow > 0 && (
-        <span className="tl-over" style={{ gridColumn: `span ${Math.max(1, days.length - bar.start - bar.length)}` }}>
-          +{bar.overflow} d past phase end
-        </span>
-      )}
-      {bar.overflow === 0 && days.length - bar.start - bar.length > 0 && <span style={{ gridColumn: `span ${days.length - bar.start - bar.length}` }} />}
-    </>
-  );
-}
-
 // ------------------------------------------------------------ quantities
+
+function phaseWindowTitle(phase: string, windows: VenuePlan['windows']): string {
+  const w = windowFor(phase, windows);
+  return w ? `${w.label}, ${date(w.start)} to ${date(w.end)}` : 'No window with this name at this venue';
+}
 
 const DISCIPLINE = { labor: 'Labor', equipment: 'Equipment', print: 'Print' } as const;
 
@@ -286,7 +228,7 @@ function QtyRow({ row, plan, programId, cur }: { row: PlanRow; plan: VenuePlan; 
         {row.description || row.code}
         <div className="hint">
           {row.code}
-          {row.phase ? ` · ${row.phase}` : ''}
+          {row.phase ? <> · <span title={phaseWindowTitle(row.phase, plan.windows)}>{row.phase}</span></> : ''}
           {row.discipline === 'labor' && row.billable === false ? ' · not billable' : ''}
         </div>
       </td>
@@ -296,6 +238,12 @@ function QtyRow({ row, plan, programId, cur }: { row: PlanRow; plan: VenuePlan; 
         </Link>
       </td>
       <td>
+        {row.daily ? (
+          <div>
+            <strong>{number(Object.values(row.daily).reduce((s, v) => s + v, 0), 1)}</strong> {row.discipline === 'labor' ? 'crew-days' : 'unit-days'}
+            <div className="hint">Planned by day{Object.keys(row.daily).length ? `, ${date(Object.keys(row.daily).sort()[0]!)} to ${date(Object.keys(row.daily).sort().at(-1)!)}` : ''}</div>
+          </div>
+        ) : (
         <div className="qty">
           {fields.map((f, i) => (
             <span key={f.key} style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
@@ -304,6 +252,7 @@ function QtyRow({ row, plan, programId, cur }: { row: PlanRow; plan: VenuePlan; 
             </span>
           ))}
         </div>
+        )}
       </td>
       <td>
         <span className="chip">{row.tier}</span>
