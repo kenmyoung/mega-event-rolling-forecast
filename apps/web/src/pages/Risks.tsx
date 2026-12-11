@@ -6,6 +6,7 @@ import { Link } from '@tanstack/react-router';
 import { useState, type ReactNode } from 'react';
 import { api, type Contingency, type Drawdown, type RiskRow } from '../api';
 import { useProgram } from '../components/Shell';
+import { UnsavedNote, UnsavedScope, useDiscardGuard, useUnsavedChanges } from '../components/Unsaved';
 import { ErrorBox, Kpi, Skeletons } from '../components/ui';
 import { date, money, number, pct } from '../format';
 import { RISK_KEYS, useContingency, useDrawdowns, useLines, useRisks } from '../queries';
@@ -123,23 +124,25 @@ const toForm = (r?: RiskRow): RiskForm =>
 function Register({ risks, programId, cur, canManage }: { risks: RiskRow[]; programId: string; cur: string; canManage: boolean }) {
   const [editing, setEditing] = useState<string | null>(null);
   const [show, setShow] = useState<'open' | 'all'>('open');
+  const edit = useDiscardGuard();
   const shown = show === 'open' ? risks.filter((r) => r.status !== 'Closed') : risks;
   const m = (v: number) => money(v, cur);
   return (
+    <UnsavedScope scope={edit.scope}>
     <section className="card flush" aria-label="Risk register">
       <div className="card-head" style={{ padding: '18px 20px 0' }}>
         <h2>Risk register</h2>
         <div className="actions">
           <div role="tablist" aria-label="Show" className="tabs" style={{ minWidth: 260 }}>
-            <button type="button" role="tab" aria-selected={show === 'open'} onClick={() => setShow('open')}>
+            <button type="button" role="tab" aria-selected={show === 'open'} onClick={() => void edit.guard(() => setShow('open'))}>
               Open and occurred
             </button>
-            <button type="button" role="tab" aria-selected={show === 'all'} onClick={() => setShow('all')}>
+            <button type="button" role="tab" aria-selected={show === 'all'} onClick={() => void edit.guard(() => setShow('all'))}>
               All
             </button>
           </div>
           {canManage && editing !== 'new' && (
-            <button type="button" className="btn primary small" onClick={() => setEditing('new')}>
+            <button type="button" className="btn primary small" onClick={() => void edit.guard(() => setEditing('new'))}>
               Add risk
             </button>
           )}
@@ -215,7 +218,7 @@ function Register({ risks, programId, cur, canManage }: { risks: RiskRow[]; prog
                     </td>
                     {canManage && (
                       <td>
-                        <button type="button" className="btn small" onClick={() => setEditing(r.id)} aria-label={`Edit ${r.title}`}>
+                        <button type="button" className="btn small" onClick={() => void edit.guard(() => setEditing(r.id))} aria-label={`Edit ${r.title}`}>
                           Edit
                         </button>
                       </td>
@@ -228,6 +231,7 @@ function Register({ risks, programId, cur, canManage }: { risks: RiskRow[]; prog
         </div>
       )}
     </section>
+    </UnsavedScope>
   );
 }
 
@@ -246,6 +250,7 @@ function RiskEditor({ programId, risk, onDone }: { programId: string; risk?: Ris
   const refresh = useRefresh();
   const [f, setF] = useState<RiskForm>(() => toForm(risk));
   const set = (p: Partial<RiskForm>) => setF((x) => ({ ...x, ...p }));
+  const { dirty } = useUnsavedChanges(f);
   const n = (s: string) => Number(s.replace(/[, ]/g, ''));
   const pertPreview = [f.min, f.mostLikely, f.max].every((v) => v.trim() !== '') ? (n(f.min) + 4 * n(f.mostLikely) + n(f.max)) / 6 : null;
   const save = useMutation({
@@ -334,6 +339,7 @@ function RiskEditor({ programId, risk, onDone }: { programId: string; risk?: Ris
         <button type="button" className="btn small" onClick={onDone}>
           Cancel
         </button>
+        <UnsavedNote dirty={dirty} />
       </div>
     </form>
   );
@@ -396,6 +402,7 @@ function DrawRow({ d, programId, cur }: { d: Drawdown; programId: string; cur: s
     mutationFn: (step: 'approve' | 'reject') => api(`/programs/${programId}/drawdowns/${d.id}/${step}`, { method: 'POST', body: { version: d.version, note } }),
     onSuccess: () => refresh(),
   });
+  useUnsavedChanges(note.trim(), { baseline: '', enabled: d.canDecide && !decide.isSuccess });
   return (
     <>
       <tr>
@@ -455,6 +462,7 @@ function DrawdownForm({ programId, risks, threshold, cur, onDone }: { programId:
   const [amount, setAmount] = useState('');
   const [when, setWhen] = useState(new Date().toISOString().slice(0, 10));
   const [note, setNote] = useState('');
+  const { dirty } = useUnsavedChanges({ riskId, lineId, amount, when, note });
   const value = Number(amount.replace(/[, ]/g, ''));
   const save = useMutation({
     mutationFn: () => api<Drawdown>(`/programs/${programId}/drawdowns`, { method: 'POST', body: { riskId, lineId, amount: value, date: when, note } }),
@@ -523,6 +531,7 @@ function DrawdownForm({ programId, risks, threshold, cur, onDone }: { programId:
         <button type="button" className="btn small" onClick={onDone}>
           Cancel
         </button>
+        <UnsavedNote dirty={dirty} />
       </div>
     </form>
   );

@@ -3,6 +3,7 @@
 
 import { createRootRoute, createRoute, createRouter, Navigate, Outlet } from '@tanstack/react-router';
 import { Shell, useProgram } from './components/Shell';
+import { UnsavedChangesProvider } from './components/Unsaved';
 import { AssumptionsPage } from './pages/Assumptions';
 import { CockpitPage } from './pages/Cockpit';
 import { LineDetailPage } from './pages/LineDetail';
@@ -31,7 +32,13 @@ export interface LinesSearch extends ProgramSearch {
   q?: string;
 }
 
-const rootRoute = createRootRoute({ component: () => <Outlet /> });
+const rootRoute = createRootRoute({
+  component: () => (
+    <UnsavedChangesProvider>
+      <Outlet />
+    </UnsavedChangesProvider>
+  ),
+});
 
 const signInRoute = createRoute({ getParentRoute: () => rootRoute, path: '/sign-in', component: SignInPage });
 const indexRoute = createRoute({ getParentRoute: () => rootRoute, path: '/', component: ProgramPicker });

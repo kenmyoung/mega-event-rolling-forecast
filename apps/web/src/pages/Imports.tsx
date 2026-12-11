@@ -5,6 +5,7 @@
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate } from '@tanstack/react-router';
+import { UnsavedNote, useUnsavedChanges } from '../components/Unsaved';
 import { useEffect, useId, useMemo, useState } from 'react';
 import { api, ApiError, upload, type ImportDetail, type ImportKind, type ImportSummary, type LogEntry, type RecordField, type RecordMapping, type SheetInfo } from '../api';
 import { useProgram } from '../components/Shell';
@@ -97,7 +98,7 @@ function NewImport({ programId, kinds }: { programId: string; kinds: ImportKind[
     },
     onSuccess: async (row) => {
       await qc.invalidateQueries({ queryKey: ['imports', programId] });
-      await navigate({ to: '/p/$programId/imports', params: { programId }, search: { import: row.id } });
+      await navigate({ to: '/p/$programId/imports', params: { programId }, search: { import: row.id }, ignoreBlocker: true });
     },
   });
   const csvOk = kind !== 'rate_card';
@@ -227,7 +228,7 @@ function Workspace({ programId, importId }: { programId: string; importId: strin
     mutationFn: () => api<ImportSummary>(`/programs/${programId}/imports/${importId}/discard`, { method: 'POST' }),
     onSuccess: async () => {
       await qc.invalidateQueries({ queryKey: ['imports', programId] });
-      await navigate({ to: '/p/$programId/imports', params: { programId }, search: {} });
+      await navigate({ to: '/p/$programId/imports', params: { programId }, search: {}, ignoreBlocker: true });
     },
   });
 
@@ -307,6 +308,8 @@ function Workspace({ programId, importId }: { programId: string; importId: strin
 function RecordMapper({ detail, onPreview, pending }: { detail: ImportDetail; onPreview: (body: unknown) => void; pending: boolean }) {
   const fields = detail.fields ?? [];
   const [m, setM] = useState<RecordMapping>(() => startingMapping(detail.sheets, fields, detail.mapping));
+  // Previewing stores the mapping with the import, so it counts as saved.
+  const { dirty, markSaved } = useUnsavedChanges(m);
   const sheet = detail.sheets.find((s) => s.name === m.sheet);
   const missing = missingFields(m, fields);
   const ids = { sheet: useId(), header: useId() };
@@ -363,9 +366,10 @@ function RecordMapper({ detail, onPreview, pending }: { detail: ImportDetail; on
       </div>
       {sheet && <SheetSample sheet={sheet} headerRow={m.headerRow} />}
       <div className="action-bar" style={{ marginTop: 16 }}>
-        <button type="button" className="btn primary small" disabled={!!missing.length || pending || !sheet} onClick={() => onPreview(recordPreviewBody(m))}>
+        <button type="button" className="btn primary small" disabled={!!missing.length || pending || !sheet} onClick={() => (markSaved(), onPreview(recordPreviewBody(m)))}>
           {pending ? 'Checking…' : detail.status === 'previewed' ? 'Preview again' : 'Preview changes'}
         </button>
+        <UnsavedNote dirty={dirty} />
         {!!missing.length && <span className="hint">Still needed: {missing.map(label).join(', ')}</span>}
       </div>
     </section>
@@ -460,6 +464,8 @@ function RateCardMapper({ detail, onPreview, pending }: { detail: ImportDetail; 
   const [parseError, setParseError] = useState('');
   const id = useId();
   useEffect(() => setText(initial), [initial]);
+  // Previewing stores the mapping, which comes back as the new starting text.
+  const { dirty } = useUnsavedChanges(text, { baseline: initial });
 
   function submit() {
     try {
@@ -495,6 +501,7 @@ function RateCardMapper({ detail, onPreview, pending }: { detail: ImportDetail; 
             <button type="button" className="btn small" onClick={() => setText(initial)} disabled={text === initial}>
               Reset
             </button>
+            <UnsavedNote dirty={dirty} />
           </div>
         </div>
         <div>

@@ -9,6 +9,7 @@ import { useId, useState, type ReactNode } from 'react';
 import { api, type Band, type Member, type Person, type Program, type ReferenceItem, type Venue } from '../api';
 import { DeleteWithReason } from '../components/LineEditing';
 import { useProgram } from '../components/Shell';
+import { UnsavedNote, UnsavedScope, useDiscardGuard, useUnsavedChanges } from '../components/Unsaved';
 import { ErrorBox, Skeletons } from '../components/ui';
 import { date } from '../format';
 import { FORECAST_KEYS, useReference, useVenues } from '../queries';
@@ -81,6 +82,7 @@ function VenuesTab() {
   const members = useMembers(programId);
   const [editing, setEditing] = useState<string | null>(null);
   const [removing, setRemoving] = useState<Venue | null>(null);
+  const edit = useDiscardGuard();
   const qc = useQueryClient();
   if (venues.error) return <ErrorBox error={venues.error} />;
   if (!venues.data) return <Skeletons count={1} />;
@@ -91,11 +93,12 @@ function VenuesTab() {
     return s && e ? `${date(s)} – ${date(e)}` : s ? `From ${date(s)}` : 'Not set';
   };
   return (
+    <UnsavedScope scope={edit.scope}>
     <section className="card" aria-label="Venues">
       <div className="card-head">
         <h2>Venues</h2>
         {editing !== 'new' && (
-          <button type="button" className="btn primary small" onClick={() => setEditing('new')}>
+          <button type="button" className="btn primary small" onClick={() => void edit.guard(() => (setEditing('new'), setRemoving(null)))}>
             Add venue
           </button>
         )}
@@ -152,10 +155,10 @@ function VenuesTab() {
                     <td>{name(v.installationManagerId)}</td>
                     <td>{span(v)}</td>
                     <td style={{ whiteSpace: 'nowrap', textAlign: 'right' }}>
-                      <button type="button" className="btn small" onClick={() => setEditing(v.id)} aria-label={`Edit ${v.name}`}>
+                      <button type="button" className="btn small" onClick={() => void edit.guard(() => (setEditing(v.id), setRemoving(null)))} aria-label={`Edit ${v.name}`}>
                         Edit
                       </button>{' '}
-                      <button type="button" className="icon-btn" onClick={() => setRemoving(v)} aria-label={`Remove ${v.name}`} title="Remove">
+                      <button type="button" className="icon-btn" onClick={() => void edit.guard(() => (setRemoving(v), setEditing(null)))} aria-label={`Remove ${v.name}`} title="Remove">
                         ×
                       </button>
                     </td>
@@ -167,6 +170,7 @@ function VenuesTab() {
         </div>
       )}
     </section>
+    </UnsavedScope>
   );
 }
 
@@ -182,6 +186,7 @@ function VenueForm({ venue, members, onDone }: { venue?: Venue; members: Member[
     installationManagerId: venue?.installationManagerId ?? '',
   });
   const [dates, setDates] = useState<Record<string, string>>({ ...(venue?.phaseDates ?? {}) });
+  const { dirty } = useUnsavedChanges({ f, dates });
   const people = [...new Map(members.map((m) => [m.userId, m])).values()].sort((a, b) => a.displayName.localeCompare(b.displayName));
   const withRole = (role: string) => people.filter((p) => members.some((m) => m.userId === p.userId && m.role === role));
   const orderError = phaseOrderError(dates);
@@ -276,6 +281,7 @@ function VenueForm({ venue, members, onDone }: { venue?: Venue; members: Member[
         <button type="button" className="btn small" onClick={onDone}>
           Cancel
         </button>
+        <UnsavedNote dirty={dirty} />
       </div>
     </form>
   );
@@ -309,6 +315,7 @@ function ListCard({ list, items }: { list: string; items: ReferenceItem[] }) {
   const { programId } = useProgram();
   const qc = useQueryClient();
   const [value, setValue] = useState('');
+  useUnsavedChanges(value.trim(), { baseline: '' });
   const id = useId();
   const refresh = () => qc.invalidateQueries({ queryKey: ['reference', programId] });
   const add = useMutation({
@@ -432,6 +439,7 @@ function AddMember({ members }: { members: Member[] }) {
   const [who, setWho] = useState('');
   const [role, setRole] = useState<Role>('area_manager');
   const [person, setPerson] = useState({ displayName: '', email: '' });
+  useUnsavedChanges({ who, person }, { baseline: { who: '', person: { displayName: '', email: '' } } });
   const isNew = who === 'new';
   const add = useMutation({
     mutationFn: async () => {
@@ -527,6 +535,7 @@ function TiersForm({ program, saved, setSaved }: { program: Program; saved: bool
   const [rows, setRows] = useState<Record<BandKey, BandRow[]>>({ quantity: toRows(b.quantity), clientRate: toRows(b.clientRate), supplierRate: toRows(b.supplierRate), lumpSum: toRows(b.lumpSum) });
   const [planTiers, setPlanTiers] = useState({ submitted: program.venuePlanTiers?.submitted ?? '', signedOff: program.venuePlanTiers?.signedOff ?? '' });
   const [phasing, setPhasing] = useState({ start: program.phasingStart, months: String(program.phasingMonths), currency: program.currency, execs: !!program.executivesSeeCosts });
+  const { dirty } = useUnsavedChanges({ rows, planTiers, phasing });
   const checked = Object.fromEntries(BAND_LISTS.map((l) => [l.key, rowsToBands(rows[l.key])])) as Record<BandKey, ReturnType<typeof rowsToBands>>;
   const firstError = BAND_LISTS.map((l) => ('error' in checked[l.key] ? `${l.name}: ${(checked[l.key] as { error: string }).error}` : null)).find(Boolean);
   const months = Number(phasing.months);
@@ -668,6 +677,7 @@ function TiersForm({ program, saved, setSaved }: { program: Program; saved: bool
         <button type="submit" className="btn primary" disabled={!!firstError || !!phasingError || save.isPending}>
           {save.isPending ? 'Saving…' : 'Save tiers and phasing'}
         </button>
+        <UnsavedNote dirty={dirty && !save.isPending} />
         {(firstError || phasingError) && <span className="hint risk-text">{firstError ?? phasingError}</span>}
         {saved && !save.isPending && (
           <span className="hint" role="status">

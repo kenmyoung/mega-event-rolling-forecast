@@ -10,6 +10,7 @@ import { api, type AssumptionHistory, type AssumptionImpact, type AssumptionRow,
 import { fromInput, inputSuffix, showChange, showValue, toInput } from '../assumption-values';
 import { useProgram } from '../components/Shell';
 import { useMe } from '../queries';
+import { UnsavedNote, UnsavedScope, useDiscardGuard, useUnsavedChanges } from '../components/Unsaved';
 import { ErrorBox, Skeletons } from '../components/ui';
 import { date, money } from '../format';
 
@@ -29,6 +30,7 @@ export function AssumptionsPage() {
   const [picked, setPicked] = useState<string | null>(null);
   const [done, setDone] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
+  const detail = useDiscardGuard();
 
   const keysParam = [...include].filter((k) => proposedKeys.includes(k)).sort().join(',');
   const impact = useQuery({
@@ -40,6 +42,14 @@ export function AssumptionsPage() {
 
   const shown = shownTab === 'proposed' ? rows.filter((r) => r.proposed) : rows;
   const selected = rows.find((r) => r.key === picked) ?? shown[0] ?? rows[0];
+  // Switching the assumption on show closes its proposal form, so ask first.
+  const showing = (nextPicked: string | null, nextTab: Tab) => {
+    const nextShown = nextTab === 'proposed' ? rows.filter((r) => r.proposed) : rows;
+    const next = rows.find((r) => r.key === nextPicked) ?? nextShown[0] ?? rows[0];
+    const apply = () => (setPicked(nextPicked), setTab(nextTab));
+    if (next?.key === selected?.key) apply();
+    else void detail.guard(apply);
+  };
   useEffect(() => {
     if (ticked) setTicked(new Set([...ticked].filter((k) => proposedKeys.includes(k))));
     // Keep ticks only for proposals that still exist.
@@ -138,10 +148,10 @@ export function AssumptionsPage() {
       <section className="grid-3" style={{ gridTemplateColumns: 'repeat(5, minmax(0, 1fr))' }}>
         <div className="stack" style={{ gridColumn: 'span 2', gap: 8 }}>
           <div role="tablist" aria-label="Filter" className="tabs">
-            <button role="tab" aria-selected={shownTab === 'proposed'} onClick={() => setTab('proposed')}>
+            <button role="tab" aria-selected={shownTab === 'proposed'} onClick={() => showing(picked, 'proposed')}>
               Proposed ({proposedKeys.length})
             </button>
-            <button role="tab" aria-selected={shownTab === 'all'} onClick={() => setTab('all')}>
+            <button role="tab" aria-selected={shownTab === 'all'} onClick={() => showing(picked, 'all')}>
               All ({rows.length})
             </button>
           </div>
@@ -162,7 +172,7 @@ export function AssumptionsPage() {
                 {r.proposed && (
                   <input type="checkbox" checked={include.has(r.key)} onChange={() => toggle(r.key)} aria-label={`Include ${r.key} in the preview`} />
                 )}
-                <button type="button" onClick={() => setPicked(r.key)} aria-pressed={on}>
+                <button type="button" onClick={() => showing(r.key, shownTab)} aria-pressed={on}>
                   <span className="item-top">
                     <strong>{v.description || r.key}</strong>
                     <span className={`chip ${r.proposed ? 'risk' : 'good'}`}>{r.proposed ? 'Proposed' : 'Active'}</span>
@@ -180,6 +190,7 @@ export function AssumptionsPage() {
           })}
         </div>
         {selected && (
+          <UnsavedScope scope={detail.scope}>
           <Detail
             key={selected.key}
             row={selected}
@@ -198,6 +209,7 @@ export function AssumptionsPage() {
               await refresh();
             }}
           />
+          </UnsavedScope>
         )}
       </section>
     </>
@@ -274,6 +286,7 @@ function Detail({
   const m = (x: number | undefined) => (x === undefined ? '–' : money(x, currency, { sign: true }));
   const [reason, setReason] = useState('');
   const [rejecting, setRejecting] = useState(false);
+  useUnsavedChanges(rejecting && !!reason.trim(), { baseline: false });
 
   return (
     <article className="card" style={{ gridColumn: 'span 3', padding: '20px 22px', gap: 16 }}>
@@ -383,6 +396,7 @@ function ProposeBox({ row, programId, canPropose, onProposed }: { row: Assumptio
   const [text, setText] = useState(row.active ? toInput(row.active.value, unit) : '');
   const [note, setNote] = useState('');
   const value = fromInput(text, unit);
+  const { dirty } = useUnsavedChanges({ text, note }, { enabled: canPropose && !!row.active });
   const propose = useMutation({
     mutationFn: () => api(`/programs/${programId}/assumptions/proposals`, { method: 'POST', body: { note, items: [{ key: row.key, value }] } }),
     onSuccess: onProposed,
@@ -414,6 +428,7 @@ function ProposeBox({ row, programId, canPropose, onProposed }: { row: Assumptio
       <button type="submit" className="btn small" style={{ alignSelf: 'flex-start' }} disabled={value === null || unchanged || propose.isPending}>
         Propose
       </button>
+      <UnsavedNote dirty={dirty} />
       {propose.error ? <ErrorBox error={propose.error} /> : null}
     </form>
   );
@@ -452,6 +467,7 @@ function NewAssumption({
   const members = useQuery({ queryKey: ['members', programId], queryFn: () => api<Member[]>(`/programs/${programId}/members`) });
   const [f, setF] = useState({ key: '', description: '', unit: '%', value: '', confidence: '', owner: null as string | null });
   const set = (p: Partial<typeof f>) => setF({ ...f, ...p });
+  const { dirty } = useUnsavedChanges(f);
   const key = f.key.trim();
   const taken = existing.includes(key);
   const value = fromInput(f.value, f.unit);
@@ -523,6 +539,7 @@ function NewAssumption({
         <button type="button" className="btn" onClick={onCancel}>
           Cancel
         </button>
+        <UnsavedNote dirty={dirty} />
         <span className="small">{canAdopt ? 'It is active as soon as you add it.' : 'It waits for adoption before the forecast uses it.'}</span>
       </div>
       {create.error ? <ErrorBox error={create.error} /> : null}
