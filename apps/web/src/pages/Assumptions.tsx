@@ -1,12 +1,15 @@
 // Assumptions: every versioned assumption, open proposals with their effect,
 // and propose / adopt / discard for the roles allowed (ASM-01 to ASM-04).
+// Adopters also maintain a key without a new version: its confidence, owner
+// and description, and retiring it when nothing uses it any more.
 // Ticking proposals recalculates their combined effect before anything is
 // adopted; adopting records one change, and nothing is overwritten.
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useEffect, useId, useMemo, useState, type FormEvent, type ReactElement, cloneElement } from 'react';
-import { api, type AssumptionHistory, type AssumptionImpact, type AssumptionRow, type ImpactFigures, type Member } from '../api';
+import { api, type AssumptionEvent, type AssumptionHistory, type AssumptionImpact, type AssumptionRow, type AssumptionVersion, type ImpactFigures, type Member } from '../api';
+import { confidenceChoices, eventText, usageText } from '../assumption-maintenance';
 import { fromInput, inputSuffix, showChange, showValue, toInput } from '../assumption-values';
 import { useProgram } from '../components/Shell';
 import { useMe } from '../queries';
@@ -14,14 +17,16 @@ import { UnsavedNote, UnsavedScope, useDiscardGuard, useUnsavedChanges } from '.
 import { ErrorBox, Skeletons } from '../components/ui';
 import { date, money } from '../format';
 
-type Tab = 'proposed' | 'all';
+type Tab = 'proposed' | 'all' | 'retired';
 
 export function AssumptionsPage() {
   const { programId, program, can } = useProgram();
   const cur = program?.currency ?? 'USD';
   const qc = useQueryClient();
-  const list = useQuery({ queryKey: ['assumptions', programId], queryFn: () => api<AssumptionRow[]>(`/programs/${programId}/assumptions`) });
-  const rows = list.data ?? [];
+  const list = useQuery({ queryKey: ['assumptions', programId, 'with-retired'], queryFn: () => api<AssumptionRow[]>(`/programs/${programId}/assumptions?include=retired`) });
+  const everything = list.data ?? [];
+  const rows = useMemo(() => everything.filter((r) => r.active || r.proposed), [everything]);
+  const retiredRows = everything.filter((r) => r.retired);
   const proposedKeys = useMemo(() => rows.filter((r) => r.proposed).map((r) => r.key), [rows]);
   const [ticked, setTicked] = useState<Set<string> | null>(null);
   const include = ticked ?? new Set(proposedKeys);
@@ -40,12 +45,13 @@ export function AssumptionsPage() {
     enabled: list.isSuccess,
   });
 
-  const shown = shownTab === 'proposed' ? rows.filter((r) => r.proposed) : rows;
-  const selected = rows.find((r) => r.key === picked) ?? shown[0] ?? rows[0];
-  // Switching the assumption on show closes its proposal form, so ask first.
+  const pick = (t: Tab) => (t === 'proposed' ? rows.filter((r) => r.proposed) : t === 'retired' ? retiredRows : rows);
+  const shown = pick(shownTab);
+  const selected = shown.find((r) => r.key === picked) ?? shown[0] ?? rows[0];
+  // Switching the assumption on show closes its open forms, so ask first.
   const showing = (nextPicked: string | null, nextTab: Tab) => {
-    const nextShown = nextTab === 'proposed' ? rows.filter((r) => r.proposed) : rows;
-    const next = rows.find((r) => r.key === nextPicked) ?? nextShown[0] ?? rows[0];
+    const nextShown = pick(nextTab);
+    const next = nextShown.find((r) => r.key === nextPicked) ?? nextShown[0] ?? rows[0];
     const apply = () => (setPicked(nextPicked), setTab(nextTab));
     if (next?.key === selected?.key) apply();
     else void detail.guard(apply);
@@ -57,7 +63,7 @@ export function AssumptionsPage() {
   }, [proposedKeys.join(',')]);
 
   const refresh = async () => {
-    await Promise.all(['assumptions', 'assumption-impact', 'assumption-history', 'cockpit', 'lines', 'line'].map((k) => qc.invalidateQueries({ queryKey: [k] })));
+    await Promise.all(['assumptions', 'assumption-events', 'assumption-impact', 'assumption-history', 'cockpit', 'lines', 'line'].map((k) => qc.invalidateQueries({ queryKey: [k] })));
   };
   const adopt = useMutation({
     mutationFn: (keys: string[]) => api<{ adopted: number }>(`/programs/${programId}/assumptions/adopt`, { method: 'POST', body: { keys, note: '' } }),
@@ -127,6 +133,7 @@ export function AssumptionsPage() {
           programId={programId}
           currency={cur}
           existing={rows.map((r) => r.key)}
+          retired={retiredRows.map((r) => r.key)}
           units={rows.map((r) => (r.active ?? r.proposed)?.unit ?? '')}
           canAdopt={canAdopt}
           onCancel={() => setAdding(false)}
@@ -154,6 +161,11 @@ export function AssumptionsPage() {
             <button role="tab" aria-selected={shownTab === 'all'} onClick={() => showing(picked, 'all')}>
               All ({rows.length})
             </button>
+            {(retiredRows.length > 0 || shownTab === 'retired') && (
+              <button role="tab" aria-selected={shownTab === 'retired'} onClick={() => showing(picked, 'retired')}>
+                Retired ({retiredRows.length})
+              </button>
+            )}
           </div>
           {shown.length === 0 && (
             <div className="card empty">
@@ -161,11 +173,13 @@ export function AssumptionsPage() {
                 ? canPropose
                   ? 'This program has no assumptions yet. Use “New assumption” to add the first one.'
                   : 'This program has no assumptions yet.'
-                : 'No open proposals. Pick “All” to see every assumption, or propose a change from one.'}
+                : shownTab === 'retired'
+                  ? 'Nothing is retired.'
+                  : 'No open proposals. Pick “All” to see every assumption, or propose a change from one.'}
             </div>
           )}
           {shown.map((r) => {
-            const v = r.proposed ?? r.active!;
+            const v = (r.proposed ?? r.active ?? r.retired)!;
             const on = selected?.key === r.key;
             return (
               <div key={r.key} className={`item${on ? ' on' : ''}${r.proposed ? ' proposed' : ''}`}>
@@ -175,7 +189,7 @@ export function AssumptionsPage() {
                 <button type="button" onClick={() => showing(r.key, shownTab)} aria-pressed={on}>
                   <span className="item-top">
                     <strong>{v.description || r.key}</strong>
-                    <span className={`chip ${r.proposed ? 'risk' : 'good'}`}>{r.proposed ? 'Proposed' : 'Active'}</span>
+                    <span className={`chip ${r.proposed ? 'risk' : r.retired ? '' : 'good'}`}>{r.proposed ? 'Proposed' : r.retired ? 'Retired' : 'Active'}</span>
                   </span>
                   <span className="num" style={{ fontSize: 13, color: 'var(--ink-3)' }}>
                     {r.proposed && r.active ? `${showValue(r.active.value, v.unit)} → ${showValue(r.proposed.value, v.unit)}` : showValue(v.value, v.unit)}
@@ -183,6 +197,7 @@ export function AssumptionsPage() {
                   <span className="small">
                     {r.key}
                     {v.owner ? ` · ${v.owner}` : ''}
+                    {v.confidence ? ` · ${v.confidence} confidence` : ''}
                   </span>
                 </button>
               </div>
@@ -206,6 +221,12 @@ export function AssumptionsPage() {
               setDone(`Proposal recorded for ${selected.key}. It changes nothing until it is adopted.`);
               setTab('proposed');
               setTicked(null);
+              await refresh();
+            }}
+            onMaintained={async (message, nextTab) => {
+              setDone(message);
+              if (nextTab) setTab(nextTab);
+              setPicked(selected.key);
               await refresh();
             }}
           />
@@ -256,6 +277,7 @@ function Detail({
   onAdopt,
   onDiscard,
   onProposed,
+  onMaintained,
   busy,
 }: {
   row: AssumptionRow;
@@ -267,22 +289,17 @@ function Detail({
   onAdopt: () => void;
   onDiscard: (note: string) => void;
   onProposed: () => Promise<void>;
+  onMaintained: (message: string, tab?: Tab) => Promise<void>;
   busy: boolean;
 }) {
-  const v = row.proposed ?? row.active!;
+  const v = (row.proposed ?? row.active ?? row.retired)!;
   const unit = v.unit;
-  const history = useQuery({ queryKey: ['assumption-history', programId, row.key], queryFn: () => api<AssumptionHistory[]>(`/programs/${programId}/assumptions/${encodeURIComponent(row.key)}/history`) });
+  const keyPath = `/programs/${programId}/assumptions/${encodeURIComponent(row.key)}`;
+  const history = useQuery({ queryKey: ['assumption-history', programId, row.key], queryFn: () => api<AssumptionHistory[]>(`${keyPath}/history`) });
+  const events = useQuery({ queryKey: ['assumption-events', programId, row.key], queryFn: () => api<AssumptionEvent[]>(`${keyPath}/events`) });
   const effect: ImpactFigures | undefined = impact?.perKey[row.key];
   const used = impact?.usedBy[row.key];
-  const usedText = used
-    ? [
-        used.revenueLines && `${used.revenueLines} line${used.revenueLines === 1 ? '' : 's'} as a revenue estimate`,
-        used.marginLines && `${used.marginLines} line${used.marginLines === 1 ? '' : 's'} as a margin`,
-        used.fallbackItems && `${used.fallbackItems} catalog item${used.fallbackItems === 1 ? '' : 's'} as a fallback margin`,
-      ]
-        .filter(Boolean)
-        .join(', ') || 'Nothing in the forecast uses it yet.'
-    : '…';
+  const usedText = row.retired ? 'Nothing. Retired assumptions are left out of the forecast.' : used ? usageText(used) || 'Nothing in the forecast uses it yet.' : '…';
   const m = (x: number | undefined) => (x === undefined ? '–' : money(x, currency, { sign: true }));
   const [reason, setReason] = useState('');
   const [rejecting, setRejecting] = useState(false);
@@ -298,12 +315,25 @@ function Detail({
         <h2 style={{ fontSize: 20 }}>{v.description || row.key}</h2>
       </div>
       <div className="compare">
-        <div>
-          <span className="small">Active{row.active ? ` · v${row.active.versionNo}` : ''}</span>
-          <span className="big num">{row.active ? showValue(row.active.value, unit) : '–'}</span>
-          <span className="small">{row.active ? `Since ${date(row.active.updatedAt)}` : 'No active version'}</span>
-        </div>
-        {row.proposed ? (
+        {row.retired ? (
+          <div>
+            <span className="small">Retired · v{row.retired.versionNo}</span>
+            <span className="big num">{showValue(row.retired.value, unit)}</span>
+            <span className="small">
+              Since {date(row.retired.updatedAt)}
+              {row.retired.updatedByName ? ` · by ${row.retired.updatedByName}` : ''}
+            </span>
+          </div>
+        ) : (
+          <div>
+            <span className="small">Active{row.active ? ` · v${row.active.versionNo}` : ''}</span>
+            <span className="big num">{row.active ? showValue(row.active.value, unit) : '–'}</span>
+            <span className="small">{row.active ? `Since ${date(row.active.updatedAt)}` : 'No active version'}</span>
+          </div>
+        )}
+        {row.retired ? (
+          <Reactivate keyPath={keyPath} canAdopt={canAdopt} onDone={() => onMaintained(`${row.key} is active again with its last value. Lines and positions can use it.`, 'all')} />
+        ) : row.proposed ? (
           <div className="proposed">
             <span className="small" style={{ color: 'var(--amber-ink)' }}>
               Proposed · v{row.proposed.versionNo}
@@ -328,13 +358,8 @@ function Detail({
       )}
       <div style={{ fontSize: 13, lineHeight: 1.6, color: 'var(--ink-2)' }}>
         <strong style={{ fontWeight: 600 }}>Used by</strong> {usedText}
-        {v.owner && (
-          <>
-            <br />
-            <strong style={{ fontWeight: 600 }}>Owner</strong> {v.owner}
-          </>
-        )}
       </div>
+      <DetailsBox key={`${v.id}-${v.updatedAt}`} version={v} programId={programId} keyPath={keyPath} canEdit={canAdopt && !row.retired} onSaved={() => onMaintained(`Details of ${row.key} saved. Its value and version are unchanged.`)} />
       {row.proposed && canAdopt && (
         <div className="decide">
           {!rejecting ? (
@@ -364,17 +389,36 @@ function Detail({
         </div>
       )}
       {row.proposed && !canAdopt && <p className="small">Waiting for adoption by the Program Director, Finance lead or Steering Committee.</p>}
+      {row.active && canAdopt && (
+        <Retire
+          keyPath={keyPath}
+          blockedBy={row.proposed ? 'it has an open proposal. Adopt or reject the proposal first.' : used && usageText(used) ? `it is still used by ${usageText(used)}. Point them at another assumption first.` : null}
+          onDone={() => onMaintained(`${row.key} retired. The forecast no longer uses it, and you can reactivate it from the Retired list.`, 'retired')}
+        />
+      )}
       <div style={{ display: 'flex', flexDirection: 'column', gap: 0 }}>
         <h3 style={{ margin: '0 0 4px', fontSize: 13, fontWeight: 600 }}>Version history</h3>
-        {history.data?.map((h) => (
-          <div key={h.id} className="history">
-            <span style={{ fontWeight: 600 }}>v{h.versionNo}</span>
-            <span style={{ color: 'var(--ink-3)' }}>
-              {showValue(h.value, h.unit)} · {h.discarded ? `Discarded${h.discardReason ? `: ${h.discardReason}` : ''}` : h.status}
-            </span>
-            <span className="small">{date(h.createdAt)}</span>
-          </div>
-        ))}
+        {timeline(history.data ?? [], events.data ?? []).map((t) =>
+          t.kind === 'version' ? (
+            <div key={t.h.id} className="history">
+              <span style={{ fontWeight: 600 }}>v{t.h.versionNo}</span>
+              <span style={{ color: 'var(--ink-3)' }}>
+                {showValue(t.h.value, t.h.unit)} · {t.h.discarded ? `Discarded${t.h.discardReason ? `: ${t.h.discardReason}` : ''}` : t.h.status}
+              </span>
+              <span className="small">{date(t.h.createdAt)}</span>
+            </div>
+          ) : (
+            <div key={`e${t.e.id}`} className="history">
+              <span style={{ color: 'var(--ink-3)' }}>{t.e.versionNo ? `v${t.e.versionNo}` : ''}</span>
+              <span style={{ color: 'var(--ink-3)' }}>
+                {eventText(t.e)}
+                {t.e.note ? `: ${t.e.note}` : ''}
+                {t.e.by ? ` · by ${t.e.by}` : ''}
+              </span>
+              <span className="small">{date(t.e.at)}</span>
+            </div>
+          ),
+        )}
       </div>
     </article>
   );
@@ -390,6 +434,181 @@ const Tile = ({ label, value }: { label: string; value: string }) => (
     </strong>
   </div>
 );
+
+/** Versions and the changes made without a new version, newest first. */
+function timeline(history: AssumptionHistory[], events: AssumptionEvent[]) {
+  const items = [
+    ...history.map((h) => ({ kind: 'version' as const, at: h.createdAt, h })),
+    ...events.map((e) => ({ kind: 'event' as const, at: e.at, e })),
+  ];
+  return items.sort((a, b) => b.at.localeCompare(a.at));
+}
+
+/** The people who can own an assumption: program members and whoever is signed in, plus the current owner. */
+function usePeople(programId: string, current = '') {
+  const me = useMe();
+  const members = useQuery({ queryKey: ['members', programId], queryFn: () => api<Member[]>(`/programs/${programId}/members`) });
+  const names = [...(members.data ?? []).map((m) => m.displayName), ...(me.data ? [me.data.displayName] : []), ...(current ? [current] : [])];
+  return { me: me.data, people: [...new Set(names)].sort((a, b) => a.localeCompare(b)) };
+}
+
+/** Confidence, owner and description, read-only or edited in place by someone who may adopt. */
+function DetailsBox({ version, programId, keyPath, canEdit, onSaved }: { version: AssumptionVersion; programId: string; keyPath: string; canEdit: boolean; onSaved: () => Promise<void> }) {
+  const [editing, setEditing] = useState(false);
+  const [f, setF] = useState({ confidence: version.confidence, owner: version.owner, description: version.description, note: '' });
+  const { people } = usePeople(programId, version.owner);
+  const save = useMutation({
+    mutationFn: () => api(keyPath, { method: 'PATCH', body: { confidence: f.confidence, owner: f.owner, description: f.description, note: f.note } }),
+    onSuccess: async () => {
+      setEditing(false);
+      await onSaved();
+    },
+  });
+  const changed = f.confidence !== version.confidence || f.owner !== version.owner || f.description !== version.description;
+  useUnsavedChanges(editing && (changed || !!f.note.trim()), { baseline: false });
+  if (!editing) {
+    return (
+      <div className="details-box">
+        <div className="kv">
+          <span className="small">Confidence</span>
+          <strong>{version.confidence || 'Not set'}</strong>
+        </div>
+        <div className="kv">
+          <span className="small">Owner</span>
+          <strong>{version.owner || 'Not set'}</strong>
+        </div>
+        {canEdit && (
+          <button type="button" className="btn small" onClick={() => setEditing(true)}>
+            Edit details
+          </button>
+        )}
+      </div>
+    );
+  }
+  return (
+    <form
+      className="details-box editing"
+      aria-label="Edit details"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (changed) save.mutate();
+      }}
+    >
+      <div className="form-grid" style={{ flex: '1 1 100%' }}>
+        <Field label="Confidence">
+          <select value={f.confidence} onChange={(e) => setF({ ...f, confidence: e.target.value })} autoFocus>
+            <option value="">Not set</option>
+            {confidenceChoices(version.confidence).map((c) => (
+              <option key={c} value={c}>
+                {c}
+              </option>
+            ))}
+          </select>
+        </Field>
+        <Field label="Owner">
+          <select value={f.owner} onChange={(e) => setF({ ...f, owner: e.target.value })}>
+            <option value="">Not set</option>
+            {people.map((p) => (
+              <option key={p} value={p}>
+                {p}
+              </option>
+            ))}
+          </select>
+        </Field>
+        <Field label="Description" wide>
+          <input value={f.description} onChange={(e) => setF({ ...f, description: e.target.value })} maxLength={500} />
+        </Field>
+        <Field label="Why? (optional, shown in the history)" wide>
+          <input value={f.note} onChange={(e) => setF({ ...f, note: e.target.value })} maxLength={1000} />
+        </Field>
+      </div>
+      <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+        <button type="submit" className="btn primary small" disabled={!changed || save.isPending}>
+          Save details
+        </button>
+        <button
+          type="button"
+          className="btn small"
+          onClick={() => {
+            setF({ confidence: version.confidence, owner: version.owner, description: version.description, note: '' });
+            setEditing(false);
+          }}
+        >
+          Cancel
+        </button>
+        <span className="small">These labels change no figure, so they apply at once without a proposal.</span>
+      </div>
+      {save.error ? <ErrorBox error={save.error} /> : null}
+    </form>
+  );
+}
+
+/** Retire an active assumption, with a reason. Shown disabled, with why, while something still uses it. */
+function Retire({ keyPath, blockedBy, onDone }: { keyPath: string; blockedBy: string | null; onDone: () => Promise<void> }) {
+  const [open, setOpen] = useState(false);
+  const [reason, setReason] = useState('');
+  const retire = useMutation({ mutationFn: () => api(`${keyPath}/retire`, { method: 'POST', body: { note: reason.trim() } }), onSuccess: onDone });
+  useUnsavedChanges(open && !!reason.trim() && !retire.isSuccess, { baseline: false });
+  return (
+    <div className="decide">
+      {!open ? (
+        <>
+          <button type="button" className="btn" disabled={!!blockedBy} onClick={() => setOpen(true)}>
+            Retire assumption
+          </button>
+          <span className="small">{blockedBy ? `Can't retire yet: ${blockedBy}` : 'Retiring takes it out of the forecast. It stays in the history and can be reactivated.'}</span>
+        </>
+      ) : (
+        <>
+          <label className="visually-hidden" htmlFor="retire-reason">
+            Reason
+          </label>
+          <input id="retire-reason" className="field" placeholder="Why is it no longer needed?" value={reason} onChange={(e) => setReason(e.target.value)} autoFocus />
+          <button type="button" className="btn danger" disabled={!reason.trim() || retire.isPending} onClick={() => retire.mutate()}>
+            Retire
+          </button>
+          <button type="button" className="btn" onClick={() => setOpen(false)}>
+            Cancel
+          </button>
+        </>
+      )}
+      {retire.error ? <ErrorBox error={retire.error} /> : null}
+    </div>
+  );
+}
+
+/** Bring a retired assumption back with its last value. */
+function Reactivate({ keyPath, canAdopt, onDone }: { keyPath: string; canAdopt: boolean; onDone: () => Promise<void> }) {
+  const [reason, setReason] = useState('');
+  const go = useMutation({ mutationFn: () => api(`${keyPath}/reactivate`, { method: 'POST', body: { note: reason.trim() } }), onSuccess: onDone });
+  useUnsavedChanges(canAdopt && !!reason.trim() && !go.isSuccess, { baseline: false });
+  if (!canAdopt) {
+    return (
+      <div className="proposed muted-box">
+        <span className="small">Retired. The Program Director, Finance lead or Steering Committee can reactivate it.</span>
+      </div>
+    );
+  }
+  return (
+    <form
+      className="proposed muted-box"
+      style={{ justifyContent: 'flex-start' }}
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (reason.trim()) go.mutate();
+      }}
+    >
+      <label className="small" htmlFor="reactivate-reason">
+        Reactivate with its last value
+      </label>
+      <input id="reactivate-reason" className="field" placeholder="Why is it needed again?" value={reason} onChange={(e) => setReason(e.target.value)} />
+      <button type="submit" className="btn small" style={{ alignSelf: 'flex-start' }} disabled={!reason.trim() || go.isPending}>
+        Reactivate
+      </button>
+      {go.error ? <ErrorBox error={go.error} /> : null}
+    </form>
+  );
+}
 
 function ProposeBox({ row, programId, canPropose, onProposed }: { row: AssumptionRow; programId: string; canPropose: boolean; onProposed: () => Promise<void> }) {
   const unit = row.active?.unit ?? '';
@@ -450,6 +669,7 @@ function NewAssumption({
   programId,
   currency,
   existing,
+  retired,
   units,
   canAdopt,
   onCancel,
@@ -458,22 +678,22 @@ function NewAssumption({
   programId: string;
   currency: string;
   existing: string[];
+  retired: string[];
   units: string[];
   canAdopt: boolean;
   onCancel: () => void;
   onCreated: (key: string, status: string) => Promise<void>;
 }) {
-  const me = useMe();
-  const members = useQuery({ queryKey: ['members', programId], queryFn: () => api<Member[]>(`/programs/${programId}/members`) });
+  const { me, people } = usePeople(programId);
   const [f, setF] = useState({ key: '', description: '', unit: '%', value: '', confidence: '', owner: null as string | null });
   const set = (p: Partial<typeof f>) => setF({ ...f, ...p });
   const { dirty } = useUnsavedChanges(f);
   const key = f.key.trim();
-  const taken = existing.includes(key);
+  const isRetired = retired.includes(key);
+  const taken = existing.includes(key) || isRetired;
   const value = fromInput(f.value, f.unit);
   // Owner defaults to whoever is entering the assumption.
-  const owner = f.owner ?? me.data?.displayName ?? '';
-  const people = [...new Set([...(members.data ?? []).map((m) => m.displayName), ...(me.data ? [me.data.displayName] : [])])].sort((a, b) => a.localeCompare(b));
+  const owner = f.owner ?? me?.displayName ?? '';
   const unitOptions = unitChoices(currency, units);
   const create = useMutation({
     mutationFn: () =>
@@ -493,7 +713,7 @@ function NewAssumption({
         <h2>New assumption</h2>
       </div>
       <div className="form-grid">
-        <Field label="Key" hint={taken ? 'Already exists. Propose a new value from it instead.' : 'Short and unique, used to refer to it'}>
+        <Field label="Key" hint={isRetired ? 'Retired. Reactivate it from the Retired list instead.' : taken ? 'Already exists. Propose a new value from it instead.' : 'Short and unique, used to refer to it'}>
           <input value={f.key} onChange={(e) => set({ key: e.target.value })} required maxLength={64} autoFocus aria-invalid={taken} />
         </Field>
         <Field label="Description" wide>
@@ -514,7 +734,7 @@ function NewAssumption({
         <Field label="Confidence">
           <select value={f.confidence} onChange={(e) => set({ confidence: e.target.value })}>
             <option value="">Not set</option>
-            {CONFIDENCE_LEVELS.map((c) => (
+            {confidenceChoices('').map((c) => (
               <option key={c} value={c}>
                 {c}
               </option>
@@ -546,8 +766,6 @@ function NewAssumption({
     </form>
   );
 }
-
-const CONFIDENCE_LEVELS = ['25%', '50%', '75%', '100%'];
 
 /** Percentage, the program's currency and a plain number, plus any other unit the program's assumptions already use. */
 function unitChoices(currency: string, used: string[]): { value: string; label: string }[] {

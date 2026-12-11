@@ -5,7 +5,7 @@
 // per-position or per-workstream cost) needs pay.view; without it the plan
 // shows headcount, days, charge rules and revenue, plus the team's total cost.
 
-import { and, asc, eq, isNull, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import { bandsToEngine, can, deleteSchema, teamActualSchema, teamDepartureSchema, teamPersonCreateSchema, teamPersonUpdateSchema, teamPositionBulkSchema, teamPositionCreateSchema, teamPositionUpdateSchema, teamSettingsSchema, type BandLists } from '@rolling-forecast/domain';
 import { addMissingWeeks, calculateProgram, matchPlanToPeople, type TeamPersonResult, type TeamPositionResult } from '@rolling-forecast/engine';
@@ -43,7 +43,7 @@ export function teamRoutes(app: FastifyInstance, db: Db) {
     const [[p], items, keys] = await Promise.all([
       db.select({ bands: programs.bands }).from(programs).where(eq(programs.id, programId)),
       b.roleCode ? db.select({ code: catalogItems.code }).from(catalogItems).where(and(eq(catalogItems.programId, programId), eq(catalogItems.code, b.roleCode), isNull(catalogItems.deletedAt))) : Promise.resolve([{ code: '' }]),
-      db.select({ key: assumptions.key }).from(assumptions).where(and(eq(assumptions.programId, programId), isNull(assumptions.deletedAt))),
+      db.select({ key: assumptions.key }).from(assumptions).where(and(eq(assumptions.programId, programId), isNull(assumptions.deletedAt), inArray(assumptions.status, ['Active', 'Proposed']))),
     ]);
     if (b.tier !== undefined && !(b.tier in bandsToEngine(p!.bands as BandLists).quantity)) throw badRequest(`Unknown quantity tier "${b.tier}"`);
     if (b.roleCode && !items.length) throw badRequest(`Unknown catalog item "${b.roleCode}"`);

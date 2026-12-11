@@ -322,6 +322,23 @@ export const assumptionProposalSchema = z.object({
     .refine((l) => new Set(l.map((i) => i.key)).size === l.length, 'Each key can appear only once'),
 });
 
+/**
+ * Change an assumption's descriptive details in place: they do not change any
+ * figure, so they need no proposal. Unit and value are not editable here,
+ * because a new unit changes what the value means.
+ */
+export const assumptionDetailsSchema = z
+  .object({
+    description: z.string().trim().max(500).optional(),
+    confidence: z.string().trim().max(40).optional(),
+    owner: z.string().trim().max(100).optional(),
+    note,
+  })
+  .refine((d) => d.description !== undefined || d.confidence !== undefined || d.owner !== undefined, 'Nothing to change');
+
+/** Retire an assumption, or bring a retired one back. A reason is required. */
+export const assumptionRetireSchema = z.object({ note: z.string().trim().min(1, 'Give a reason').max(1000) });
+
 /** Adopt or discard open proposals. Omit keys for every open proposal. */
 export const assumptionSelectionSchema = z.object({ note, keys: z.array(code).min(1).max(2000).optional() });
 
