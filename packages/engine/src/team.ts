@@ -30,6 +30,14 @@ export interface TeamPositionResult {
   clientRate: number;
   clientStatus: string;
   dayCost: number;
+  /**
+   * True when the position has no pay figures (no salary, or no contractor day
+   * cost) and its day cost is estimated from the charge-out role's client rate
+   * and that item's fallback margin. Real pay replaces the estimate once entered.
+   */
+  costEstimated: boolean;
+  /** The fallback margin used for the estimate, else 0. */
+  estimateMargin: number;
   bonus: number;
   bonusMonth: string | null;
   revenue: number;
@@ -79,9 +87,13 @@ export function priceTeam(plan: TeamPlan, book: RateBook, bands: Bands, assumpti
     const benefits = p.benefitsAssumptionId ? assumption(p.benefitsAssumptionId) : 0;
     const bonusPct = p.bonusAssumptionId ? assumption(p.bonusAssumptionId) : 0;
     const isEmployee = p.employment === 'Employee';
-    const dayCost = isEmployee
+    const payDayCost = isEmployee
       ? plan.workingDaysPerYear > 0 ? (p.annualSalary * (1 + benefits)) / plan.workingDaysPerYear : 0
       : p.dayCost;
+    // No pay figures yet: estimate the day cost from the role's client rate at its fallback margin.
+    const costEstimated = !(payDayCost > 0) && clientRate > 0;
+    const estimateMargin = costEstimated ? item?.fallbackMargin ?? 0 : 0;
+    const dayCost = costEstimated ? clientRate * (1 - estimateMargin) : payDayCost;
     const share = Math.min(1, Math.max(0, p.chargedShare));
 
     const months: Record<string, TeamMonth> = {};
@@ -139,11 +151,12 @@ export function priceTeam(plan: TeamPlan, book: RateBook, bands: Bands, assumpti
     if (days === 0) check = 'No headcount planned';
     else if (chargedDays > 0 && clientRate === 0) check = 'Charged but no client rate';
     else if (!p.tier) check = 'Missing quantity tier';
+    else if (costEstimated) check = isEmployee ? 'No salary, cost estimated' : 'No day cost, cost estimated';
     else if (dayCost === 0) check = isEmployee ? 'No salary' : 'No day cost';
 
     positions.push({
       id: p.id, area: p.area, title: p.title, employment: p.employment, tier: String(p.tier), days, chargedDays, clientRate, clientStatus,
-      dayCost, bonus, bonusMonth: bonus ? bonusMonth : null, revenue, cost, actualCost, firstDay, lastDay, months, check,
+      dayCost, costEstimated, estimateMargin, bonus, bonusMonth: bonus ? bonusMonth : null, revenue, cost, actualCost, firstDay, lastDay, months, check,
     });
     rows.push(
       applyRanges(bands, {
@@ -157,8 +170,8 @@ export function priceTeam(plan: TeamPlan, book: RateBook, bands: Bands, assumpti
         revenue,
         cost: cost - actualCost,
         clientStatus: revenue > 0 ? clientStatus : '',
-        // Salaried pay is known; a contractor's day cost is treated as quoted.
-        supplierBasis: isEmployee ? SUPPLIER_TIERS[2]! : SUPPLIER_TIERS[1]!,
+        // Salaried pay is known; a contractor's day cost is treated as quoted; an estimate is a fallback.
+        supplierBasis: costEstimated ? SUPPLIER_TIERS[0]! : isEmployee ? SUPPLIER_TIERS[2]! : SUPPLIER_TIERS[1]!,
         check,
       }),
     );

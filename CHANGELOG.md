@@ -17,6 +17,7 @@ or behaviour and PATCH for fixes.
 - Rate cards: an adopted rate the client has not seen yet now shows as "Not submitted" instead of "Proposed", which read as if adopting had not worked. An item's detail can mark its active rate submitted or agreed directly.
 - Assumptions: a "New assumption" button adds a new key. The Program Director, Finance lead and Steering Committee add it active at once; area managers add it as a proposal that waits for adoption. A new program starting blank can now get its first assumptions.
 - Assumptions: the New assumption form's Unit is a proper dropdown (percentage, the program's currency, a plain number, or any unit the program already uses), Confidence picks 25%, 50%, 75% or 100%, and Owner picks someone on the program's team, starting with whoever is entering it. Driver type is no longer asked for; existing driver types still show.
+- Team plan: a position with no salary (or no contractor day cost) now has its cost estimated from its charge-out role's client rate at that item's fallback margin, instead of costing nothing. Estimated costs are marked "Est." on Team plan, which also says how much team cost is estimated, and the cockpit's Needs attention card counts positions with revenue but no salary. Entering pay replaces the estimate.
 
 ## 0.1.0 (2026-12-10)
 

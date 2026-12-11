@@ -81,6 +81,10 @@ export interface ProgramResult {
     linesFlagged: number;
     rowsFlagged: number;
     unphasedEac: number;
+    /** Team positions with revenue but no pay figures, so their cost is estimated (or missing). */
+    teamWithoutPay: number;
+    /** Planned team cost estimated from rate-card margins rather than pay. */
+    teamEstimatedCost: number;
   };
 }
 
@@ -280,6 +284,8 @@ export function calculateProgram(input: ProgramInput): ProgramResult {
       linesFlagged: lines.filter((l) => l.check !== 'OK').length,
       rowsFlagged: [...rows, ...team.rows].filter((r) => r.check !== 'OK').length,
       unphasedEac: Math.abs(unphasedRevenue) + Math.abs(unphasedCost),
+      teamWithoutPay: team.positions.filter((p) => p.revenue > 0 && (p.costEstimated || p.dayCost === 0)).length,
+      teamEstimatedCost: team.positions.filter((p) => p.costEstimated).reduce((s, p) => s + p.cost - p.actualCost, 0),
     },
   };
 }
