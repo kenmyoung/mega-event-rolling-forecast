@@ -54,6 +54,14 @@ export interface TeamPersonResult {
   unbilledDays: number;
 }
 
+export interface TeamUnbilledSpan {
+  from: string;
+  to: string;
+  /** Person-days not billed in the span. */
+  days: number;
+  kind: 'unplanned' | 'over';
+}
+
 /** Where a position's seats stand on one reference day. */
 export interface TeamSeats {
   /** The day described: the as-of date while the plan runs, else the plan's first day ahead. */
@@ -116,6 +124,12 @@ export interface TeamPositionResult {
   gapRevenue: number;
   /** Person-days beyond the planned headcount (early starts, late stays, overlaps). */
   unbilledDays: number;
+  /**
+   * Where those days fall, as runs of working days. `unplanned` = days with no
+   * planned headcount at all (a gap in the plan, or outside it); `over` = more
+   * people than planned seats.
+   */
+  unbilledSpans: TeamUnbilledSpan[];
   seats: TeamSeats;
   opening: TeamOpening | null;
   people: TeamPersonResult[];
@@ -281,6 +295,8 @@ export function priceTeam(plan: TeamPlan, book: RateBook, bands: Bands, assumpti
     let gapDays = 0;
     let gapRevenue = 0;
     let unbilledDays = 0;
+    const unbilledSpans: TeamUnbilledSpan[] = [];
+    let lastWorkDay: string | null = null;
     let earnedDays = 0;
     let opening: TeamOpening | null = null;
 
@@ -304,6 +320,7 @@ export function priceTeam(plan: TeamPlan, book: RateBook, bands: Bands, assumpti
       if (n === 0 && unfilled === 0) {
         gapDays += gap;
         gapRevenue += gap * charged * clientRate;
+        lastWorkDay = day;
         continue;
       }
       const m = monthOf(day);
@@ -327,6 +344,16 @@ export function priceTeam(plan: TeamPlan, book: RateBook, bands: Bands, assumpti
       gapDays += gap;
       gapRevenue += gap * charged * clientRate;
       unbilledDays += n - billable;
+      if (n > billable) {
+        const kind = h > 0 ? 'over' : 'unplanned';
+        const prev = unbilledSpans.at(-1);
+        // Runs continue across non-working days: a span breaks only at a working day with nothing unbilled.
+        if (prev && prev.kind === kind && prev.to === lastWorkDay) {
+          prev.to = day;
+          prev.days += n - billable;
+        } else unbilledSpans.push({ from: day, to: day, days: n - billable, kind });
+      }
+      lastWorkDay = day;
       firstDay ??= day;
       lastDay = day;
       if (day >= asOf && open > 0) {
@@ -441,7 +468,7 @@ export function priceTeam(plan: TeamPlan, book: RateBook, bands: Bands, assumpti
     positions.push({
       id: p.id, area: p.area, title: p.title, employment: p.employment, tier: String(p.tier), days, chargedDays, clientRate, clientStatus,
       dayCost, costEstimated, estimateMargin, bonus, bonusMonth: bonus ? bonusMonth : null, revenue, earnedRevenue, firmRevenue, unfilledRevenue,
-      cost, actualCost, gapDays, gapRevenue, unbilledDays, seats, opening, people: personResults, firstDay, lastDay, months, check,
+      cost, actualCost, gapDays, gapRevenue, unbilledDays, unbilledSpans, seats, opening, people: personResults, firstDay, lastDay, months, check,
     });
 
     // Two rows for ranges: people (the position's tier) and open seats (one tier less firm).
@@ -599,4 +626,14 @@ export function matchPlanToPeople(
     if (headcount > (out[week] ?? 0)) out[week] = headcount;
   }
   return Object.fromEntries(Object.entries(out).sort(([a], [b]) => a.localeCompare(b)));
+}
+
+/**
+ * Like `matchPlanToPeople`, but only adds weeks the plan doesn't have (or has
+ * at zero), leaving every planned week as it is. Used when people work weeks
+ * the plan left empty and those days are to be recorded as not charged.
+ */
+export function addMissingWeeks(weeks: Record<string, number>, people: Pick<TeamPerson, 'start' | 'end'>[], daysPerWeek: number): Record<string, number> {
+  const matched = matchPlanToPeople(weeks, people, daysPerWeek);
+  return Object.fromEntries(Object.entries(matched).filter(([w]) => !(weeks[w]! > 0)).concat(Object.entries(weeks).filter(([, n]) => n > 0)).sort(([a], [b]) => a.localeCompare(b)));
 }

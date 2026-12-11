@@ -8,7 +8,7 @@
 import { and, asc, eq, isNull, sql } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import { bandsToEngine, can, deleteSchema, teamActualSchema, teamDepartureSchema, teamPersonCreateSchema, teamPersonUpdateSchema, teamPositionBulkSchema, teamPositionCreateSchema, teamPositionUpdateSchema, teamSettingsSchema, type BandLists } from '@rolling-forecast/domain';
-import { calculateProgram, matchPlanToPeople, type TeamPersonResult, type TeamPositionResult } from '@rolling-forecast/engine';
+import { addMissingWeeks, calculateProgram, matchPlanToPeople, type TeamPersonResult, type TeamPositionResult } from '@rolling-forecast/engine';
 import { z } from 'zod';
 import { audit, businessFields } from '../audit.js';
 import { principalFor } from '../auth.js';
@@ -127,7 +127,7 @@ export function teamRoutes(app: FastifyInstance, db: Db) {
       days: res?.days ?? 0, chargedDays: res?.chargedDays ?? 0, clientRate: res?.clientRate ?? 0, clientStatus: res?.clientStatus ?? '',
       revenue: res?.revenue ?? 0, firstDay: res?.firstDay ?? null, lastDay: res?.lastDay ?? null, check: res?.check ?? 'OK',
       earnedRevenue: res?.earnedRevenue ?? 0, firmRevenue: res?.firmRevenue ?? 0, unfilledRevenue: res?.unfilledRevenue ?? 0,
-      gapDays: res?.gapDays ?? 0, gapRevenue: res?.gapRevenue ?? 0, unbilledDays: res?.unbilledDays ?? 0, openSeatsFrom: row.openSeatsFrom,
+      gapDays: res?.gapDays ?? 0, gapRevenue: res?.gapRevenue ?? 0, unbilledDays: res?.unbilledDays ?? 0, unbilledSpans: res?.unbilledSpans ?? [], openSeatsFrom: row.openSeatsFrom,
       seats: res?.seats ?? null, opening: res?.opening ?? null,
       costEstimated: res?.costEstimated ?? false, estimateMargin: res?.estimateMargin ?? 0,
       months: Object.fromEntries(Object.entries(res?.months ?? {}).map(([m, x]) => [m, seesPay ? x : { days: x.days, chargedDays: x.chargedDays, unfilledChargedDays: x.unfilledChargedDays, revenue: x.revenue }])),
@@ -397,7 +397,7 @@ export function teamRoutes(app: FastifyInstance, db: Db) {
       const opening = res?.opening ? { ...res.opening, weeklyRevenuePerSeat: seesRevenue ? res.opening.weeklyRevenuePerSeat : undefined } : null;
       return {
         id: row.id, code: row.code, area: row.area, title: row.title, employment: row.employment, weeks: row.weeks, openSeatsFrom: row.openSeatsFrom,
-        version: row.version, seats: res?.seats ?? null, opening, gapDays: res?.gapDays ?? 0, unbilledDays: res?.unbilledDays ?? 0,
+        version: row.version, seats: res?.seats ?? null, opening, gapDays: res?.gapDays ?? 0, unbilledDays: res?.unbilledDays ?? 0, unbilledSpans: res?.unbilledSpans ?? [],
         firstDay: res?.firstDay ?? null, lastDay: res?.lastDay ?? null,
         ...(seesPay ? { annualSalary: Number(row.annualSalary), dayCost: Number(row.dayCost), loadedDayCost: res?.dayCost ?? 0, costEstimated: res?.costEstimated ?? false } : {}),
         people: peopleView(peopleRows.filter((x) => x.positionId === row.id), res, seesPay),
@@ -527,26 +527,47 @@ export function teamRoutes(app: FastifyInstance, db: Db) {
     });
   });
 
-  /** Raises the weekly headcount to cover the people working. Never lowers it. */
+  /**
+   * Brings the plan up to the people working. Never lowers a week.
+   * - charge: true (default) raises every week to the people working, so those days are billed.
+   * - charge: false records days in weeks the plan left empty as deliberately not charged: it adds
+   *   those weeks at the people working and an uncharged window over each run of such days, so
+   *   they cost money but earn nothing and are no longer flagged. Weeks already planned are kept.
+   */
   app.post('/programs/:programId/team/positions/:positionId/match-people', async (req) => {
     const { programId, positionId } = req.params as { programId: string; positionId: string };
     const who = await manager(req, programId);
-    const { version } = z.object({ version: z.number().int() }).parse(req.body);
+    const { version, charge } = z.object({ version: z.number().int(), charge: z.boolean().default(true) }).parse(req.body);
     const [before, [program], people] = await Promise.all([
       positionOf(programId, positionId),
       db.select({ daysPerWeek: programs.teamDaysPerWeek }).from(programs).where(eq(programs.id, programId)),
       db.select().from(teamPeople).where(and(eq(teamPeople.positionId, positionId), isNull(teamPeople.deletedAt))),
     ]);
-    const weeks = matchPlanToPeople(before.weeks as Record<string, number>, people.map((x) => ({ start: x.startDate, end: x.endDate })), Number(program!.daysPerWeek));
+    const spans = people.map((x) => ({ start: x.startDate, end: x.endDate }));
+    const daysPerWeek = Number(program!.daysPerWeek);
+    let weeks: Record<string, number>;
+    let unchargedWindows = before.unchargedWindows as { from: string; to: string }[];
+    if (charge) weeks = matchPlanToPeople(before.weeks as Record<string, number>, spans, daysPerWeek);
+    else {
+      const r = calculateProgram(await loadProgramInput(db, programId, 'active'));
+      const unplanned = (r.team.positions.find((p) => p.id === before.code)?.unbilledSpans ?? []).filter((x) => x.kind === 'unplanned');
+      if (!unplanned.length) throw badRequest('No days fall in weeks the plan leaves empty.');
+      weeks = addMissingWeeks(before.weeks as Record<string, number>, spans, daysPerWeek);
+      unchargedWindows = [...unchargedWindows, ...unplanned.map((x) => ({ from: x.from, to: x.to }))].sort((a, b) => a.from.localeCompare(b.from));
+      if (unchargedWindows.length > 50) throw badRequest('This would give the position more than 50 uncharged windows. Merge some first.');
+    }
     return db.transaction(async (tx) => {
       const [a] = await tx
         .update(teamPositions)
-        .set({ weeks, version: sql`${teamPositions.version} + 1`, updatedAt: new Date(), updatedBy: who.userId })
+        .set({ weeks, unchargedWindows, version: sql`${teamPositions.version} + 1`, updatedAt: new Date(), updatedBy: who.userId })
         .where(and(eq(teamPositions.id, positionId), eq(teamPositions.version, version), isNull(teamPositions.deletedAt)))
         .returning();
       if (!a) throw stale('position');
-      await audit(tx as Db, { programId, actorId: who.userId, entity: 'team_position', entityId: positionId, action: 'update', before: { weeks: before.weeks }, after: { weeks } });
-      return { id: a.id, version: a.version, weeks };
+      await audit(tx as Db, {
+        programId, actorId: who.userId, entity: 'team_position', entityId: positionId, action: 'update',
+        before: { weeks: before.weeks, unchargedWindows: before.unchargedWindows }, after: { weeks, unchargedWindows },
+      });
+      return { id: a.id, version: a.version, weeks, unchargedWindows };
     });
   });
 }
