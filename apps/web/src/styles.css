@@ -156,6 +156,10 @@ table.data tbody tr.selected { background: #eef2fc; }
 table.data tfoot td { font-weight: 600; border-bottom: 0; border-top: 1px solid var(--line); }
 .row-link { color: var(--ink); font-weight: 600; text-decoration: none; }
 .row-link:hover { color: var(--blue-900); text-decoration: underline; }
+.disclosure { border: 0; background: none; padding: 0 2px; margin-top: 1px; cursor: pointer; color: var(--muted); font-size: 12px; line-height: 18px; }
+.disclosure:hover { color: var(--ink); }
+table.data tr.child-row td { font-size: 13px; color: var(--ink-3); }
+table.data tr.child-row .row-link { font-weight: 500; color: var(--ink-3); }
 .sub { display: block; font-size: 12px; color: var(--muted); font-weight: 400; }
 .chip { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; padding: 3px 8px; border-radius: 10px; background: #f1f1ec; color: var(--ink-3); white-space: nowrap; }
 .chip.blue { background: var(--blue-50); color: var(--blue-900); }

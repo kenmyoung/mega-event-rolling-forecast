@@ -104,7 +104,14 @@ function CockpitBody({ c, base, currency, programId, preview, proposals }: { c: 
             <span className="hint">Click a venue to see its lines</span>
           </div>
           <BreakdownTable
-            rows={c.venues.map((v) => ({ key: v.id, name: v.name, sub: v.id === 'team' ? 'Team plan, one line per workstream' : v.isShared ? 'Program-wide lines' : v.cluster, b: v, link: { venue: v.id } }))}
+            rows={c.venues.map((v) => ({
+              key: v.id,
+              name: v.name,
+              sub: v.id === 'team' ? `Team plan, ${v.workstreams?.length ?? v.lines} workstream${(v.workstreams?.length ?? v.lines) === 1 ? '' : 's'}` : v.isShared ? 'Program-wide lines' : v.cluster,
+              b: v,
+              link: { venue: v.id },
+              children: v.workstreams?.map((w) => ({ key: `${v.id}:${w.name}`, name: w.name || 'Unassigned', b: w })),
+            }))}
             currency={currency}
             programId={programId}
             preview={preview}
@@ -222,21 +229,43 @@ function GpRange({ down, expected, up, currency }: { down: number; expected: num
   );
 }
 
-function BreakdownTable({
-  rows,
-  currency,
-  programId,
-  preview,
-  nameLabel,
-}: {
-  rows: { key: string; name: string; sub?: string; b: Cockpit['venues'][number] | Cockpit['workstreams'][number]; link: { venue?: string; workstream?: string } }[];
-  currency: string;
-  programId: string;
-  preview: boolean;
-  nameLabel: string;
-}) {
+type BreakdownRow = {
+  key: string;
+  name: string;
+  sub?: string;
+  b: Cockpit['venues'][number] | Cockpit['workstreams'][number];
+  link: { venue?: string; workstream?: string };
+  /** Shown indented beneath the row; already counted in it, so not in the total. */
+  children?: { key: string; name: string; b: Cockpit['workstreams'][number] }[];
+};
+
+function BreakdownTable({ rows, currency, programId, preview, nameLabel }: { rows: BreakdownRow[]; currency: string; programId: string; preview: boolean; nameLabel: string }) {
+  const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   if (!rows.length) return <div className="empty">No forecast lines yet.</div>;
   const total = rows.reduce((s, r) => ({ rev: s.rev + r.b.revenueEac, cost: s.cost + r.b.costEac }), { rev: 0, cost: 0 });
+  const toggle = (key: string) =>
+    setCollapsed((c) => {
+      const next = new Set(c);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  const figures = (b: BreakdownRow['b']) => {
+    const s = firmnessShares(b.firmness);
+    return (
+      <>
+        <td className="r">{money(b.revenueEac, currency)}</td>
+        <td className="r">{money(b.costEac, currency)}</td>
+        <td className="r">{pct(b.gpPct)}</td>
+        <td>
+          <div className="bar thin" role="img" aria-label={FIRMNESS.map((t) => `${t.name} ${pct(s[t.key], 0)}`).join(', ')}>
+            {FIRMNESS.map((t) => (s[t.key] > 0 ? <span key={t.key} style={{ width: `${s[t.key] * 100}%`, background: t.fill }} title={`${t.name} ${pct(s[t.key], 0)}`} /> : null))}
+          </div>
+        </td>
+      </>
+    );
+  };
+  const search = (extra: Record<string, unknown>) => ({ ...extra, ...(preview ? { preview: true } : {}) });
   return (
     <div className="table-wrap">
       <table className="data" style={{ minWidth: 640 }}>
@@ -256,32 +285,53 @@ function BreakdownTable({
           </tr>
         </thead>
         <tbody>
-          {rows.map((r) => {
-            const s = firmnessShares(r.b.firmness);
-            return (
+          {rows.flatMap((r) => {
+            const kids = r.children ?? [];
+            const open = kids.length > 0 && !collapsed.has(r.key);
+            const parent = (
               <tr key={r.key}>
                 <td>
-                  {r.link.venue === 'team' ? (
-                    <Link className="row-link" to="/p/$programId/team" params={{ programId }} search={preview ? { preview: true } : {}}>
-                      {r.name}
-                    </Link>
-                  ) : (
-                    <Link className="row-link" to="/p/$programId/lines" params={{ programId }} search={{ ...r.link, ...(preview ? { preview: true } : {}) }}>
-                      {r.name}
-                    </Link>
-                  )}
-                  <span className="sub">{r.sub || `${r.b.lines} line${r.b.lines === 1 ? '' : 's'}`}</span>
+                  <span style={{ display: 'flex', alignItems: 'flex-start', gap: 6 }}>
+                    {kids.length > 0 && (
+                      <button type="button" className="disclosure" aria-expanded={open} aria-label={`${open ? 'Hide' : 'Show'} ${r.name} workstreams`} onClick={() => toggle(r.key)}>
+                        {open ? '▾' : '▸'}
+                      </button>
+                    )}
+                    <span>
+                      {r.link.venue === 'team' ? (
+                        <Link className="row-link" to="/p/$programId/team" params={{ programId }} search={search({})}>
+                          {r.name}
+                        </Link>
+                      ) : (
+                        <Link className="row-link" to="/p/$programId/lines" params={{ programId }} search={search(r.link)}>
+                          {r.name}
+                        </Link>
+                      )}
+                      <span className="sub">{r.sub || `${r.b.lines} line${r.b.lines === 1 ? '' : 's'}`}</span>
+                    </span>
+                  </span>
                 </td>
-                <td className="r">{money(r.b.revenueEac, currency)}</td>
-                <td className="r">{money(r.b.costEac, currency)}</td>
-                <td className="r">{pct(r.b.gpPct)}</td>
-                <td>
-                  <div className="bar thin" role="img" aria-label={FIRMNESS.map((t) => `${t.name} ${pct(s[t.key], 0)}`).join(', ')}>
-                    {FIRMNESS.map((t) => (s[t.key] > 0 ? <span key={t.key} style={{ width: `${s[t.key] * 100}%`, background: t.fill }} title={`${t.name} ${pct(s[t.key], 0)}`} /> : null))}
-                  </div>
-                </td>
+                {figures(r.b)}
               </tr>
             );
+            if (!open) return [parent];
+            return [
+              parent,
+              ...kids.map((k) => (
+                <tr key={k.key} className="child-row">
+                  <td style={{ paddingLeft: 40 }}>
+                    {r.link.venue === 'team' ? (
+                      <Link className="row-link" to="/p/$programId/team" params={{ programId }} search={search({})}>
+                        {k.name}
+                      </Link>
+                    ) : (
+                      k.name
+                    )}
+                  </td>
+                  {figures(k.b)}
+                </tr>
+              )),
+            ];
           })}
         </tbody>
         <tfoot>

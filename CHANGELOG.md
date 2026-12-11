@@ -19,6 +19,7 @@ or behaviour and PATCH for fixes.
 - Assumptions: the New assumption form's Unit is a proper dropdown (percentage, the program's currency, a plain number, or any unit the program already uses), Confidence picks 25%, 50%, 75% or 100%, and Owner picks someone on the program's team, starting with whoever is entering it. Driver type is no longer asked for; existing driver types still show.
 - Team plan: a position with no salary (or no contractor day cost) now has its cost estimated from its charge-out role's client rate at that item's fallback margin, instead of costing nothing. Estimated costs are marked "Est." on Team plan, which also says how much team cost is estimated, and the cockpit's Needs attention card counts positions with revenue but no salary. Entering pay replaces the estimate.
 - Program settings: a Stage setting (Pursuit, Awarded, Contracted). While a program is in Pursuit, the cockpit shows all revenue as Assumption, the lightest blue, whatever the rate status, with a note pointing to Program settings. At Awarded or Contracted the usual firmness rules apply. Existing programs start as Contracted, so nothing changes until the stage is set.
+- Cockpit: the By venue table breaks the Program team row out into its workstreams, indented beneath it with their own revenue, cost, GP % and firmness. The arrow beside Program team hides or shows them; the total still counts the team once.
 
 ## 0.1.0 (2026-12-10)
 
