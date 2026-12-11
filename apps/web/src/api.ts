@@ -335,6 +335,20 @@ export interface AssumptionRow {
   active: AssumptionVersion | null;
   proposed: AssumptionVersion | null;
   change: number | null;
+  /** Only with ?include=retired: the retired version, when the key has no active or proposed one. */
+  retired?: AssumptionVersion | null;
+}
+
+/** A change to a key that made no new version: labels edited, retired, reactivated. */
+export interface AssumptionEvent {
+  id: number;
+  at: string;
+  by: string;
+  versionNo: number | null;
+  kind: 'details' | 'retire' | 'reactivate';
+  note: string;
+  before: Record<string, string>;
+  after: Record<string, string>;
 }
 
 export interface ImpactFigures {
@@ -351,7 +365,7 @@ export interface AssumptionImpact {
   preview: ImpactFigures;
   delta: ImpactFigures;
   perKey: Record<string, ImpactFigures>;
-  usedBy: Record<string, { revenueLines: number; marginLines: number; fallbackItems: number }>;
+  usedBy: Record<string, { revenueLines: number; marginLines: number; fallbackItems: number; teamPositions: number }>;
 }
 
 export interface AssumptionHistory extends AssumptionVersion {
