@@ -115,7 +115,12 @@ describe('importing finance-system exports', () => {
     expect(res.statusCode).toBe(403);
     expect((await uploadCsv('nonsense', 'PO\nX')).statusCode).toBe(400);
     const production = await ctx.as('production@example.com');
-    expect((await production('GET', url('/imports'))).statusCode).toBe(403);
+    // Area managers import expense-line cost rows, so they see that kind of import only.
+    const seen = await production('GET', url('/imports'));
+    expect(seen.statusCode).toBe(200);
+    expect(seen.json().every((i: any) => i.kind === 'expense_rows')).toBe(true);
+    const install = await ctx.as('install@example.com');
+    expect((await install('GET', url('/imports'))).statusCode).toBe(403);
   });
 
   it('previews purchase orders with a load log and blocks commit on errors', async () => {

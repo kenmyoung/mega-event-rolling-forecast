@@ -77,6 +77,8 @@ A forecast line can use the commercial model **Expense** for costs that don't co
 
 Existing reference cases have no expense lines, so their results don't change.
 
+In the GP bridge, expense lines move under their own step, **Expenses**, and team lines' one-time costs under **One-time team costs** (see SNAPSHOTS.md). Needs attention counts expense lines with no cost rows or committed above plan, people's one-time costs set to more than double the rule's amount, and one-time costs with nothing paid recorded 3 months after the person started.
+
 ## Precision
 
 The engine computes in double precision, like Excel. Reference tests compare amounts to within half a cent, and ratios to within 1e-7. Rounding to 2 decimals for amounts and 4 for rates (NFR-08) happens at storage and display, never mid-calculation.

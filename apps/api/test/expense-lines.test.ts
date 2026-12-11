@@ -61,6 +61,29 @@ describe('expense lines', () => {
     expect((await production('GET', url(`/lines/${lineId}`))).json().costEac).toBe(18_000 + 12_000);
   });
 
+  it('imports cost rows from a sheet: new rows, and changes to rows already there', async () => {
+    const upload = async (csv: string, email = 'production@example.com') =>
+      ctx.app.inject({
+        method: 'POST', url: url('/imports/records?kind=expense_rows&fileName=travel.csv'), payload: Buffer.from(csv),
+        headers: { 'content-type': 'text/csv' }, cookies: { rf_session: await ctx.cookie(email) },
+      });
+    expect((await upload('x\ny', 'install@example.com')).statusCode).toBe(403);
+    const csv = ['Line,What,Qty,Unit,Each,Basis,Month', 'X-001,Licences,20,user,650,Signed,2029-05', 'X-001,Hotels,30,night,200,Estimate,', 'L-001,Hotels,1,,5,,'].join('\n');
+    const up = await upload(csv);
+    expect(up.statusCode, up.body).toBe(201);
+    const production = await ctx.as('production@example.com');
+    const mapping = { sheet: 'CSV', headerRow: 1, columns: { line: 'A', description: 'B', quantity: 'C', unit: 'D', unitCost: 'E', basis: 'F', month: 'G' } };
+    const preview = (await production('POST', url(`/imports/${up.json().id}/preview`), mapping)).json();
+    expect(preview.summary).toMatchObject({ created: 1, updated: 1, errors: 1 });
+    expect(preview.log.find((l: any) => l.level === 'error').message).toMatch(/L-001 is not an expense line/);
+    const ok = await upload(csv.split('\n').slice(0, 3).join('\n'));
+    const p2 = (await production('POST', url(`/imports/${ok.json().id}/preview`), mapping)).json();
+    expect(p2.summary).toMatchObject({ created: 1, updated: 1, errors: 0 });
+    expect((await production('POST', url(`/imports/${ok.json().id}/commit`), { version: p2.version })).json()).toMatchObject({ status: 'committed' });
+    const line = (await production('GET', url(`/lines/${lineId}`))).json();
+    expect(line.expenseRows.map((r: any) => [r.description, r.cost, r.basis])).toEqual([['Site visits', 18_000, 'Fallback'], ['Licences', 13_000, 'Signed'], ['Hotels', 6_000, 'Fallback']]);
+  });
+
   it("won't switch a line with cost rows to a rate-card line, and deletes rows with the line", async () => {
     const director = await ctx.as('director@example.com');
     const line = (await director('GET', url(`/lines/${lineId}`))).json();

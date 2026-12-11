@@ -756,6 +756,7 @@ function teamLine(area: string, ps: TeamPositionResult[], rs: PricedRow[]): Line
     monthsPhased: months.length,
     check: flagged ? `${flagged.title}: ${flagged.check}` : 'OK',
     profile: months.map((month) => ({ month, ...profile.get(month)! })),
+    ...(sum(ps, (p) => p.oneTimeCost) ? { oneTimeCost: sum(ps, (p) => p.oneTimeCost) } : {}),
   };
 }
 

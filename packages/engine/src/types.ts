@@ -214,6 +214,10 @@ export interface SnapshotLine {
   workstream: string;
   revenueEac: number;
   costEac: number;
+  /** An Expense line (bridged under Expenses). */
+  expense?: boolean;
+  /** A team line's one-time costs (bridged under One-time team costs). */
+  oneTimeCost?: number;
 }
 
 export interface ProgramInput {

@@ -64,6 +64,10 @@ export interface LineResult {
 
   monthsPhased: number;
   check: string;
+  /** An Expense line: cost only, from cost rows. */
+  expense?: boolean;
+  /** A team line's one-time costs (onboarding, equipment), included in costEac. */
+  oneTimeCost?: number;
   /** Month-by-month amounts, when the line is phased from its own profile instead of evenly. */
   profile?: { month: string; revenue: number; cost: number }[];
 }
@@ -334,6 +338,6 @@ export function computeExpenseLine(line: ForecastLine, ctx: { rows: PricedExpens
     revInvoiced: 0, revFixedContract: 0, revRateCardAgreed: 0, revRateCardNotAgreed: 0, revBudgetApproved: 0, revAssumption: 0,
     costActual, costOpenPO, costSigned, costQuoted, costFallback: etc - costSigned - costQuoted,
     downsideRevenue: 0, downsideCost, upsideRevenue: 0, upsideCost,
-    monthsPhased: unphased > 0 ? 0 : Math.max(months.length, 1), check, profile,
+    monthsPhased: unphased > 0 ? 0 : Math.max(months.length, 1), check, profile, expense: true,
   };
 }

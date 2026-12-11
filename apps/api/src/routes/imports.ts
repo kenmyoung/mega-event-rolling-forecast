@@ -37,7 +37,14 @@ type ImportRow = typeof imports.$inferSelect;
 type Kind = 'rate_card' | RecordImportMapping['kind'];
 const isRecordKind = (k: string): k is RecordImportMapping['kind'] => (RECORD_IMPORT_KINDS as readonly string[]).includes(k);
 /** Who may run each kind of import. Record imports also need to see costs. */
-const capabilityFor = (kind: string): Capability[] => (kind === 'rate_card' ? ['rates.manage'] : ['commitments.manage', 'costs.view']);
+const capabilityFor = (kind: string): Capability[] =>
+  kind === 'rate_card'
+    ? ['rates.manage']
+    : kind === 'expense_rows'
+      ? ['lines.manage', 'costs.view']
+      : kind === 'one_time_costs'
+        ? ['team.staff', 'pay.view']
+        : ['commitments.manage', 'costs.view'];
 const mayImport = (who: Principal, kind: string) => capabilityFor(kind).every((c) => can(who, c));
 
 const recordFields = (kind: RecordImportMapping['kind']) =>

@@ -404,4 +404,28 @@ describe('one-time team costs', () => {
     expect(p.people.find((x: any) => x.id === personId).oneTime[0].amount).toBe(15_000);
     expect((await director('DELETE', url(`/team/one-time-rules/${ruleId}`), { version: rule.version, reason: 'test' })).statusCode).toBe(200);
   });
+
+  it('imports amounts paid and per-person amounts from a sheet', async () => {
+    const upload = async (csv: string, email = 'hr@example.com') =>
+      ctx.app.inject({
+        method: 'POST', url: url('/imports/records?kind=one_time_costs&fileName=onboarding.csv'), payload: Buffer.from(csv),
+        headers: { 'content-type': 'text/csv' }, cookies: { rf_session: await ctx.cookie(email) },
+      });
+    expect((await upload('x\ny', 'production@example.com')).statusCode).toBe(403);
+    const csv = ['Name,Cost,Own amount,Paid,Paid in', 'person p,IT equipment,,2900,2029-07', 'Nobody,IT equipment,,10,2029-07', 'Person P,Visas,,10,'].join('\n');
+    const up = await upload(csv);
+    expect(up.statusCode, up.body).toBe(201);
+    const hr = await ctx.as('hr@example.com');
+    const mapping = { sheet: 'CSV', headerRow: 1, columns: { person: 'A', rule: 'B', override: 'C', actual: 'D', actualMonth: 'E' } };
+    const preview = (await hr('POST', url(`/imports/${up.json().id}/preview`), mapping)).json();
+    expect(preview.summary).toMatchObject({ created: 1, errors: 2, total: 2900 });
+    expect(preview.log.map((l: any) => l.message).join('\n')).toMatch(/no one called Nobody[\s\S]*no one-time cost called Visas/);
+    const ok = await upload(csv.split('\n').slice(0, 2).join('\n'));
+    const p2 = (await hr('POST', url(`/imports/${ok.json().id}/preview`), mapping)).json();
+    expect(p2.records[0]).toMatchObject({ key: 'Person P|IT equipment', action: 'create' });
+    expect((await hr('POST', url(`/imports/${ok.json().id}/commit`), { version: p2.version })).json()).toMatchObject({ status: 'committed' });
+    const director = await ctx.as('director@example.com');
+    const p = find((await director('GET', url('/team'))).json());
+    expect(p.people.find((x: any) => x.id === personId).oneTime[0]).toMatchObject({ name: 'IT equipment', actual: 2900, amount: 2900 });
+  });
 });

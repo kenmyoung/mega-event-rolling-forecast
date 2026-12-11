@@ -393,6 +393,14 @@ function Attention({ c, programId, preview, proposals, currency, base }: { c: Co
         </>
       ),
     });
+  const n = (k: number, one: string, many: string) => `${k} ${k === 1 ? one : many}`;
+  if (a.expenseOverPlan)
+    items.push({ tone: 'risk', to: 'lines', text: <><strong>{n(a.expenseOverPlan, 'expense line', 'expense lines')}</strong> committed above plan: raise the cost rows or check the POs</> });
+  if (a.expenseNoRows) items.push({ tone: 'warn', to: 'lines', text: <><strong>{n(a.expenseNoRows, 'expense line', 'expense lines')}</strong> with no cost rows yet</> });
+  if (a.oneTimeHighOverrides)
+    items.push({ tone: 'warn', to: 'team', text: <><strong>{n(a.oneTimeHighOverrides, 'one-time team cost', 'one-time team costs')}</strong> set to more than double the rule</> });
+  if (a.oneTimeUnpaid)
+    items.push({ tone: 'warn', to: 'team', text: <><strong>{n(a.oneTimeUnpaid, 'one-time team cost', 'one-time team costs')}</strong> with nothing paid recorded 3 months after the person started</> });
   if (a.rowsFlagged > 0) items.push({ tone: 'warn', to: 'lines', text: <><strong>{a.rowsFlagged} quantity rows</strong> could not be fully priced</> });
   if (a.overInvoicedPOs > 0) items.push({ tone: 'warn', text: <><strong>{a.overInvoicedPOs} purchase orders</strong> invoiced beyond their value</> });
   if (a.pendingCOs > 0) items.push({ tone: 'warn', text: <><strong>{money(a.pendingCOs, currency)}</strong> in pending change orders, not in revenue EAC</> });

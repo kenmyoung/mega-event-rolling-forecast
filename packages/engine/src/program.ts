@@ -94,6 +94,14 @@ export interface ProgramResult {
     teamSeatsLate: number;
     /** Team positions whose people work outside the planned headcount (not billed). */
     teamOffPlan: number;
+    /** People's one-time costs set to more than double the rule's own amount. */
+    oneTimeHighOverrides: number;
+    /** People's one-time costs with no amount paid recorded 3 months or more after they started. */
+    oneTimeUnpaid: number;
+    /** Expense lines with no cost rows. */
+    expenseNoRows: number;
+    /** Expense lines with more committed on POs than their cost rows plan. */
+    expenseOverPlan: number;
   };
 }
 
@@ -117,6 +125,20 @@ export interface PhasingSeries {
   /** EAC not placed in any of `months`. */
   unphasedRevenue: number;
   unphasedCost: number;
+}
+
+/** One-time team costs that need a look: large overrides, and costs still unpaid 3 months after a start. */
+function oneTimeHealth(team: TeamResult, asOfDate: string) {
+  const due = addMonths(asOfDate.slice(0, 7), -3);
+  let oneTimeHighOverrides = 0;
+  let oneTimeUnpaid = 0;
+  for (const p of team.positions)
+    for (const x of p.people)
+      for (const o of x.oneTime) {
+        if (o.override !== null && o.forecast > 0 && o.override > 2 * o.forecast) oneTimeHighOverrides++;
+        if (o.actual === null && o.amount > 0 && x.start.slice(0, 7) <= due) oneTimeUnpaid++;
+      }
+  return { oneTimeHighOverrides, oneTimeUnpaid };
 }
 
 function addMonths(ym: string, n: number): string {
@@ -333,6 +355,9 @@ export function calculateProgram(input: ProgramInput): ProgramResult {
       teamEstimatedCost: team.positions.filter((p) => p.costEstimated).reduce((s, p) => s + p.cost - p.actualCost, 0),
       teamSeatsLate: team.positions.filter((p) => p.opening?.late).length,
       teamOffPlan: team.positions.filter((p) => p.unbilledDays > 0).length,
+      ...oneTimeHealth(team, input.settings.asOfDate),
+      expenseNoRows: lines.filter((l) => l.expense && l.check === 'No cost rows').length,
+      expenseOverPlan: lines.filter((l) => l.expense && l.check === 'Committed above plan').length,
     },
   };
 }

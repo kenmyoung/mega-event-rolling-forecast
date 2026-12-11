@@ -64,6 +64,8 @@ describe('expense lines', () => {
     const over = calculateProgram(input([licences], { purchaseOrders: [po(15_000)] })).lines[0]!;
     expect(over.costEac).toBe(15_000);
     expect(over.check).toBe('Committed above plan');
+    expect(calculateProgram(input([licences], { purchaseOrders: [po(15_000)] })).health).toMatchObject({ expenseOverPlan: 1, expenseNoRows: 0 });
+    expect(calculateProgram(input([])).health).toMatchObject({ expenseOverPlan: 0, expenseNoRows: 1 });
   });
 
   it('flags a line with no rows, and rows with nowhere to phase', () => {

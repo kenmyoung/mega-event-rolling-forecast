@@ -54,6 +54,10 @@ export function compareForecasts(from: readonly ComparableLine[], to: readonly C
     .sort((x, y) => Math.abs(y.delta.gp) - Math.abs(x.delta.gp) || x.key.localeCompare(y.key));
 }
 
+/** Bridge steps for costs that have their own driver rather than their workstream. */
+export const BRIDGE_ONE_TIME = 'One-time team costs';
+export const BRIDGE_EXPENSES = 'Expenses';
+
 export interface GpBridge {
   priorGrossProfit: number;
   /** Per workstream: revenue change, cost change as its GP effect (cost up = negative), and the GP change. */
@@ -61,19 +65,43 @@ export interface GpBridge {
   currentGrossProfit: number;
 }
 
-/** Gross-profit bridge by workstream. prior + Σ steps = current, exactly. */
-type BridgeLine = Pick<ComparableLine, 'workstream' | 'revenueEac' | 'costEac'>;
+/**
+ * Gross-profit bridge by workstream. Expense lines move under their own step
+ * (Expenses), and team lines' one-time costs under One-time team costs, so
+ * hiring and hand-planned spending explain their own movement.
+ * prior + Σ steps = current, exactly.
+ */
+type BridgeLine = Pick<ComparableLine, 'workstream' | 'revenueEac' | 'costEac'> & { expense?: boolean; oneTimeCost?: number };
 
 export function gpBridge(prior: readonly BridgeLine[], current: readonly BridgeLine[]): GpBridge {
   const priorGrossProfit = prior.reduce((s, l) => s + l.revenueEac - l.costEac, 0);
-  const workstreams = [...new Set([...current.map((l) => l.workstream), ...prior.map((l) => l.workstream)])];
+  // Each line's revenue and cost, split into the steps they belong to.
+  const parts = (lines: readonly BridgeLine[]) => {
+    const out = new Map<string, { revenue: number; cost: number }>();
+    const add = (k: string, revenue: number, cost: number) => {
+      const cur = out.get(k) ?? { revenue: 0, cost: 0 };
+      out.set(k, { revenue: cur.revenue + revenue, cost: cur.cost + cost });
+    };
+    for (const l of lines) {
+      if (l.expense) {
+        add(BRIDGE_EXPENSES, l.revenueEac, l.costEac);
+        continue;
+      }
+      const oneTime = l.oneTimeCost ?? 0;
+      add(l.workstream, l.revenueEac, l.costEac - oneTime);
+      if (oneTime) add(BRIDGE_ONE_TIME, 0, oneTime);
+    }
+    return out;
+  };
+  const cur = parts(current);
+  const old = parts(prior);
   const steps: GpBridge['steps'] = {};
-  for (const w of workstreams) {
-    const cur = current.filter((l) => l.workstream === w);
-    const old = prior.filter((l) => l.workstream === w);
-    const dRev = cur.reduce((s, l) => s + l.revenueEac, 0) - old.reduce((s, l) => s + l.revenueEac, 0);
-    const dCost = -(cur.reduce((s, l) => s + l.costEac, 0) - old.reduce((s, l) => s + l.costEac, 0));
-    steps[w] = { revenue: dRev, cost: dCost, gp: dRev + dCost };
+  for (const k of new Set([...cur.keys(), ...old.keys()])) {
+    const c = cur.get(k) ?? { revenue: 0, cost: 0 };
+    const o = old.get(k) ?? { revenue: 0, cost: 0 };
+    const dRev = c.revenue - o.revenue;
+    const dCost = -(c.cost - o.cost);
+    steps[k] = { revenue: dRev, cost: dCost, gp: dRev + dCost };
   }
   return { priorGrossProfit, steps, currentGrossProfit: priorGrossProfit + Object.values(steps).reduce((s, x) => s + x.gp, 0) };
 }
