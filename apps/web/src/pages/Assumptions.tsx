@@ -6,9 +6,10 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useEffect, useId, useMemo, useState, type FormEvent, type ReactElement, cloneElement } from 'react';
-import { api, type AssumptionHistory, type AssumptionImpact, type AssumptionRow, type ImpactFigures } from '../api';
+import { api, type AssumptionHistory, type AssumptionImpact, type AssumptionRow, type ImpactFigures, type Member } from '../api';
 import { fromInput, inputSuffix, showChange, showValue, toInput } from '../assumption-values';
 import { useProgram } from '../components/Shell';
+import { useMe } from '../queries';
 import { ErrorBox, Skeletons } from '../components/ui';
 import { date, money } from '../format';
 
@@ -116,6 +117,7 @@ export function AssumptionsPage() {
           programId={programId}
           currency={cur}
           existing={rows.map((r) => r.key)}
+          units={rows.map((r) => (r.active ?? r.proposed)?.unit ?? '')}
           canAdopt={canAdopt}
           onCancel={() => setAdding(false)}
           onCreated={async (key, status) => {
@@ -433,6 +435,7 @@ function NewAssumption({
   programId,
   currency,
   existing,
+  units,
   canAdopt,
   onCancel,
   onCreated,
@@ -440,21 +443,27 @@ function NewAssumption({
   programId: string;
   currency: string;
   existing: string[];
+  units: string[];
   canAdopt: boolean;
   onCancel: () => void;
   onCreated: (key: string, status: string) => Promise<void>;
 }) {
-  const [f, setF] = useState({ key: '', description: '', unit: '%', value: '', driverType: '', confidence: '', owner: '' });
+  const me = useMe();
+  const members = useQuery({ queryKey: ['members', programId], queryFn: () => api<Member[]>(`/programs/${programId}/members`) });
+  const [f, setF] = useState({ key: '', description: '', unit: '%', value: '', confidence: '', owner: null as string | null });
   const set = (p: Partial<typeof f>) => setF({ ...f, ...p });
   const key = f.key.trim();
   const taken = existing.includes(key);
-  const value = fromInput(f.value, f.unit.trim());
-  const listId = useId();
+  const value = fromInput(f.value, f.unit);
+  // Owner defaults to whoever is entering the assumption.
+  const owner = f.owner ?? me.data?.displayName ?? '';
+  const people = [...new Set([...(members.data ?? []).map((m) => m.displayName), ...(me.data ? [me.data.displayName] : [])])].sort((a, b) => a.localeCompare(b));
+  const unitOptions = unitChoices(currency, units);
   const create = useMutation({
     mutationFn: () =>
       api<{ status: string }>(`/programs/${programId}/assumptions`, {
         method: 'POST',
-        body: { key, value, description: f.description, unit: f.unit, driverType: f.driverType, confidence: f.confidence, owner: f.owner },
+        body: { key, value, description: f.description, unit: f.unit, confidence: f.confidence, owner },
       }),
     onSuccess: (r) => onCreated(key, r.status),
   });
@@ -474,26 +483,39 @@ function NewAssumption({
         <Field label="Description" wide>
           <input value={f.description} onChange={(e) => set({ description: e.target.value })} maxLength={500} />
         </Field>
-        <Field label="Unit" hint={`% for a percentage, ${currency} for money, or any unit`}>
-          <input value={f.unit} onChange={(e) => set({ unit: e.target.value })} maxLength={40} list={listId} />
+        <Field label="Unit">
+          <select value={f.unit} onChange={(e) => set({ unit: e.target.value })}>
+            {unitOptions.map((o) => (
+              <option key={o.value} value={o.value}>
+                {o.label}
+              </option>
+            ))}
+          </select>
         </Field>
-        <Field label={`Value${inputSuffix(f.unit.trim()) ? ` (${inputSuffix(f.unit.trim())})` : ''}`} hint={f.unit.trim() === '%' ? 'Type 25 for 25%' : undefined}>
+        <Field label={`Value${inputSuffix(f.unit) ? ` (${inputSuffix(f.unit)})` : ''}`} hint={f.unit === '%' ? 'Type 25 for 25%' : undefined}>
           <input className="num" inputMode="decimal" value={f.value} onChange={(e) => set({ value: e.target.value })} required aria-invalid={f.value !== '' && value === null} />
         </Field>
-        <Field label="Driver type">
-          <input value={f.driverType} onChange={(e) => set({ driverType: e.target.value })} maxLength={100} />
-        </Field>
         <Field label="Confidence">
-          <input value={f.confidence} onChange={(e) => set({ confidence: e.target.value })} maxLength={40} />
+          <select value={f.confidence} onChange={(e) => set({ confidence: e.target.value })}>
+            <option value="">Not set</option>
+            {CONFIDENCE_LEVELS.map((c) => (
+              <option key={c} value={c}>
+                {c}
+              </option>
+            ))}
+          </select>
         </Field>
         <Field label="Owner">
-          <input value={f.owner} onChange={(e) => set({ owner: e.target.value })} maxLength={100} />
+          <select value={owner} onChange={(e) => set({ owner: e.target.value })}>
+            {!owner && <option value="">Choose a person</option>}
+            {people.map((p) => (
+              <option key={p} value={p}>
+                {p}
+              </option>
+            ))}
+          </select>
         </Field>
       </div>
-      <datalist id={listId}>
-        <option value="%" />
-        <option value={currency} />
-      </datalist>
       <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
         <button type="submit" className="btn primary" disabled={!key || taken || value === null || create.isPending}>
           {canAdopt ? 'Add assumption' : 'Propose assumption'}
@@ -506,4 +528,17 @@ function NewAssumption({
       {create.error ? <ErrorBox error={create.error} /> : null}
     </form>
   );
+}
+
+const CONFIDENCE_LEVELS = ['25%', '50%', '75%', '100%'];
+
+/** Percentage, the program's currency and a plain number, plus any other unit the program's assumptions already use. */
+function unitChoices(currency: string, used: string[]): { value: string; label: string }[] {
+  const base = [
+    { value: '%', label: '% (percentage)' },
+    { value: currency, label: `${currency} (money)` },
+    { value: '', label: 'Number (no unit)' },
+  ];
+  const extra = [...new Set(used.map((u) => u.trim()))].filter((u) => !base.some((b) => b.value === u)).sort((a, b) => a.localeCompare(b));
+  return [...base, ...extra.map((u) => ({ value: u, label: u }))];
 }
