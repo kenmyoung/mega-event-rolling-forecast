@@ -115,7 +115,9 @@ export function cockpitRoutes(app: FastifyInstance, db: Db) {
       bridge: r.bridge && prior ? { ...r.bridge, since: { id: prior.id, label: prior.label, takenAt: prior.takenAt } } : null,
       proposals: { assumptions: proposedAssumptions[0]!.n, clientRates: proposedRates[0]!.n },
       attention: {
-        itemsOnFallback: r.health.itemsOnFallback,
+        itemsOnFallback: r.health.fallbackItemsInUse.length,
+        fallbackItems: r.health.fallbackItemsInUse,
+        phasingPeriod: r.health.phasingPeriod,
         pendingCOs: r.health.pendingCOs,
         linesFlagged: r.health.linesFlagged,
         rowsFlagged: r.health.rowsFlagged,
