@@ -76,6 +76,18 @@ describe('team plan', () => {
     expect(line.costActual + line.costOpenPO + line.costSigned + line.costQuoted + line.costFallback).toBeCloseTo(line.costEac, 6);
   });
 
+  it('widens the phasing timeline to every month a line touches, keeping the configured window as is', () => {
+    const early = { ...lead, weeks: { '2029-11-05': 1 } };
+    const r = calculateProgram(input([early]));
+    expect(r.phasing.months[0]).toBe('2030-01');
+    expect(r.phasing.unphasedRevenue).toBeCloseTo(5_000, 6);
+    expect(r.phasing.timeline.months[0]).toBe('2029-11');
+    expect(r.phasing.timeline.months.at(-1)).toBe('2030-12');
+    expect(r.phasing.timeline.months).toHaveLength(14);
+    expect(r.phasing.timeline.revenue[0]).toBe(5_000);
+    expect(r.phasing.timeline.unphasedRevenue).toBeCloseTo(0, 6);
+  });
+
   it('charges a share of time, nothing inside an uncharged window, and nothing at a zero share', () => {
     const half = { ...lead, id: 'P2', chargedShare: 0.5 };
     const windowed = { ...lead, id: 'P3', unchargedWindows: [{ from: '2030-01-01', to: '2030-01-18' }] };

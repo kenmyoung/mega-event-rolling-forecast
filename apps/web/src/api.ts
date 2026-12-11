@@ -124,7 +124,7 @@ export interface Cockpit {
   venues: (Breakdown & { id: string; code: string; name: string; cluster: string; isShared: boolean })[];
   workstreams: (Breakdown & { name: string })[];
   bridge: (import('./bridge').BridgeData & { since: { id: string; label: string; takenAt: string } }) | null;
-  phasing: { months: string[]; revenue: number[]; cost: number[]; unphasedRevenue: number; unphasedCost: number };
+  phasing: PhasingSeries & { timeline: PhasingSeries };
   proposals: { assumptions: number; clientRates: number };
   attention: {
     itemsOnFallback: number;
@@ -689,4 +689,12 @@ export interface TeamSheet {
   lastWeek: string | null;
   positions: SheetPosition[];
   problem?: string;
+}
+
+export interface PhasingSeries {
+  months: string[];
+  revenue: number[];
+  cost: number[];
+  unphasedRevenue: number;
+  unphasedCost: number;
 }

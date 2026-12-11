@@ -22,7 +22,7 @@ The engine reproduces the v3 workbook exactly (see `test-data/reference`). Build
 
 8. **Unknown tiers adjust by 0%.** A row with a missing or unrecognised quantity tier gets no band. It is flagged "Missing quantity tier" and adds no uncertainty to the range.
 
-9. **Phasing window.** v3 phases 22 months from the phasing start month. Amounts outside the window show as "EAC not phased". *Engine: the window length is a program setting.*
+9. **Phasing window.** v3 phases 22 months from the phasing start month. Amounts outside the window show as "EAC not phased". *Engine: the window length is a program setting. The engine also returns `phasing.timeline`, the same spread over every month any line touches, which the cockpit chart shows; `phasing` itself still matches v3.*
 
 10. **Lookups take the first match.** Where duplicate Active (or Proposed) versions exist, the first row wins, as with a spreadsheet lookup. The app prevents duplicates with a database constraint (ASM-02), so this only matters for imports. Imports must reject duplicates.
 
