@@ -1,7 +1,8 @@
-// Program settings: the program's name and as-of date, and the cost-side
+// Program settings: the program's name, stage and as-of date, and the cost-side
 // settings that drive risk and contingency. Saved with the version last read,
 // so two people editing at once cannot overwrite each other.
 
+import { PROGRAM_STAGES, type ProgramStage } from '@rolling-forecast/domain';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { cloneElement, useId, useState, type ReactElement } from 'react';
 import { api, type Program } from '../api';
@@ -13,17 +14,25 @@ import { FORECAST_KEYS, RISK_KEYS } from '../queries';
 interface Form {
   name: string;
   client: string;
+  stage: ProgramStage;
   asOfDate: string;
   contingencyBudget: string;
   managementReservePct: string;
   drawdownApprovalThreshold: string;
 }
 
+const STAGE_HINTS: Record<ProgramStage, string> = {
+  Pursuit: 'Not awarded yet: all revenue counts as an assumption, whatever its rate status',
+  Awarded: 'Awarded but not contracted: revenue firmness follows rate status and tiers',
+  Contracted: 'Under contract: revenue firmness follows rate status and tiers',
+};
+
 const grouped = (n: number) => n.toLocaleString('en-US', { maximumFractionDigits: 2 });
 
 const toForm = (p: Program): Form => ({
   name: p.name,
   client: p.client,
+  stage: p.stage ?? 'Contracted',
   asOfDate: p.asOfDate,
   contingencyBudget: grouped(p.contingencyBudget ?? 0),
   managementReservePct: String(+((p.managementReservePct ?? 0) * 100).toFixed(4)),
@@ -83,6 +92,7 @@ function SettingsForm({ program, editable, saved, setSaved }: { program: Program
           version: program.version,
           name: f.name.trim(),
           client: f.client.trim(),
+          stage: f.stage,
           asOfDate: f.asOfDate,
           contingencyBudget: values.contingencyBudget,
           managementReservePct: values.managementReservePct! / 100,
@@ -122,6 +132,15 @@ function SettingsForm({ program, editable, saved, setSaved }: { program: Program
           </Field>
           <Field label="Client">
             <input value={f.client} onChange={set('client')} disabled={!editable} />
+          </Field>
+          <Field label="Stage" hint={STAGE_HINTS[f.stage]}>
+            <select value={f.stage} onChange={set('stage')} disabled={!editable}>
+              {PROGRAM_STAGES.map((s) => (
+                <option key={s} value={s}>
+                  {s}
+                </option>
+              ))}
+            </select>
           </Field>
           <Field label="As-of date" hint="Actuals and commitments are read up to this date" invalid={invalid.asOfDate}>
             <input type="date" value={f.asOfDate} onChange={set('asOfDate')} disabled={!editable} />

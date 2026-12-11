@@ -39,6 +39,29 @@ describe('cockpit', () => {
     expect(preview.kpis).not.toEqual(active.kpis);
   });
 
+  it('counts all revenue as an assumption while the program is a pursuit', async () => {
+    const director = await ctx.as('director@example.com');
+    const before = (await director('GET', url('/cockpit'))).json();
+    expect(before.stage).toBe('Contracted');
+    expect(before.firmness.locked + before.firmness.priced + before.firmness.budget).toBeGreaterThan(0);
+
+    const program = (await director('GET', url(''))).json();
+    const patched = await director('PATCH', url(''), { version: program.version, stage: 'Pursuit' });
+    expect(patched.statusCode).toBe(200);
+    expect(patched.json().stage).toBe('Pursuit');
+
+    const pursuit = (await director('GET', url('/cockpit'))).json();
+    expect(pursuit.stage).toBe('Pursuit');
+    expect(pursuit.kpis).toEqual(before.kpis);
+    expect(pursuit.firmness).toEqual({ locked: 0, priced: 0, budget: 0, assumption: expect.closeTo(sum(Object.values(before.firmness) as number[]), 6) });
+    for (const v of pursuit.venues) expect(v.firmness.assumption).toBeCloseTo(v.revenueEac, 6);
+    for (const w of pursuit.workstreams) expect(w.firmness.locked + w.firmness.priced + w.firmness.budget).toBe(0);
+
+    expect((await director('PATCH', url(''), { version: patched.json().version, stage: 'Won' })).statusCode).toBe(400);
+    await director('PATCH', url(''), { version: patched.json().version, stage: 'Awarded' });
+    expect((await director('GET', url('/cockpit'))).json().firmness).toEqual(before.firmness);
+  });
+
   it('tells the web app what the user may do', async () => {
     const cluster = await ctx.as('cluster@example.com');
     const [p] = (await cluster('GET', '/programs')).json();

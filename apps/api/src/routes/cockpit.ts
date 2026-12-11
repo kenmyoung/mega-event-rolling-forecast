@@ -10,7 +10,7 @@ import { can } from '@rolling-forecast/domain';
 import { calculateProgram, TEAM_VENUE, type LineResult } from '@rolling-forecast/engine';
 import { principalFor } from '../auth.js';
 import type { Db } from '../db/client.js';
-import { assumptions, clientRates } from '../db/schema.js';
+import { assumptions, clientRates, programs } from '../db/schema.js';
 import { readCommitmentData } from '../forecast/commitments-data.js';
 import { loadProgramInput } from '../forecast/input.js';
 import { readForecastData } from '../forecast/lines-data.js';
@@ -24,17 +24,26 @@ const FIRMNESS = [
   { key: 'assumption', parts: ['revAssumption'] },
 ] as const;
 
-function firmness(lines: LineResult[]) {
-  return Object.fromEntries(
+type FirmnessKey = (typeof FIRMNESS)[number]['key'];
+
+/**
+ * Revenue by firmness. While the program is still a pursuit nothing has been
+ * awarded, so all of it counts as an assumption whatever its rates' status.
+ */
+export function firmness(lines: LineResult[], stage: string): Record<FirmnessKey, number> {
+  const byKey = Object.fromEntries(
     FIRMNESS.map((f) => [f.key, lines.reduce((s, l) => s + f.parts.reduce((t, p) => t + ((l as unknown as Record<string, number>)[p] ?? 0), 0), 0)]),
-  ) as Record<(typeof FIRMNESS)[number]['key'], number>;
+  ) as Record<FirmnessKey, number>;
+  if (stage !== 'Pursuit') return byKey;
+  const all = FIRMNESS.reduce((s, f) => s + byKey[f.key], 0);
+  return { locked: 0, priced: 0, budget: 0, assumption: all };
 }
 
-function totals(lines: LineResult[]) {
+function totals(lines: LineResult[], stage: string) {
   const revenueEac = lines.reduce((s, l) => s + l.revenueEac, 0);
   const costEac = lines.reduce((s, l) => s + l.costEac, 0);
   const grossProfit = revenueEac - costEac;
-  return { revenueEac, costEac, grossProfit, gpPct: revenueEac ? grossProfit / revenueEac : 0, firmness: firmness(lines), lines: lines.length };
+  return { revenueEac, costEac, grossProfit, gpPct: revenueEac ? grossProfit / revenueEac : 0, firmness: firmness(lines, stage), lines: lines.length };
 }
 
 export function cockpitRoutes(app: FastifyInstance, db: Db) {
@@ -44,13 +53,15 @@ export function cockpitRoutes(app: FastifyInstance, db: Db) {
     if (!can(who, 'costs.view')) throw forbidden();
     const set = (req.query as { set?: string }).set === 'preview' ? 'preview' : 'active';
 
-    const [input, stored, committed, proposedAssumptions, proposedRates] = await Promise.all([
+    const [input, stored, committed, proposedAssumptions, proposedRates, programRow] = await Promise.all([
       loadProgramInput(db, programId, set),
       readForecastData(db, programId),
       readCommitmentData(db, programId),
       db.select({ n: sql<number>`count(*)::int` }).from(assumptions).where(and(eq(assumptions.programId, programId), eq(assumptions.status, 'Proposed'), isNull(assumptions.deletedAt))),
       db.select({ n: sql<number>`count(*)::int` }).from(clientRates).where(and(eq(clientRates.programId, programId), eq(clientRates.lifecycle, 'Proposed'), isNull(clientRates.deletedAt))),
+      db.select({ stage: programs.stage }).from(programs).where(eq(programs.id, programId)),
     ]);
+    const stage = programRow[0]?.stage ?? 'Contracted';
     const r = calculateProgram(input);
     const byCode = new Map(r.lines.map((l) => [l.id, l]));
 
@@ -58,19 +69,19 @@ export function cockpitRoutes(app: FastifyInstance, db: Db) {
       .filter((v) => !v.deletedAt)
       .map((v) => {
         const lines = stored.lines.filter((l) => l.venueId === v.id).map((l) => byCode.get(l.code)).filter((l): l is LineResult => !!l);
-        return { id: v.id, code: v.code, name: v.name, cluster: v.cluster, isShared: v.isShared, ...totals(lines) };
+        return { id: v.id, code: v.code, name: v.name, cluster: v.cluster, isShared: v.isShared, ...totals(lines, stage) };
       })
       .filter((v) => v.lines > 0)
       .sort((a, b) => Number(a.isShared) - Number(b.isShared) || b.revenueEac - a.revenueEac);
     // The team plan reports as its own row, after the venues.
-    if (r.team.lines.length) venues.push({ id: 'team', code: '', name: TEAM_VENUE, cluster: '', isShared: true, ...totals(r.team.lines) });
+    if (r.team.lines.length) venues.push({ id: 'team', code: '', name: TEAM_VENUE, cluster: '', isShared: true, ...totals(r.team.lines, stage) });
 
     const linesOf = (name: string) => [
       ...stored.lines.filter((l) => l.workstream === name).map((l) => byCode.get(l.code)).filter((l): l is LineResult => !!l),
       ...r.team.lines.filter((l) => l.workstream === name),
     ];
     const workstreams = [...new Set([...stored.lines.map((l) => l.workstream), ...r.team.lines.map((l) => l.workstream)])]
-      .map((name) => ({ name, ...totals(linesOf(name)) }))
+      .map((name) => ({ name, ...totals(linesOf(name), stage) }))
       .sort((a, b) => b.revenueEac - a.revenueEac);
 
     const prior = await latestSnapshot(db, programId);
@@ -85,7 +96,8 @@ export function cockpitRoutes(app: FastifyInstance, db: Db) {
       atCompletion: r.atCompletion,
       contingency: r.contingency,
       managementReservePct: input.settings.managementReservePct,
-      firmness: firmness(r.lines),
+      stage,
+      firmness: firmness(r.lines, stage),
       revenueLadder: r.revenueLadder,
       costLadder: r.costLadder,
       revenueGrid: r.revenueGrid,

@@ -21,6 +21,7 @@ export function serializeProgram(p: ProgramRow, who: Principal | null) {
     code: p.code,
     name: p.name,
     client: p.client,
+    stage: p.stage,
     currency: p.currency,
     asOfDate: p.asOfDate,
     phasingStart: toMonth(p.phasingStart),

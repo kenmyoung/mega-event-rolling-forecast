@@ -37,10 +37,19 @@ export function bandsToEngine(b: BandLists) {
   };
 }
 
+/**
+ * Where the program's deal stands with the client, earliest first. While a
+ * program is still being pursued nothing has been awarded, so every revenue
+ * figure reads as an assumption however firm its rates look.
+ */
+export const PROGRAM_STAGES = ['Pursuit', 'Awarded', 'Contracted'] as const;
+export type ProgramStage = (typeof PROGRAM_STAGES)[number];
+
 export const programCreateSchema = z.object({
   code: z.string().trim().min(2).max(32).regex(/^[A-Za-z0-9_-]+$/),
   name: z.string().trim().min(1).max(200),
   client: z.string().trim().max(200).default(''),
+  stage: z.enum(PROGRAM_STAGES).default('Contracted'),
   currency: z.string().length(3).toUpperCase(),
   asOfDate: isoDate,
   phasingStart: month,
