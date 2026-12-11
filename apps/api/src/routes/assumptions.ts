@@ -16,7 +16,7 @@ import { calculateProgram, type ProgramInput, type ProgramResult } from '@rollin
 import { audit, businessFields } from '../audit.js';
 import { principalFor } from '../auth.js';
 import type { Db } from '../db/client.js';
-import { assumptions, auditEvents, catalogItems, clientRates, forecastLines, rateChanges, teamOneTimeRules, teamPositions, users } from '../db/schema.js';
+import { assumptions, auditEvents, catalogItems, clientRates, expenseRows, forecastLines, rateChanges, teamOneTimeRules, teamPositions, users } from '../db/schema.js';
 import { loadProgramInput } from '../forecast/input.js';
 import { conflict, forbidden } from '../http.js';
 
@@ -208,11 +208,12 @@ export function assumptionRoutes(app: FastifyInstance, db: Db) {
 
   /** Who and what read each key: lines, catalog items' fallback margins and team positions. */
   async function usage(programId: string) {
-    const [lineRefs, itemRefs, positionRefs, ruleRefs] = await Promise.all([
+    const [lineRefs, itemRefs, positionRefs, ruleRefs, costRefs] = await Promise.all([
       db.select({ rev: forecastLines.revenueAssumptionKey, margin: forecastLines.marginAssumptionKey }).from(forecastLines).where(and(eq(forecastLines.programId, programId), isNull(forecastLines.deletedAt))),
       db.select({ key: catalogItems.fallbackMarginKey }).from(catalogItems).where(and(eq(catalogItems.programId, programId), isNull(catalogItems.deletedAt))),
       db.select({ benefits: teamPositions.benefitsAssumptionKey, bonus: teamPositions.bonusAssumptionKey }).from(teamPositions).where(and(eq(teamPositions.programId, programId), isNull(teamPositions.deletedAt))),
       db.select({ key: teamOneTimeRules.assumptionKey }).from(teamOneTimeRules).where(and(eq(teamOneTimeRules.programId, programId), isNull(teamOneTimeRules.deletedAt))),
+      db.select({ key: expenseRows.unitCostAssumptionKey }).from(expenseRows).where(and(eq(expenseRows.programId, programId), isNull(expenseRows.deletedAt))),
     ]);
     return (key: string) => ({
       revenueLines: lineRefs.filter((l) => l.rev === key).length,
@@ -220,6 +221,7 @@ export function assumptionRoutes(app: FastifyInstance, db: Db) {
       fallbackItems: itemRefs.filter((i) => i.key === key).length,
       teamPositions: positionRefs.filter((p) => p.benefits === key || p.bonus === key).length,
       teamOneTimeCosts: ruleRefs.filter((r) => r.key === key).length,
+      expenseRows: costRefs.filter((r) => r.key === key).length,
     });
   }
 
@@ -379,7 +381,7 @@ export function assumptionRoutes(app: FastifyInstance, db: Db) {
 }
 
 /** "2 lines as a revenue estimate, 1 team position" or '' when nothing uses the key. */
-function describeUse(u: { revenueLines: number; marginLines: number; fallbackItems: number; teamPositions: number; teamOneTimeCosts: number }) {
+function describeUse(u: { revenueLines: number; marginLines: number; fallbackItems: number; teamPositions: number; teamOneTimeCosts: number; expenseRows: number }) {
   const n = (count: number, one: string, many: string) => (count ? `${count} ${count === 1 ? one : many}` : '');
   return [
     n(u.revenueLines, 'line as a revenue estimate', 'lines as a revenue estimate'),
@@ -387,6 +389,7 @@ function describeUse(u: { revenueLines: number; marginLines: number; fallbackIte
     n(u.fallbackItems, 'catalog item as a fallback margin', 'catalog items as a fallback margin'),
     n(u.teamPositions, 'team position', 'team positions'),
     n(u.teamOneTimeCosts, 'one-time team cost', 'one-time team costs'),
+    n(u.expenseRows, 'expense cost row', 'expense cost rows'),
   ]
     .filter(Boolean)
     .join(', ');

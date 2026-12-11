@@ -87,7 +87,8 @@ export function LineForm({ programId, line, seesCosts, defaults, onDone, onCance
   const save = useMutation({
     mutationFn: () => {
       const body = {
-        venueId: v.venueId, workstream: v.workstream, category: v.category, subcategory: v.subcategory, owner: v.owner,
+        // An expense line with no venue goes on the program-wide (shared) venue.
+        venueId: v.venueId || (v.model === 'Expense' && !line ? null : v.venueId), workstream: v.workstream, category: v.category, subcategory: v.subcategory, owner: v.owner,
         startMonth: v.startMonth || null, endMonth: v.endMonth || null, model: v.model, note: v.note,
         ...(seesCosts ? { revenueAssumptionKey: v.revenueAssumptionKey, marginAssumptionKey: v.marginAssumptionKey } : {}),
       };
@@ -117,11 +118,22 @@ export function LineForm({ programId, line, seesCosts, defaults, onDone, onCance
             <input value={v.code} onChange={(e) => set({ code: e.target.value })} required maxLength={64} autoFocus />
           </Field>
         )}
-        <Field label="Venue">
-          <select value={v.venueId} onChange={(e) => set({ venueId: e.target.value })} required>
-            <option value="" disabled>
-              Choose…
-            </option>
+        <Field label="Commercial model" hint={v.model === 'Expense' ? 'Cost only, such as travel or software: cost rows, no revenue' : undefined}>
+          <select value={v.model} onChange={(e) => set({ model: e.target.value })}>
+            <option>Rate card</option>
+            <option>Fixed</option>
+            {seesCosts && <option value="Expense">Expense (cost only)</option>}
+          </select>
+        </Field>
+        <Field label="Venue" hint={v.model === 'Expense' && !line ? 'Leave as Program-wide for costs no single venue carries' : undefined}>
+          <select value={v.venueId} onChange={(e) => set({ venueId: e.target.value })} required={v.model !== 'Expense' || !!line}>
+            {v.model === 'Expense' && !line ? (
+              <option value="">{(venues.data ?? []).find((x) => x.isShared)?.name ?? 'Program-wide'}</option>
+            ) : (
+              <option value="" disabled>
+                Choose…
+              </option>
+            )}
             {(venues.data ?? []).map((x) => (
               <option key={x.id} value={x.id}>
                 {x.name}
@@ -141,19 +153,13 @@ export function LineForm({ programId, line, seesCosts, defaults, onDone, onCance
         <Field label="Owner">
           <input value={v.owner} onChange={(e) => set({ owner: e.target.value })} maxLength={100} />
         </Field>
-        <Field label="Commercial model">
-          <select value={v.model} onChange={(e) => set({ model: e.target.value })}>
-            <option>Rate card</option>
-            <option>Fixed</option>
-          </select>
-        </Field>
         <Field label="Start month">
           <input type="month" value={v.startMonth} onChange={(e) => set({ startMonth: e.target.value })} />
         </Field>
         <Field label="End month">
           <input type="month" value={v.endMonth} min={v.startMonth || undefined} onChange={(e) => set({ endMonth: e.target.value })} />
         </Field>
-        {seesCosts && (
+        {seesCosts && v.model !== 'Expense' && (
           <>
             <Field label="Revenue assumption" hint="Used while the line has no quantities">
               <ListInput value={v.revenueAssumptionKey} onChange={(x) => set({ revenueAssumptionKey: x })} options={keys} />

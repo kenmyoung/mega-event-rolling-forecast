@@ -332,7 +332,7 @@ export const forecastLines = pgTable(
     /** 'YYYY-MM' */
     startMonth: text('start_month'),
     endMonth: text('end_month'),
-    model: text('model').notNull().default('Rate card'), // Rate card | Fixed
+    model: text('model').notNull().default('Rate card'), // Rate card | Fixed | Expense
     revenueAssumptionKey: text('revenue_assumption_key').notNull().default(''),
     marginAssumptionKey: text('margin_assumption_key').notNull().default(''),
     note: text('note').notNull().default(''),
@@ -369,6 +369,30 @@ export const quantityRows = pgTable(
     ...audited(),
   },
   (t) => [index('quantity_rows_line').on(t.lineId), index('quantity_rows_program').on(t.programId)],
+);
+
+/** Cost rows on Expense lines: spending that doesn't come from a rate card. */
+export const expenseRows = pgTable(
+  'expense_rows',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    programId: uuid('program_id').notNull().references(() => programs.id),
+    lineId: uuid('line_id').notNull().references(() => forecastLines.id),
+    description: text('description').notNull(),
+    quantity: numeric('quantity').notNull().default('1'),
+    unit: text('unit').notNull().default(''),
+    unitCost: numeric('unit_cost', { precision: 18, scale: 2 }).notNull().default('0'),
+    /** Assumption holding the unit cost; '' = the typed unit cost. */
+    unitCostAssumptionKey: text('unit_cost_assumption_key').notNull().default(''),
+    /** Fallback (estimate) | Quoted | Signed */
+    basis: text('basis').notNull().default('Fallback'),
+    /** 'YYYY-MM'; null = spread over the line's months. */
+    month: text('month'),
+    note: text('note').notNull().default(''),
+    sortOrder: integer('sort_order').notNull().default(0),
+    ...audited(),
+  },
+  (t) => [index('expense_rows_line').on(t.lineId), index('expense_rows_program').on(t.programId)],
 );
 
 // ---- Commitments, purchase orders and invoices (CMT-01 to CMT-04) ----

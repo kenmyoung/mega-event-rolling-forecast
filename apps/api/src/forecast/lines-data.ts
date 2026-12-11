@@ -2,24 +2,26 @@
 // engine-shaped lines and rows into the database (used by tests and seeds).
 
 import { and, eq, isNull } from 'drizzle-orm';
-import type { EquipmentRow, ForecastLine, LaborRow, PrintRow } from '@rolling-forecast/engine';
+import type { EquipmentRow, ExpenseRow, ForecastLine, LaborRow, PrintRow, SupplierBasis } from '@rolling-forecast/engine';
 import type { Db } from '../db/client.js';
-import { forecastLines, quantityRows, venues } from '../db/schema.js';
+import { expenseRows, forecastLines, quantityRows, venues } from '../db/schema.js';
 
 export interface ForecastData {
   lines: ForecastLine[];
   printRows: PrintRow[];
   laborRows: LaborRow[];
   equipmentRows: EquipmentRow[];
+  expenseRows?: ExpenseRow[];
 }
 
 const num = (v: string | null) => (v === null ? 0 : Number(v));
 
 export async function readForecastData(db: Db, programId: string) {
-  const [lineRows, rows, venueRows] = await Promise.all([
+  const [lineRows, rows, venueRows, costRows] = await Promise.all([
     db.select().from(forecastLines).where(and(eq(forecastLines.programId, programId), isNull(forecastLines.deletedAt))),
     db.select().from(quantityRows).where(and(eq(quantityRows.programId, programId), isNull(quantityRows.deletedAt))),
     db.select().from(venues).where(eq(venues.programId, programId)),
+    db.select().from(expenseRows).where(and(eq(expenseRows.programId, programId), isNull(expenseRows.deletedAt))),
   ]);
   const venueName = new Map(venueRows.map((v) => [v.id, v.name]));
   const lineCode = new Map(lineRows.map((l) => [l.id, l.code]));
@@ -45,8 +47,15 @@ export async function readForecastData(db: Db, programId: string) {
     equipmentRows: live
       .filter((r) => r.discipline === 'equipment')
       .map((r) => ({ lineId: lineCode.get(r.lineId)!, code: r.code, units: num(r.count), days: num(r.days), tier: r.tier })),
+    expenseRows: costRows
+      .filter((r) => lineCode.has(r.lineId))
+      .sort((a, b) => a.sortOrder - b.sortOrder)
+      .map((r) => ({
+        id: r.id, lineId: lineCode.get(r.lineId)!, description: r.description, quantity: num(r.quantity), unit: r.unit, unitCost: num(r.unitCost),
+        unitCostAssumptionId: r.unitCostAssumptionKey, basis: r.basis as SupplierBasis, month: r.month,
+      })),
   };
-  return { data, lines: lineRows, rows: live, venues: venueRows };
+  return { data, lines: lineRows, rows: live, venues: venueRows, expenseRows: costRows.filter((r) => lineCode.has(r.lineId)).sort((a, b) => a.sortOrder - b.sortOrder) };
 }
 
 /**

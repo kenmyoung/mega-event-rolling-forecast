@@ -165,17 +165,17 @@ export function LinesPage() {
                       </td>
                       <td style={{ whiteSpace: 'nowrap' }}>{monthRange(l.startMonth, l.endMonth)}</td>
                       <td>
-                        <span className={`chip ${BASIS_CHIP[l.revenueBasis] ?? ''}`}>{l.revenueBasis}</span>
+                        {l.model === 'Expense' ? <span className="chip">Expense, not billed</span> : <span className={`chip ${BASIS_CHIP[l.revenueBasis] ?? ''}`}>{l.revenueBasis}</span>}
                       </td>
-                      <td className="r">{money(l.revenueEac, cur)}</td>
+                      <td className="r">{l.model === 'Expense' ? <span className="muted">–</span> : money(l.revenueEac, cur)}</td>
                       <td className="r muted">
-                        {money(l.downsideRevenue, cur)} / {money(l.upsideRevenue, cur)}
+                        {l.model === 'Expense' ? '–' : `${money(l.downsideRevenue, cur)} / ${money(l.upsideRevenue, cur)}`}
                       </td>
                       {seesCosts && (
                         <>
                           <td className="r">{money(l.costEac ?? 0, cur)}</td>
                           <td className="r">{money(l.committedCost ?? 0, cur)}</td>
-                          <td className="r">{pct(l.gpPct ?? 0)}</td>
+                          <td className="r">{l.model === 'Expense' ? <span className="muted">–</span> : pct(l.gpPct ?? 0)}</td>
                           <td>{l.check && l.check !== 'OK' ? <span className="chip risk">{l.check}</span> : <span className="chip good">OK</span>}</td>
                         </>
                       )}

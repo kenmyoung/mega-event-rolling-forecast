@@ -64,6 +64,19 @@ A program has a stage: Pursuit, Awarded or Contracted (Program settings). Progra
 - **Awarded and Contracted.** Firmness follows the normal revenue ladder.
 - **Display only.** The stage regroups firmness for display. It does not change the engine's EAC, ranges, downside or upside, so it needs no reference case.
 
+## Expense lines (not in the v3 workbook)
+
+A forecast line can use the commercial model **Expense** for costs that don't come from a rate card, such as travel, software licences or office costs.
+
+- **Cost rows.** Each row is quantity × unit cost. The unit cost is typed, or taken from an assumption, so it previews and adopts with assumptions. Each row has a basis (Estimate, Quoted or Signed) and an optional month.
+- **Cost EAC.** Planned = the sum of row costs. Cost EAC = committed (POs, or invoices where higher) + max(0, planned − committed). When commitments pass the plan the line shows the check "Committed above plan".
+- **Phasing.** A row with a month falls in that month. Rows without one spread evenly over the line's months. The profile is scaled to the cost EAC.
+- **Range.** Downside and upside use the supplier band for each row's basis (Estimate = Fallback); cost already on a PO uses the lump band.
+- **No revenue.** Expense lines are not billed to the client, so revenue is 0 and GP is −cost EAC.
+- **Venue.** An expense line can sit on a venue or, by default, on the program's shared "Program-wide" venue, which is created when first needed. Venue-scoped roles don't see expense lines, and venue plans leave them out.
+
+Existing reference cases have no expense lines, so their results don't change.
+
 ## Precision
 
 The engine computes in double precision, like Excel. Reference tests compare amounts to within half a cent, and ratios to within 1e-7. Rounding to 2 decimals for amounts and 4 for rates (NFR-08) happens at storage and display, never mid-calculation.

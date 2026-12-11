@@ -15,7 +15,7 @@ export function VenuePlansPage() {
   const cur = program?.currency ?? 'USD';
 
   const byVenue = new Map<string, { count: number; value: number }>();
-  for (const l of lines.data ?? []) {
+  for (const l of (lines.data ?? []).filter((x) => x.model !== 'Expense')) {
     const v = byVenue.get(l.venueId) ?? { count: 0, value: 0 };
     byVenue.set(l.venueId, { count: v.count + 1, value: v.value + l.rateCardRevenue });
   }

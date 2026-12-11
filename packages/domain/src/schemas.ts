@@ -344,12 +344,14 @@ export const assumptionSelectionSchema = z.object({ note, keys: z.array(code).mi
 
 // ---- Forecast lines and quantities (FCL-01 to FCL-05) ----
 
-export const COMMERCIAL_MODELS = ['Rate card', 'Fixed'] as const;
+/** Expense lines hold cost only, from cost rows, with no revenue. */
+export const COMMERCIAL_MODELS = ['Rate card', 'Fixed', 'Expense'] as const;
 
 export const lineCreateSchema = z
   .object({
     code,
-    venueId: z.string().uuid(),
+    /** Optional for an Expense line: blank = the program's shared (program-wide) venue, created if missing. */
+    venueId: z.string().uuid().nullable().default(null),
     workstream: z.string().trim().min(1).max(100),
     category: z.string().trim().min(1).max(100),
     subcategory: z.string().trim().max(100).default(''),
@@ -361,7 +363,8 @@ export const lineCreateSchema = z
     marginAssumptionKey: z.string().trim().max(64).default(''),
     note: z.string().trim().max(1000).default(''),
   })
-  .refine((l) => !l.startMonth || !l.endMonth || l.startMonth <= l.endMonth, { message: 'End month is before start month', path: ['endMonth'] });
+  .refine((l) => !l.startMonth || !l.endMonth || l.startMonth <= l.endMonth, { message: 'End month is before start month', path: ['endMonth'] })
+  .refine((l) => l.venueId !== null || l.model === 'Expense', { message: 'Pick a venue', path: ['venueId'] });
 export const lineUpdateSchema = z
   .object({
     venueId: z.string().uuid(),
@@ -615,3 +618,25 @@ export const teamOneTimeEntrySchema = z.object({
   actualMonth: month.nullable().default(null),
   note: z.string().trim().max(1000).default(''),
 });
+
+/** How firm an expense row's cost is. Fallback is shown as "Estimate". */
+export const EXPENSE_BASES = ['Fallback', 'Quoted', 'Signed'] as const;
+
+const expenseRowFields = {
+  description: z.string().trim().min(1).max(200),
+  quantity: z.number().finite().min(0),
+  unit: z.string().trim().max(40).default(''),
+  /** Typed unit cost; ignored when an assumption is set. */
+  unitCost: money.default(0),
+  unitCostAssumptionKey: z.string().trim().max(64).default(''),
+  basis: z.enum(EXPENSE_BASES).default('Fallback'),
+  /** 'YYYY-MM' the cost falls in; null = spread over the line's months. */
+  month: month.nullable().default(null),
+  note: z.string().trim().max(1000).default(''),
+};
+/** A cost row on an Expense line. */
+export const expenseRowSchema = z.object(expenseRowFields);
+export const expenseRowUpdateSchema = z
+  .object(expenseRowFields)
+  .partial()
+  .extend({ version: z.number().int() });
