@@ -27,6 +27,10 @@ describe('cockpit', () => {
     expect(c.atCompletion.downside.grossProfit).toBeLessThanOrEqual(c.atCompletion.expected.grossProfit);
     expect(c.phasing.months).toHaveLength(c.phasing.revenue.length);
     expect(c.attention).toHaveProperty('itemsOnFallback');
+    // The count is the items the forecast uses, and the link carries their codes.
+    expect(c.attention.fallbackItems).toHaveLength(c.attention.itemsOnFallback);
+    expect(c.attention.phasingPeriod.start).toBe(c.phasing.months[0]);
+    expect(c.attention.phasingPeriod.end).toBe(c.phasing.months[c.phasing.months.length - 1]);
   });
 
   it('shows proposals in preview', async () => {

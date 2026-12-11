@@ -8,12 +8,16 @@ export interface CatalogQuery {
   q: string;
   discipline: string;
   filter: CatalogFilter;
+  /** When set, only these item codes. */
+  only?: string[];
 }
 
-export function filterCatalog(items: CatalogItem[], { q, discipline, filter }: CatalogQuery): CatalogItem[] {
+export function filterCatalog(items: CatalogItem[], { q, discipline, filter, only }: CatalogQuery): CatalogItem[] {
   const needle = q.trim().toLowerCase();
+  const codes = only ? new Set(only) : null;
   return items.filter(
     (i) =>
+      (!codes || codes.has(i.code)) &&
       (!needle || i.code.toLowerCase().includes(needle) || i.description.toLowerCase().includes(needle)) &&
       (!discipline || i.discipline === discipline) &&
       (filter === 'all' ||

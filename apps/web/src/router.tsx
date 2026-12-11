@@ -124,7 +124,11 @@ const RATES_TABS: RatesTab[] = ['catalog', 'suppliers', 'changes'];
 export const ratesRoute = createRoute({
   getParentRoute: () => programRoute,
   path: '/rates',
-  validateSearch: (s: Record<string, unknown>): { tab?: RatesTab } => (RATES_TABS.includes(s.tab as RatesTab) ? { tab: s.tab as RatesTab } : {}),
+  // `items`: comma-separated item codes to show on the catalog (from the cockpit's Needs attention).
+  validateSearch: (s: Record<string, unknown>): { tab?: RatesTab; items?: string } => ({
+    ...(RATES_TABS.includes(s.tab as RatesTab) ? { tab: s.tab as RatesTab } : {}),
+    ...(typeof s.items === 'string' && s.items ? { items: s.items } : {}),
+  }),
   component: RateCardsPage,
 });
 

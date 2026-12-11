@@ -127,7 +127,12 @@ export interface Cockpit {
   phasing: PhasingSeries & { timeline: PhasingSeries };
   proposals: { assumptions: number; clientRates: number };
   attention: {
+    /** Rate-card items in use on quantity rows and still costed on a fallback margin. */
     itemsOnFallback: number;
+    /** Their codes. Absent from older servers. */
+    fallbackItems?: string[];
+    /** The program's phasing window, for the unphased item. Absent from older servers. */
+    phasingPeriod?: { start: string; end: string };
     pendingCOs: number;
     linesFlagged: number;
     rowsFlagged: number;

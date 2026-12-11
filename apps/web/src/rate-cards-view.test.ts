@@ -27,6 +27,10 @@ describe('filterCatalog', () => {
     expect(filterCatalog(items, { ...q, filter: 'attention' }).map((i) => i.code)).toEqual(['LAB-1']);
     expect(filterCatalog(items, { ...q, filter: 'unpriced' }).map((i) => i.code)).toEqual(['NEW-1']);
   });
+  it('limits to the given codes when a cockpit link names them', () => {
+    expect(filterCatalog(items, { ...q, only: ['NEW-1', 'LAB-1'] }).map((i) => i.code)).toEqual(['LAB-1', 'NEW-1']);
+    expect(filterCatalog(items, { ...q, only: [] })).toEqual([]);
+  });
 });
 
 describe('proposedChange', () => {

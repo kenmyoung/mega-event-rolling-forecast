@@ -8,7 +8,7 @@ import { BridgeChart } from '../components/BridgeChart';
 import { PreviewToggle, useProgram } from '../components/Shell';
 import { ErrorBox, Kpi, Skeletons } from '../components/ui';
 import { COST_FIRMNESS, FIRMNESS, firmnessShares, shares } from '../firmness';
-import { date, money, pct } from '../format';
+import { date, money, monthRange, pct } from '../format';
 import { useCockpit } from '../queries';
 import { rangePositions } from '../scale';
 
@@ -357,7 +357,7 @@ function BreakdownTable({ rows, currency, programId, preview, nameLabel }: { row
 
 function Attention({ c, programId, preview, proposals, currency, base }: { c: Cockpit; programId: string; preview: boolean; proposals: number; currency: string; base?: Cockpit }) {
   const a = c.attention;
-  const items: { tone: 'risk' | 'warn'; text: React.ReactNode; to?: 'lines' | 'assumptions' | 'team' }[] = [];
+  const items: { tone: 'risk' | 'warn'; text: React.ReactNode; to?: 'lines' | 'assumptions' | 'team' | 'rates' | 'phasing' }[] = [];
   if (proposals > 0) {
     items.push({
       tone: 'risk',
@@ -377,7 +377,19 @@ function Attention({ c, programId, preview, proposals, currency, base }: { c: Co
       ),
     });
   }
-  if (a.itemsOnFallback > 0) items.push({ tone: 'risk', text: <><strong>{a.itemsOnFallback} items</strong> still costed on a fallback target margin</> });
+  if (a.itemsOnFallback > 0)
+    items.push({
+      tone: 'risk',
+      to: 'rates',
+      text: (
+        <>
+          <strong>
+            {a.itemsOnFallback} rate-card item{a.itemsOnFallback === 1 ? '' : 's'}
+          </strong>{' '}
+          in the forecast still costed on a fallback target margin
+        </>
+      ),
+    });
   if (a.linesFlagged > 0) items.push({ tone: 'risk', to: 'lines', text: <><strong>{a.linesFlagged} lines</strong> flagged by model checks{a.flaggedLines[0] ? ` (e.g. ${a.flaggedLines[0].code}: ${a.flaggedLines[0].check})` : ''}</> });
   if (a.teamWithoutPay)
     items.push({
@@ -404,7 +416,20 @@ function Attention({ c, programId, preview, proposals, currency, base }: { c: Co
   if (a.rowsFlagged > 0) items.push({ tone: 'warn', to: 'lines', text: <><strong>{a.rowsFlagged} quantity rows</strong> could not be fully priced</> });
   if (a.overInvoicedPOs > 0) items.push({ tone: 'warn', text: <><strong>{a.overInvoicedPOs} purchase orders</strong> invoiced beyond their value</> });
   if (a.pendingCOs > 0) items.push({ tone: 'warn', text: <><strong>{money(a.pendingCOs, currency)}</strong> in pending change orders, not in revenue EAC</> });
-  if (Math.abs(a.unphasedEac) > 0.5) items.push({ tone: 'warn', text: <><strong>{money(a.unphasedEac, currency)}</strong> of EAC is not phased into months</> });
+  if (Math.abs(a.unphasedEac) > 0.5)
+    items.push({
+      tone: 'warn',
+      to: 'phasing',
+      text: a.phasingPeriod ? (
+        <>
+          <strong>{money(a.unphasedEac, currency)}</strong> of revenue and cost falls outside the phasing period ({monthRange(a.phasingPeriod.start, a.phasingPeriod.end)}) or on lines with no months
+        </>
+      ) : (
+        <>
+          <strong>{money(a.unphasedEac, currency)}</strong> of EAC is not phased into months
+        </>
+      ),
+    });
 
   return (
     <div className="card">
@@ -416,7 +441,17 @@ function Attention({ c, programId, preview, proposals, currency, base }: { c: Co
         </div>
       ) : (
         items.map((it, i) =>
-          it.to ? (
+          it.to === 'rates' ? (
+            <Link key={i} className="attention" to="/p/$programId/rates" params={{ programId }} search={{ ...(preview ? { preview: true } : {}), tab: 'catalog', items: (a.fallbackItems ?? []).join(',') || undefined }}>
+              <span className={`dot${it.tone === 'warn' ? ' warn' : ''}`} aria-hidden="true" />
+              <span>{it.text}</span>
+            </Link>
+          ) : it.to === 'phasing' ? (
+            <Link key={i} className="attention" to="/p/$programId/setup" params={{ programId }} search={{ ...(preview ? { preview: true } : {}), tab: 'tiers' }}>
+              <span className={`dot${it.tone === 'warn' ? ' warn' : ''}`} aria-hidden="true" />
+              <span>{it.text}</span>
+            </Link>
+          ) : it.to ? (
             <Link key={i} className="attention" to={it.to === 'assumptions' ? '/p/$programId/assumptions' : it.to === 'team' ? '/p/$programId/team' : '/p/$programId/lines'} params={{ programId }} search={preview ? { preview: true } : {}}>
               <span className={`dot${it.tone === 'warn' ? ' warn' : ''}`} aria-hidden="true" />
               <span>{it.text}</span>

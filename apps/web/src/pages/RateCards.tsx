@@ -27,7 +27,7 @@ function useRefresh() {
 
 export function RateCardsPage() {
   const { programId, preview, can } = useProgram();
-  const { tab = 'catalog' } = ratesRoute.useSearch();
+  const { tab = 'catalog', items: only } = ratesRoute.useSearch();
   const navigate = useNavigate();
   const costs = can('costs.view');
   const tabs: { key: RatesTab; label: string }[] = [
@@ -67,7 +67,7 @@ export function RateCardsPage() {
       ) : tab === 'changes' ? (
         <Changes />
       ) : (
-        <Catalog items={catalog.data} />
+        <Catalog items={catalog.data} only={only ? only.split(',') : undefined} onShowAll={() => navigate({ to: '.', search: (s: Record<string, unknown>) => ({ ...s, items: undefined }) })} />
       )}
     </>
   );
@@ -75,7 +75,7 @@ export function RateCardsPage() {
 
 // ------------------------------------------------------------------- catalog
 
-function Catalog({ items }: { items: CatalogItem[] }) {
+function Catalog({ items, only, onShowAll }: { items: CatalogItem[]; /** Item codes to show alone, from a cockpit link. */ only?: string[]; onShowAll: () => void }) {
   const { programId, program, can } = useProgram();
   const cur = program?.currency ?? 'USD';
   const manage = can('rates.manage');
@@ -89,7 +89,7 @@ function Catalog({ items }: { items: CatalogItem[] }) {
   const openRow = useDiscardGuard();
   const newForm = useDiscardGuard();
   const [selected, setSelected] = useState<Set<string>>(new Set());
-  const shown = filterCatalog(items, { q, discipline, filter });
+  const shown = filterCatalog(items, { q, discipline, filter, only });
   const proposals = items.filter((i) => i.proposed);
   const attention = items.filter((i) => i.check && i.check !== 'OK').length;
   const unpriced = items.filter((i) => i.side !== 'Cost' && !i.active).length;
@@ -121,6 +121,16 @@ function Catalog({ items }: { items: CatalogItem[] }) {
       </section>
 
       <section className="card" aria-label="Catalog">
+        {only && (
+          <div className="notice" role="status" style={{ marginBottom: 12 }}>
+            <span>
+              Showing the {number(only.length)} item{only.length === 1 ? '' : 's'} the forecast uses that {only.length === 1 ? 'is' : 'are'} still costed on a fallback target margin. Add a supplier rate to firm up the cost.
+            </span>
+            <button type="button" onClick={onShowAll}>
+              Show all items
+            </button>
+          </div>
+        )}
         <div className="toolbar">
           <div className="form-field" style={{ flex: '1 1 220px' }}>
             <label htmlFor={ids.q}>Search</label>

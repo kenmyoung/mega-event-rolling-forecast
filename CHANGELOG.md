@@ -9,6 +9,7 @@ or behaviour and PATCH for fixes.
 
 ## Unreleased
 
+- Cockpit Needs attention: "items costed on a fallback target margin" now counts only rate-card items the forecast actually uses, so team roles (costed from pay) and unused items no longer appear. It links to Rate cards showing just those items. The "not phased into months" item now says it is revenue and cost outside the phasing period, names the period, and links to Program setup's Tiers and phasing.
 - Program setup: create a program (blank or copying another's tiers, lists and assumptions), then manage its venues and phase dates, lists, team and roles, and tiers.
 - Rate cards screen: catalog with client-rate proposals, adoption and agreement status, costs and checks, supplier rates, change history.
 - Commitments and POs screen: enter client commitments and purchase orders by hand, with invoices against each PO.
