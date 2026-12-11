@@ -116,6 +116,75 @@ describe('assumption versions', () => {
   });
 });
 
+describe('maintaining assumptions', () => {
+  it('changes confidence, owner and description in place, for adopters only, keeping the change', async () => {
+    const director = await ctx.as('director@example.com');
+    await director('POST', url('/assumptions'), { key: 'KEEP-1', value: 0.3, unit: '%', confidence: '50%', owner: 'Someone' });
+    const production = await ctx.as('production@example.com');
+    expect((await production('PATCH', url('/assumptions/KEEP-1'), { confidence: '75%' })).statusCode).toBe(403);
+    expect((await director('PATCH', url('/assumptions/KEEP-1'), {})).statusCode).toBe(400);
+
+    const res = await director('PATCH', url('/assumptions/KEEP-1'), { confidence: '75%', owner: 'Someone else', note: 'Supplier quote in' });
+    expect(res.statusCode).toBe(200);
+    const row = byKey((await director('GET', url('/assumptions'))).json()).get('KEEP-1');
+    // Same version, same value: labels are not figures.
+    expect(row.active).toMatchObject({ versionNo: 1, value: 0.3, confidence: '75%', owner: 'Someone else' });
+
+    // An open proposal gets the new labels too.
+    await production('POST', url('/assumptions/proposals'), { items: [{ key: 'KEEP-1', value: 0.32 }] });
+    await director('PATCH', url('/assumptions/KEEP-1'), { confidence: '100%' });
+    const both = byKey((await director('GET', url('/assumptions'))).json()).get('KEEP-1');
+    expect([both.active.confidence, both.proposed.confidence]).toEqual(['100%', '100%']);
+
+    const events = (await director('GET', url('/assumptions/KEEP-1/events'))).json();
+    expect(events[events.length - 1]).toMatchObject({ kind: 'details', note: 'Supplier quote in', versionNo: 1, before: { confidence: '50%', owner: 'Someone' }, after: { confidence: '75%', owner: 'Someone else' } });
+    expect(events[events.length - 1].by).toBeTruthy();
+    await director('POST', url('/assumptions/discard'), { keys: ['KEEP-1'], note: 'Test only' });
+  });
+
+  it('retires an unused assumption and reactivates it, leaving it out of the forecast meanwhile', async () => {
+    const director = await ctx.as('director@example.com');
+    await director('POST', url('/assumptions'), { key: 'OLD-1', value: 0.25, unit: '%' });
+    expect((await director('POST', url('/assumptions/OLD-1/retire'), { note: '' })).statusCode).toBe(400);
+    const production = await ctx.as('production@example.com');
+    expect((await production('POST', url('/assumptions/OLD-1/retire'), { note: 'Not needed' })).statusCode).toBe(403);
+
+    const retired = await director('POST', url('/assumptions/OLD-1/retire'), { note: 'Not needed' });
+    expect(retired.json()).toMatchObject({ status: 'Retired', value: 0.25 });
+    expect(byKey((await director('GET', url('/assumptions'))).json()).has('OLD-1')).toBe(false);
+    expect(byKey((await director('GET', url('/assumptions?include=retired'))).json()).get('OLD-1')).toMatchObject({ active: null, proposed: null, retired: { value: 0.25, status: 'Retired' } });
+    const input = await loadProgramInput(ctx.db, ctx.programId, 'preview');
+    expect(input.assumptions.some((a) => a.id === 'OLD-1')).toBe(false);
+
+    // A retired key can't be proposed, re-created or retired twice.
+    expect((await production('POST', url('/assumptions/proposals'), { items: [{ key: 'OLD-1', value: 0.3 }] })).statusCode).toBe(409);
+    const again = await director('POST', url('/assumptions'), { key: 'OLD-1', value: 0.3 });
+    expect(again.statusCode).toBe(409);
+    expect(again.json().error ?? again.body).toMatch(/retired/i);
+    expect((await director('POST', url('/assumptions/OLD-1/retire'), { note: 'Again' })).statusCode).toBe(409);
+
+    const back = await director('POST', url('/assumptions/OLD-1/reactivate'), { note: 'Needed after all' });
+    expect(back.json()).toMatchObject({ status: 'Active', value: 0.25, versionNo: 1 });
+    expect((await director('POST', url('/assumptions/OLD-1/reactivate'), { note: 'Twice' })).statusCode).toBe(409);
+    const events = (await director('GET', url('/assumptions/OLD-1/events'))).json();
+    expect(events.map((e: any) => [e.kind, e.note])).toEqual([['reactivate', 'Needed after all'], ['retire', 'Not needed']]);
+  });
+
+  it('refuses to retire an assumption in use or with an open proposal', async () => {
+    const director = await ctx.as('director@example.com');
+    const used = await director('POST', url('/assumptions/M-PRINT/retire'), { note: 'Try' });
+    expect(used.statusCode).toBe(409);
+    expect(used.body).toMatch(/catalog item/);
+
+    await director('POST', url('/assumptions'), { key: 'OPEN-1', value: 1 });
+    const production = await ctx.as('production@example.com');
+    await production('POST', url('/assumptions/proposals'), { items: [{ key: 'OPEN-1', value: 2 }] });
+    const open = await director('POST', url('/assumptions/OPEN-1/retire'), { note: 'Try' });
+    expect(open.statusCode).toBe(409);
+    expect(open.body).toMatch(/open proposal/);
+  });
+});
+
 // Everything stored so far (settings, bands, assumptions with their versions,
 // catalog and rate cards) must reach the engine unchanged: with the reference
 // case's lines and quantities added, the forecast must match the workbook in

@@ -50,7 +50,8 @@ export async function readRateData(db: Db, programId: string) {
   const mixCode = new Map(mixes.map((m) => [m.id, m.code]));
 
   const data: RateData = {
-    assumptions: asms.map((a) => ({ id: a.key, version: a.versionNo, status: a.status as Assumption['status'], value: num(a.value) })),
+    // Retired keys are not part of the forecast.
+    assumptions: asms.filter((a) => a.status !== 'Retired').map((a) => ({ id: a.key, version: a.versionNo, status: a.status as Assumption['status'], value: num(a.value) })),
     catalog: items.map((i) => ({
       code: i.code,
       discipline: i.discipline,

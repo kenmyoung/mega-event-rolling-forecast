@@ -1,18 +1,22 @@
 // Assumption versions (ASM-01 to ASM-04) and the forecast with preview (RPT-10).
 //
 // Each assumption key has at most one Active and one Proposed version.
+// A key that is no longer needed is retired: its Active version becomes
+// Retired, so the forecast stops using it, and it can be reactivated later.
+// Retiring is refused while a line, catalog item or team position uses it,
+// because the forecast would silently read zero in its place.
 // Proposals change nothing until adopted; preview recalculates the forecast
 // with them (and with proposed client rates) so the effect is visible first.
 // Assumptions hold revenue estimates and margins, so they need costs.view.
 
 import { and, asc, desc, eq, inArray, isNull, max, sql } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
-import { assumptionCreateSchema, assumptionProposalSchema, assumptionSelectionSchema, can, type Capability, type Principal } from '@rolling-forecast/domain';
+import { assumptionCreateSchema, assumptionDetailsSchema, assumptionProposalSchema, assumptionRetireSchema, assumptionSelectionSchema, can, type Capability, type Principal } from '@rolling-forecast/domain';
 import { calculateProgram, type ProgramInput, type ProgramResult } from '@rolling-forecast/engine';
 import { audit, businessFields } from '../audit.js';
 import { principalFor } from '../auth.js';
 import type { Db } from '../db/client.js';
-import { assumptions, catalogItems, clientRates, forecastLines, rateChanges, users } from '../db/schema.js';
+import { assumptions, auditEvents, catalogItems, clientRates, forecastLines, rateChanges, teamPositions, users } from '../db/schema.js';
 import { loadProgramInput } from '../forecast/input.js';
 import { conflict, forbidden } from '../http.js';
 
@@ -42,10 +46,12 @@ export function assumptionRoutes(app: FastifyInstance, db: Db) {
   app.get('/programs/:programId/assumptions', async (req) => {
     const { programId } = req.params as { programId: string };
     await allowed(req, programId, 'costs.view');
+    // ?include=retired adds retired keys (with active and proposed null), for the Assumptions page.
+    const withRetired = (req.query as { include?: string }).include === 'retired';
     const rows = await db
       .select()
       .from(assumptions)
-      .where(and(eq(assumptions.programId, programId), isNull(assumptions.deletedAt), inArray(assumptions.status, ['Active', 'Proposed'])))
+      .where(and(eq(assumptions.programId, programId), isNull(assumptions.deletedAt), inArray(assumptions.status, withRetired ? ['Active', 'Proposed', 'Retired'] : ['Active', 'Proposed'])))
       .orderBy(asc(assumptions.key));
     const keys = [...new Set(rows.map((r) => r.key))];
     const people = await db.select({ id: users.id, name: users.displayName }).from(users);
@@ -54,7 +60,10 @@ export function assumptionRoutes(app: FastifyInstance, db: Db) {
     return keys.map((key) => {
       const active = rows.find((r) => r.key === key && r.status === 'Active');
       const proposed = rows.find((r) => r.key === key && r.status === 'Proposed');
-      return { key, active: named(active), proposed: named(proposed), change: active && proposed ? Number(proposed.value) - Number(active.value) : null };
+      const row = { key, active: named(active), proposed: named(proposed), change: active && proposed ? Number(proposed.value) - Number(active.value) : null };
+      if (!withRetired) return row;
+      const retired = active || proposed ? undefined : rows.filter((r) => r.key === key && r.status === 'Retired').sort((a, b) => b.versionNo - a.versionNo)[0];
+      return { ...row, retired: named(retired) };
     });
   });
 
@@ -80,8 +89,11 @@ export function assumptionRoutes(app: FastifyInstance, db: Db) {
     const status = can(who, 'assumptions.adopt') ? 'Active' : 'Proposed';
     const body = assumptionCreateSchema.parse(req.body);
     const created = await db.transaction(async (tx) => {
-      const [existing] = await tx.select({ id: assumptions.id }).from(assumptions).where(and(eq(assumptions.programId, programId), eq(assumptions.key, body.key))).limit(1);
+      const [existing] = await tx.select({ status: assumptions.status }).from(assumptions).where(and(eq(assumptions.programId, programId), eq(assumptions.key, body.key), isNull(assumptions.deletedAt), inArray(assumptions.status, ['Active', 'Proposed', 'Retired']))).limit(1);
+      if (existing?.status === 'Retired') throw conflict(`${body.key} is retired. Reactivate it from the Retired list instead.`);
       if (existing) throw conflict(`${body.key} already exists. Propose a new value instead.`);
+      const [taken] = await tx.select({ id: assumptions.id }).from(assumptions).where(and(eq(assumptions.programId, programId), eq(assumptions.key, body.key))).limit(1);
+      if (taken) throw conflict(`${body.key} was used before. Choose another key.`);
       const [row] = await tx
         .insert(assumptions)
         .values({ ...body, value: String(body.value), programId, versionNo: 1, status, createdBy: who.userId, updatedBy: who.userId })
@@ -194,6 +206,110 @@ export function assumptionRoutes(app: FastifyInstance, db: Db) {
     });
   });
 
+  /** Who and what read each key: lines, catalog items' fallback margins and team positions. */
+  async function usage(programId: string) {
+    const [lineRefs, itemRefs, positionRefs] = await Promise.all([
+      db.select({ rev: forecastLines.revenueAssumptionKey, margin: forecastLines.marginAssumptionKey }).from(forecastLines).where(and(eq(forecastLines.programId, programId), isNull(forecastLines.deletedAt))),
+      db.select({ key: catalogItems.fallbackMarginKey }).from(catalogItems).where(and(eq(catalogItems.programId, programId), isNull(catalogItems.deletedAt))),
+      db.select({ benefits: teamPositions.benefitsAssumptionKey, bonus: teamPositions.bonusAssumptionKey }).from(teamPositions).where(and(eq(teamPositions.programId, programId), isNull(teamPositions.deletedAt))),
+    ]);
+    return (key: string) => ({
+      revenueLines: lineRefs.filter((l) => l.rev === key).length,
+      marginLines: lineRefs.filter((l) => l.margin === key).length,
+      fallbackItems: itemRefs.filter((i) => i.key === key).length,
+      teamPositions: positionRefs.filter((p) => p.benefits === key || p.bonus === key).length,
+    });
+  }
+
+  /**
+   * Change confidence, owner or description of the live versions in place.
+   * These are labels, not figures, so no proposal is needed; the change is
+   * kept in the audit trail and shown with the key's history.
+   */
+  app.patch('/programs/:programId/assumptions/:key', async (req) => {
+    const { programId, key } = req.params as { programId: string; key: string };
+    const who = await allowed(req, programId, 'assumptions.adopt');
+    const { note, ...fields } = assumptionDetailsSchema.parse(req.body);
+    return db.transaction(async (tx) => {
+      const t = tx as Db;
+      const live = await t.select().from(assumptions).where(and(eq(assumptions.programId, programId), eq(assumptions.key, key), isNull(assumptions.deletedAt), inArray(assumptions.status, ['Active', 'Proposed'])));
+      if (!live.length) throw conflict(`${key} has no active or proposed version to change`);
+      const set = Object.fromEntries(Object.entries(fields).filter(([, v]) => v !== undefined)) as Partial<Pick<Row, 'description' | 'confidence' | 'owner'>>;
+      const out = [];
+      for (const r of live) {
+        const changed = Object.entries(set).filter(([k, v]) => r[k as keyof typeof set] !== v);
+        if (!changed.length) { out.push(r); continue; }
+        const [u] = await t.update(assumptions).set({ ...set, version: sql`${assumptions.version} + 1`, updatedAt: new Date(), updatedBy: who.userId }).where(eq(assumptions.id, r.id)).returning();
+        await audit(t, {
+          programId, actorId: who.userId, entity: 'assumption', entityId: r.id, action: 'update',
+          before: Object.fromEntries(changed.map(([k]) => [k, r[k as keyof typeof set]])),
+          after: { kind: 'details', note, ...Object.fromEntries(changed) },
+        });
+        out.push(u!);
+      }
+      return out.map(version);
+    });
+  });
+
+  /** Retire an Active assumption so the forecast stops using it. Refused while anything uses it or a proposal is open. */
+  app.post('/programs/:programId/assumptions/:key/retire', async (req) => {
+    const { programId, key } = req.params as { programId: string; key: string };
+    const who = await allowed(req, programId, 'assumptions.adopt');
+    const { note } = assumptionRetireSchema.parse(req.body);
+    const used = (await usage(programId))(key);
+    const uses = describeUse(used);
+    if (uses) throw conflict(`${key} is still used by ${uses}. Point them at another assumption first.`);
+    return db.transaction(async (tx) => {
+      const t = tx as Db;
+      const live = await t.select().from(assumptions).where(and(eq(assumptions.programId, programId), eq(assumptions.key, key), isNull(assumptions.deletedAt), inArray(assumptions.status, ['Active', 'Proposed'])));
+      if (live.some((r) => r.status === 'Proposed')) throw conflict(`${key} has an open proposal. Adopt or reject it before retiring.`);
+      const active = live.find((r) => r.status === 'Active');
+      if (!active) throw conflict(`${key} is not active`);
+      const [change] = await t.insert(rateChanges).values({ programId, kind: 'assumption_retire', note, itemCount: 1, createdBy: who.userId }).returning();
+      const [row] = await t.update(assumptions).set({ status: 'Retired', version: sql`${assumptions.version} + 1`, updatedAt: new Date(), updatedBy: who.userId }).where(eq(assumptions.id, active.id)).returning();
+      await audit(t, { programId, actorId: who.userId, entity: 'assumption', entityId: active.id, action: 'update', before: { status: 'Active' }, after: { kind: 'retire', note, status: 'Retired', changeId: change!.id } });
+      return version(row);
+    });
+  });
+
+  /** Bring a retired assumption back as Active, with the value it had. */
+  app.post('/programs/:programId/assumptions/:key/reactivate', async (req) => {
+    const { programId, key } = req.params as { programId: string; key: string };
+    const who = await allowed(req, programId, 'assumptions.adopt');
+    const { note } = assumptionRetireSchema.parse(req.body);
+    return db.transaction(async (tx) => {
+      const t = tx as Db;
+      const live = await t.select().from(assumptions).where(and(eq(assumptions.programId, programId), eq(assumptions.key, key), isNull(assumptions.deletedAt), inArray(assumptions.status, ['Active', 'Proposed', 'Retired']))).orderBy(desc(assumptions.versionNo));
+      if (live.some((r) => r.status !== 'Retired')) throw conflict(`${key} is not retired`);
+      const retired = live[0];
+      if (!retired) throw conflict(`${key} is not retired`);
+      const [change] = await t.insert(rateChanges).values({ programId, kind: 'assumption_reactivate', note, itemCount: 1, createdBy: who.userId }).returning();
+      const [row] = await t.update(assumptions).set({ status: 'Active', version: sql`${assumptions.version} + 1`, updatedAt: new Date(), updatedBy: who.userId }).where(eq(assumptions.id, retired.id)).returning();
+      await audit(t, { programId, actorId: who.userId, entity: 'assumption', entityId: retired.id, action: 'update', before: { status: 'Retired' }, after: { kind: 'reactivate', note, status: 'Active', changeId: change!.id } });
+      return version(row);
+    });
+  });
+
+  /** Changes made to a key without a new version: details edited, retired, reactivated. Newest first. */
+  app.get('/programs/:programId/assumptions/:key/events', async (req) => {
+    const { programId, key } = req.params as { programId: string; key: string };
+    await allowed(req, programId, 'costs.view');
+    const ids = (await db.select({ id: assumptions.id, versionNo: assumptions.versionNo }).from(assumptions).where(and(eq(assumptions.programId, programId), eq(assumptions.key, key))));
+    if (!ids.length) return [];
+    const versionOf = new Map(ids.map((r) => [r.id, r.versionNo]));
+    const rows = await db
+      .select({ id: auditEvents.id, at: auditEvents.at, entityId: auditEvents.entityId, before: auditEvents.before, after: auditEvents.after, by: users.displayName })
+      .from(auditEvents)
+      .leftJoin(users, eq(users.id, auditEvents.actorId))
+      .where(and(eq(auditEvents.programId, programId), eq(auditEvents.entity, 'assumption'), eq(auditEvents.action, 'update'), inArray(auditEvents.entityId, ids.map((r) => r.id))))
+      .orderBy(desc(auditEvents.at), desc(auditEvents.id));
+    return rows.map((r) => {
+      const { kind, note, changeId, ...after } = (r.after ?? {}) as Record<string, unknown>;
+      void changeId;
+      return { id: r.id, at: r.at, by: r.by ?? '', versionNo: versionOf.get(r.entityId) ?? null, kind: kind as string, note: (note as string) ?? '', before: r.before ?? {}, after };
+    });
+  });
+
   /**
    * What adopting proposals would do. With ?keys=a,b only those assumption
    * proposals are applied (proposed client rates are left out), so a person
@@ -204,11 +320,10 @@ export function assumptionRoutes(app: FastifyInstance, db: Db) {
     const { programId } = req.params as { programId: string };
     await allowed(req, programId, 'costs.view');
     const raw = (req.query as { keys?: string }).keys;
-    const [input, open, lineRefs, itemRefs] = await Promise.all([
+    const [input, open, usedBy] = await Promise.all([
       loadProgramInput(db, programId, 'preview'),
       db.select({ key: assumptions.key }).from(assumptions).where(and(eq(assumptions.programId, programId), eq(assumptions.status, 'Proposed'), isNull(assumptions.deletedAt))),
-      db.select({ rev: forecastLines.revenueAssumptionKey, margin: forecastLines.marginAssumptionKey }).from(forecastLines).where(and(eq(forecastLines.programId, programId), isNull(forecastLines.deletedAt))),
-      db.select({ key: catalogItems.fallbackMarginKey }).from(catalogItems).where(and(eq(catalogItems.programId, programId), isNull(catalogItems.deletedAt))),
+      usage(programId),
     ]);
     const openKeys = open.map((o) => o.key);
     const selected = raw === undefined ? openKeys : raw.split(',').map((k) => k.trim()).filter((k) => openKeys.includes(k));
@@ -225,11 +340,6 @@ export function assumptionRoutes(app: FastifyInstance, db: Db) {
     const active = figures(calculateProgram(withOnly([])));
     const preview = figures(calculateProgram(withOnly(selected)));
     const perKey = Object.fromEntries(openKeys.map((k) => [k, delta(active, figures(calculateProgram(withOnly([k]))))]));
-    const usedBy = (key: string) => ({
-      revenueLines: lineRefs.filter((l) => l.rev === key).length,
-      marginLines: lineRefs.filter((l) => l.margin === key).length,
-      fallbackItems: itemRefs.filter((i) => i.key === key).length,
-    });
     const allKeys = [...new Set(input.assumptions.map((a) => a.id))];
     return { selected, active, preview, delta: delta(active, preview), perKey, usedBy: Object.fromEntries(allKeys.map((k) => [k, usedBy(k)])) };
   });
@@ -264,6 +374,19 @@ export function assumptionRoutes(app: FastifyInstance, db: Db) {
       kpiDelta,
     };
   });
+}
+
+/** "2 lines as a revenue estimate, 1 team position" or '' when nothing uses the key. */
+function describeUse(u: { revenueLines: number; marginLines: number; fallbackItems: number; teamPositions: number }) {
+  const n = (count: number, one: string, many: string) => (count ? `${count} ${count === 1 ? one : many}` : '');
+  return [
+    n(u.revenueLines, 'line as a revenue estimate', 'lines as a revenue estimate'),
+    n(u.marginLines, 'line as a margin', 'lines as a margin'),
+    n(u.fallbackItems, 'catalog item as a fallback margin', 'catalog items as a fallback margin'),
+    n(u.teamPositions, 'team position', 'team positions'),
+  ]
+    .filter(Boolean)
+    .join(', ');
 }
 
 async function openProposals(t: Db, programId: string, keys: string[] | undefined) {
