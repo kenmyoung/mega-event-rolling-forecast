@@ -51,6 +51,7 @@ function CockpitBody({ c, base, currency, programId, preview, proposals }: { c: 
   const { can } = useProgram();
   const m = (v: number, sign = false) => money(v, currency, { sign });
   const k = c.kpis;
+  const timeline = c.phasing.timeline ?? c.phasing;
   const vs = (now: number, was: number | undefined, fmt: (v: number) => string) => (base && was !== undefined && Math.abs(now - was) > 0.5 ? `${fmt(now - was)} vs adopted` : null);
   const exp = c.atCompletion.expected;
 
@@ -127,10 +128,16 @@ function CockpitBody({ c, base, currency, programId, preview, proposals }: { c: 
             <h2>Monthly phasing</h2>
             <span className="hint">Revenue and cost EAC spread across each line's months</span>
           </div>
-          <PhasingChart months={c.phasing.months} revenue={c.phasing.revenue} cost={c.phasing.cost} currency={currency} />
-          {Math.abs(c.phasing.unphasedRevenue) + Math.abs(c.phasing.unphasedCost) > 0.5 && (
+          <PhasingChart
+            months={timeline.months}
+            revenue={timeline.revenue}
+            cost={timeline.cost}
+            currency={currency}
+            period={c.phasing.months.length ? { start: c.phasing.months[0]!, end: c.phasing.months[c.phasing.months.length - 1]! } : undefined}
+          />
+          {Math.abs(timeline.unphasedRevenue) + Math.abs(timeline.unphasedCost) > 0.5 && (
             <p className="small">
-              {m(c.phasing.unphasedRevenue)} revenue and {m(c.phasing.unphasedCost)} cost fall outside the phasing period or on lines without months.
+              {m(timeline.unphasedRevenue)} revenue and {m(timeline.unphasedCost)} cost sit on lines without months.
             </p>
           )}
         </div>

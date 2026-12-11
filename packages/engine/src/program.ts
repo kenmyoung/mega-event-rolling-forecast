@@ -68,7 +68,10 @@ export interface ProgramResult {
   costGrid: Record<string, Record<string, number>>;
   byVenue: Record<string, Breakdown>;
   byWorkstream: Record<string, Breakdown>;
-  phasing: { months: string[]; revenue: number[]; cost: number[]; unphasedRevenue: number; unphasedCost: number };
+  phasing: PhasingSeries & {
+    /** The window widened to cover every month any line touches, for a full-timeline view. */
+    timeline: PhasingSeries;
+  };
   bridge: {
     priorGrossProfit: number;
     steps: Record<string, { revenue: number; cost: number; gp: number }>;
@@ -99,6 +102,15 @@ function groupBy<T>(rows: T[], key: (r: T) => string): Map<string, T[]> {
     else m.set(k, [r]);
   }
   return m;
+}
+
+export interface PhasingSeries {
+  months: string[];
+  revenue: number[];
+  cost: number[];
+  /** EAC not placed in any of `months`. */
+  unphasedRevenue: number;
+  unphasedCost: number;
 }
 
 function addMonths(ym: string, n: number): string {
@@ -207,30 +219,52 @@ export function calculateProgram(input: ProgramInput): ProgramResult {
   }
 
   // Phasing: a line's own profile where it has one, else a straight-line spread across its months.
-  const months = Array.from({ length: input.settings.phasingMonths }, (_, i) => addMonths(input.settings.phasingStart, i));
-  const revenue = months.map(() => 0);
-  const cost = months.map(() => 0);
-  const monthIndex = new Map(months.map((m, i) => [m, i]));
+  // `phasing` covers the program's configured window (the v3 behaviour); `phasing.timeline`
+  // stretches that window to take in every month any line touches.
+  const windowMonths = Array.from({ length: input.settings.phasingMonths }, (_, i) => addMonths(input.settings.phasingStart, i));
+  let first = windowMonths[0]!;
+  let last = windowMonths[windowMonths.length - 1]!;
   for (const l of lines) {
-    if (l.profile) {
-      for (const p of l.profile) {
-        const i = monthIndex.get(p.month);
-        if (i === undefined) continue;
-        revenue[i]! += p.revenue;
-        cost[i]! += p.cost;
-      }
-      continue;
+    const touched = l.profile ? l.profile.filter((p) => p.revenue !== 0 || p.cost !== 0).map((p) => p.month) : l.monthsPhased > 0 && l.startMonth && l.endMonth ? [l.startMonth, l.endMonth] : [];
+    for (const m of touched) {
+      if (m < first) first = m;
+      if (m > last) last = m;
     }
-    if (l.monthsPhased <= 0 || !l.startMonth || !l.endMonth) continue;
-    months.forEach((m, i) => {
-      if (m >= l.startMonth! && m <= l.endMonth!) {
-        revenue[i]! += l.revenueEac / l.monthsPhased;
-        cost[i]! += l.costEac / l.monthsPhased;
-      }
-    });
   }
-  const unphasedRevenue = t.revenueEac - revenue.reduce((a, b) => a + b, 0);
-  const unphasedCost = t.costEac - cost.reduce((a, b) => a + b, 0);
+  const timelineMonths: string[] = [];
+  for (let m = first; m <= last; m = addMonths(m, 1)) timelineMonths.push(m);
+  const spread = (months: string[]) => {
+    const revenue = months.map(() => 0);
+    const cost = months.map(() => 0);
+    const monthIndex = new Map(months.map((m, i) => [m, i]));
+    for (const l of lines) {
+      if (l.profile) {
+        for (const p of l.profile) {
+          const i = monthIndex.get(p.month);
+          if (i === undefined) continue;
+          revenue[i]! += p.revenue;
+          cost[i]! += p.cost;
+        }
+        continue;
+      }
+      if (l.monthsPhased <= 0 || !l.startMonth || !l.endMonth) continue;
+      months.forEach((m, i) => {
+        if (m >= l.startMonth! && m <= l.endMonth!) {
+          revenue[i]! += l.revenueEac / l.monthsPhased;
+          cost[i]! += l.costEac / l.monthsPhased;
+        }
+      });
+    }
+    return {
+      months,
+      revenue,
+      cost,
+      unphasedRevenue: t.revenueEac - revenue.reduce((a, b) => a + b, 0),
+      unphasedCost: t.costEac - cost.reduce((a, b) => a + b, 0),
+    };
+  };
+  const timeline = spread(timelineMonths);
+  const { months, revenue, cost, unphasedRevenue, unphasedCost } = spread(windowMonths);
 
   // Bridge vs prior snapshot, by workstream.
   const bridge: ProgramResult['bridge'] = input.priorSnapshot ? gpBridge(input.priorSnapshot.lines, lines) : null;
@@ -273,7 +307,7 @@ export function calculateProgram(input: ProgramInput): ProgramResult {
     costGrid,
     byVenue: breakdown(lines, (l) => l.venue),
     byWorkstream: breakdown(lines, (l) => l.workstream),
-    phasing: { months, revenue, cost, unphasedRevenue, unphasedCost },
+    phasing: { months, revenue, cost, unphasedRevenue, unphasedCost, timeline },
     bridge,
     health: {
       proposedChanges:
