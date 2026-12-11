@@ -9,6 +9,7 @@ import { api, type AssumptionRow, type LineDetail } from '../api';
 import { money } from '../format';
 import { FORECAST_KEYS, useCatalog, useMixes, useReference, useVenues } from '../queries';
 import { ErrorBox } from './ui';
+import { UnsavedNote, useLeaveWithoutAsking, useUnsavedChanges } from './Unsaved';
 
 const invalidateForecast = (qc: ReturnType<typeof useQueryClient>) => Promise.all(FORECAST_KEYS.map((k) => qc.invalidateQueries({ queryKey: [k] })));
 
@@ -78,6 +79,8 @@ export function LineForm({ programId, line, seesCosts, defaults, onDone, onCance
       : { ...EMPTY, ...defaults },
   );
   const set = (patch: Partial<LineFormValues>) => setV((x) => ({ ...x, ...patch }));
+  const { dirty } = useUnsavedChanges(v);
+  const leave = useLeaveWithoutAsking();
   const list = (name: string) => (reference.data ?? []).filter((r) => r.list === name).map((r) => r.value);
   const keys = (assumptions.data ?? []).map((a) => a.key);
 
@@ -94,7 +97,7 @@ export function LineForm({ programId, line, seesCosts, defaults, onDone, onCance
     },
     onSuccess: async (res) => {
       await invalidateForecast(qc);
-      onDone(res.id);
+      await leave(() => onDone(res.id));
     },
   });
 
@@ -172,6 +175,7 @@ export function LineForm({ programId, line, seesCosts, defaults, onDone, onCance
         <button type="button" className="btn" onClick={onCancel}>
           Cancel
         </button>
+        <UnsavedNote dirty={dirty} />
       </div>
     </form>
   );
@@ -205,6 +209,8 @@ export function AddRowForm({ programId, lineId, tiers, currency, onDone }: { pro
   const [tier, setTier] = useState(tiers[0] ?? '');
   const [phase, setPhase] = useState('');
   const [billable, setBillable] = useState(true);
+  const { dirty } = useUnsavedChanges({ d, code, a, b, tier, phase, billable });
+  const leave = useLeaveWithoutAsking();
 
   const items = [...(catalog.data ?? [])].filter((i) => i.side !== 'Cost').sort((x, y) => rank(x.discipline, d) - rank(y.discipline, d) || x.code.localeCompare(y.code));
   const picked = items.find((i) => i.code === code);
@@ -222,7 +228,7 @@ export function AddRowForm({ programId, lineId, tiers, currency, onDone }: { pro
     },
     onSuccess: async () => {
       await invalidateForecast(qc);
-      onDone();
+      await leave(onDone);
     },
   });
 
@@ -303,6 +309,7 @@ export function AddRowForm({ programId, lineId, tiers, currency, onDone }: { pro
         <button type="button" className="btn small" onClick={onDone}>
           Cancel
         </button>
+        <UnsavedNote dirty={dirty} />
       </div>
     </form>
   );
@@ -314,11 +321,13 @@ export function AddRowForm({ programId, lineId, tiers, currency, onDone }: { pro
 export function DeleteWithReason({ what, path, version, onDone, onCancel }: { what: string; path: string; version: number; onDone: () => void | Promise<unknown>; onCancel: () => void }) {
   const qc = useQueryClient();
   const [reason, setReason] = useState('');
+  useUnsavedChanges(reason.trim());
+  const leave = useLeaveWithoutAsking();
   const del = useMutation({
     mutationFn: () => api(path, { method: 'DELETE', body: { reason, version } }),
     // Leave the page first: a deleted line's own query would otherwise refetch into a 404.
     onSuccess: async () => {
-      await onDone();
+      await leave(onDone);
       await invalidateForecast(qc);
     },
   });

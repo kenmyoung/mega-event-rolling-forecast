@@ -9,6 +9,7 @@ import { Fragment, useId, useState, type ReactNode } from 'react';
 import { api, type Commitment, type Invoice, type Line, type PurchaseOrder } from '../api';
 import { DeleteWithReason } from '../components/LineEditing';
 import { useProgram } from '../components/Shell';
+import { UnsavedNote, UnsavedScope, useDiscardGuard, useUnsavedChanges } from '../components/Unsaved';
 import { ErrorBox, Kpi, Skeletons } from '../components/ui';
 import { date, money, number } from '../format';
 import { commitmentTotals, filterCommitments, filterPos, poTotals } from '../commitments-view';
@@ -100,6 +101,8 @@ function PurchaseOrders({ lines }: { lines: Line[] }) {
   const [status, setStatus] = useState('');
   const [adding, setAdding] = useState(false);
   const [open, setOpen] = useState<string | null>(null);
+  const openRow = useDiscardGuard();
+  const newForm = useDiscardGuard();
   const ids = { q: useId(), l: useId(), s: useId() };
   if (pos.error) return <ErrorBox error={pos.error} />;
   if (!pos.data) return <Skeletons count={1} />;
@@ -134,12 +137,12 @@ function PurchaseOrders({ lines }: { lines: Line[] }) {
             </select>
           </div>
           {manage && (
-            <button type="button" className="btn primary small" style={{ alignSelf: 'end' }} onClick={() => setAdding(!adding)} disabled={!lines.length} title={lines.length ? undefined : 'Add a forecast line first'}>
+            <button type="button" className="btn primary small" style={{ alignSelf: 'end' }} onClick={() => void newForm.guard(() => setAdding(!adding))} disabled={!lines.length} title={lines.length ? undefined : 'Add a forecast line first'}>
               {adding ? 'Close' : 'New PO'}
             </button>
           )}
         </div>
-        {adding && <PoForm lines={lines} onDone={() => setAdding(false)} />}
+        <UnsavedScope scope={newForm.scope}>{adding && <PoForm lines={lines} onDone={() => setAdding(false)} />}</UnsavedScope>
         {!shown.length ? (
           <p className="empty">{pos.data.length ? 'Nothing matches.' : 'No purchase orders yet.'}</p>
         ) : (
@@ -162,9 +165,9 @@ function PurchaseOrders({ lines }: { lines: Line[] }) {
                   const isOpen = open === p.id;
                   return (
                     <Fragment key={p.id}>
-                      <tr className={`clickable${isOpen ? ' open' : ''}`} onClick={() => setOpen(isOpen ? null : p.id)}>
+                      <tr className={`clickable${isOpen ? ' open' : ''}`} onClick={() => void openRow.guard(() => setOpen(isOpen ? null : p.id))}>
                         <td className="mono nowrap">
-                          <button type="button" className="link-button mono" aria-expanded={isOpen} onClick={(e) => (e.stopPropagation(), setOpen(isOpen ? null : p.id))}>
+                          <button type="button" className="link-button mono" aria-expanded={isOpen} onClick={(e) => (e.stopPropagation(), void openRow.guard(() => setOpen(isOpen ? null : p.id)))}>
                             {p.poNumber}
                           </button>
                         </td>
@@ -181,7 +184,9 @@ function PurchaseOrders({ lines }: { lines: Line[] }) {
                       {isOpen && (
                         <tr className="detail-row">
                           <td colSpan={8}>
-                            <PoDetail po={p} lines={lines} onClose={() => setOpen(null)} />
+                            <UnsavedScope scope={openRow.scope}>
+                              <PoDetail po={p} lines={lines} onClose={() => setOpen(null)} />
+                            </UnsavedScope>
                           </td>
                         </tr>
                       )}
@@ -210,6 +215,7 @@ function PoForm({ po, lines, onDone }: { po?: PurchaseOrder; lines: Line[]; onDo
     issuedOn: po?.issuedOn ?? '',
     note: po?.note ?? '',
   });
+  const { dirty } = useUnsavedChanges(f);
   const amount = parseAmount(f.amount);
   const sell = parseAmount(f.sellValueCovered || '0');
   const save = useMutation({
@@ -263,6 +269,7 @@ function PoForm({ po, lines, onDone }: { po?: PurchaseOrder; lines: Line[]; onDo
         <button type="button" className="btn small" onClick={onDone}>
           Cancel
         </button>
+        <UnsavedNote dirty={dirty} />
       </div>
     </form>
   );
@@ -379,6 +386,7 @@ function InvoiceForm({ po }: { po: PurchaseOrder }) {
   const { programId } = useProgram();
   const refresh = useRefresh();
   const [f, setF] = useState({ invoiceNumber: '', amount: '', invoicedOn: '', note: '' });
+  useUnsavedChanges(f, { baseline: { invoiceNumber: '', amount: '', invoicedOn: '', note: '' } });
   const amount = parseAmount(f.amount);
   const add = useMutation({
     mutationFn: () => api(`/programs/${programId}/purchase-orders/${po.id}/invoices`, { method: 'POST', body: { invoiceNumber: f.invoiceNumber.trim(), amount, invoicedOn: f.invoicedOn || null, note: f.note.trim() } }),
@@ -428,6 +436,7 @@ function Commitments({ lines }: { lines: Line[] }) {
   const [type, setType] = useState('');
   const [editing, setEditing] = useState<string | null>(null);
   const [removing, setRemoving] = useState<Commitment | null>(null);
+  const edit = useDiscardGuard();
   const refresh = useRefresh();
   const ids = { q: useId(), l: useId(), t: useId() };
   if (rows.error) return <ErrorBox error={rows.error} />;
@@ -442,6 +451,7 @@ function Commitments({ lines }: { lines: Line[] }) {
           <Kpi key={k} label={k} value={money(v, cur)} small />
         ))}
       </section>
+      <UnsavedScope scope={edit.scope}>
       <section className="card" aria-label="Client commitments">
         <div className="toolbar">
           <div className="form-field" style={{ flex: '1 1 200px' }}>
@@ -462,7 +472,7 @@ function Commitments({ lines }: { lines: Line[] }) {
             </select>
           </div>
           {manage && (
-            <button type="button" className="btn primary small" style={{ alignSelf: 'end' }} onClick={() => setEditing(editing === 'new' ? null : 'new')} disabled={!lines.length} title={lines.length ? undefined : 'Add a forecast line first'}>
+            <button type="button" className="btn primary small" style={{ alignSelf: 'end' }} onClick={() => void edit.guard(() => setEditing(editing === 'new' ? null : 'new'))} disabled={!lines.length} title={lines.length ? undefined : 'Add a forecast line first'}>
               {editing === 'new' ? 'Close' : 'New commitment'}
             </button>
           )}
@@ -521,10 +531,10 @@ function Commitments({ lines }: { lines: Line[] }) {
                       <td>{c.note}</td>
                       {manage && (
                         <td className="nowrap" style={{ textAlign: 'right' }}>
-                          <button type="button" className="btn small" onClick={() => setEditing(c.id)} aria-label={`Edit ${c.reference}`}>
+                          <button type="button" className="btn small" onClick={() => void edit.guard(() => (setEditing(c.id), setRemoving(null)))} aria-label={`Edit ${c.reference}`}>
                             Edit
                           </button>{' '}
-                          <button type="button" className="icon-btn" onClick={() => setRemoving(c)} aria-label={`Remove ${c.reference}`}>
+                          <button type="button" className="icon-btn" onClick={() => void edit.guard(() => (setRemoving(c), setEditing(null)))} aria-label={`Remove ${c.reference}`}>
                             ×
                           </button>
                         </td>
@@ -537,6 +547,7 @@ function Commitments({ lines }: { lines: Line[] }) {
           </div>
         )}
       </section>
+      </UnsavedScope>
     </>
   );
 }
@@ -545,6 +556,7 @@ function CommitmentForm({ commitment, lines, onDone }: { commitment?: Commitment
   const { programId, program } = useProgram();
   const refresh = useRefresh();
   const [f, setF] = useState({ reference: commitment?.reference ?? '', lineId: commitment?.lineId ?? '', type: commitment?.type ?? COMMITMENT_TYPES[0], amount: commitment ? String(commitment.amount) : '', date: commitment?.date ?? '', note: commitment?.note ?? '' });
+  const { dirty } = useUnsavedChanges(f);
   const amount = parseAmount(f.amount);
   const save = useMutation({
     mutationFn: () => {
@@ -595,6 +607,7 @@ function CommitmentForm({ commitment, lines, onDone }: { commitment?: Commitment
         <button type="button" className="btn small" onClick={onDone}>
           Cancel
         </button>
+        <UnsavedNote dirty={dirty} />
       </div>
     </form>
   );

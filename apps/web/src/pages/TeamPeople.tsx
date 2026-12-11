@@ -9,6 +9,7 @@ import { Fragment, useId, useState, type ReactNode } from 'react';
 import { api, type TeamUnbilledSpan, type TeamEndReason, type TeamOpening, type TeamPerson, type TeamSeats, type TeamStaffing } from '../api';
 import { DeleteWithReason } from '../components/LineEditing';
 import { useProgram } from '../components/Shell';
+import { UnsavedNote, UnsavedScope, useDiscardGuard, useUnsavedChanges } from '../components/Unsaved';
 import { ErrorBox, Kpi, Skeletons } from '../components/ui';
 import { date, money, number } from '../format';
 import { FORECAST_KEYS } from '../queries';
@@ -77,6 +78,8 @@ export function PeoplePanel({ p, access }: { p: SeatPosition; access: Access }) 
   const { programId } = useProgram();
   const refresh = useTeamRefresh();
   const [mode, setMode] = useState<Mode>({ kind: 'idle' });
+  // One person form at a time: opening another closes the current one.
+  const forms = useDiscardGuard();
   const m = (v: number) => money(v, access.currency, { compact: false });
   const people = p.people ?? [];
   const replaced = new Set(people.map((x) => x.replacesId).filter(Boolean));
@@ -87,6 +90,7 @@ export function PeoplePanel({ p, access }: { p: SeatPosition; access: Access }) 
   const fillFrom = p.opening?.expectedFrom ?? p.opening?.neededFrom ?? access.asOfDate;
 
   return (
+    <UnsavedScope scope={forms.scope}>
     <div className="people-panel">
       <div className="toolbar" style={{ alignItems: 'center' }}>
         <h3 className="mini-head" style={{ margin: 0 }}>
@@ -94,7 +98,7 @@ export function PeoplePanel({ p, access }: { p: SeatPosition; access: Access }) 
         </h3>
         <SeatChip seats={p.seats} late={p.opening?.late} />
         {access.canStaff && mode.kind === 'idle' && (
-          <button type="button" className="btn primary small" onClick={() => setMode({ kind: 'add' })}>
+          <button type="button" className="btn primary small" onClick={() => void forms.guard(() => setMode({ kind: 'add' }))}>
             Fill seat
           </button>
         )}
@@ -215,22 +219,22 @@ export function PeoplePanel({ p, access }: { p: SeatPosition; access: Access }) 
                     {access.canStaff && (
                       <td>
                         <div className="action-bar" style={{ gap: 4 }}>
-                          <button type="button" className="btn small" onClick={() => setMode({ kind: 'edit', person: x })}>
+                          <button type="button" className="btn small" onClick={() => void forms.guard(() => setMode({ kind: 'edit', person: x }))}>
                             Edit
                           </button>
                           {!x.endReason ? (
-                            <button type="button" className="btn small" onClick={() => setMode({ kind: 'leave', person: x })}>
+                            <button type="button" className="btn small" onClick={() => void forms.guard(() => setMode({ kind: 'leave', person: x }))}>
                               Record departure
                             </button>
                           ) : (
                             !replaced.has(x.id) &&
                             x.endReason !== 'End of role' && (
-                              <button type="button" className="btn small" onClick={() => setMode({ kind: 'add', replaces: x })}>
+                              <button type="button" className="btn small" onClick={() => void forms.guard(() => setMode({ kind: 'add', replaces: x }))}>
                                 Replace
                               </button>
                             )
                           )}
-                          <button type="button" className="icon-btn" aria-label={`Remove ${x.name}`} onClick={() => setMode({ kind: 'remove', person: x })}>
+                          <button type="button" className="icon-btn" aria-label={`Remove ${x.name}`} onClick={() => void forms.guard(() => setMode({ kind: 'remove', person: x }))}>
                             ×
                           </button>
                         </div>
@@ -248,6 +252,7 @@ export function PeoplePanel({ p, access }: { p: SeatPosition; access: Access }) 
 
       {p.unbilledDays > 0 && <UnbilledDays p={p} canManage={access.canManage} pending={match.isPending} onMatch={(charge) => match.mutate(charge)} error={match.error} />}
     </div>
+    </UnsavedScope>
   );
 }
 
@@ -297,6 +302,7 @@ function OpenSeats({ p, access }: { p: SeatPosition; access: Access }) {
   const refresh = useTeamRefresh();
   const [editing, setEditing] = useState(false);
   const [value, setValue] = useState(p.openSeatsFrom ?? p.opening?.expectedFrom ?? '');
+  useUnsavedChanges(value, { baseline: p.openSeatsFrom ?? p.opening?.expectedFrom ?? '', enabled: editing });
   const id = useId();
   const save = useMutation({
     mutationFn: (openSeatsFrom: string | null) => api(`/programs/${programId}/team/positions/${p.id}/open-seats`, { method: 'PATCH', body: { openSeatsFrom, version: p.version } }),
@@ -413,6 +419,7 @@ function PersonForm({
     },
   });
   const set = (k: keyof typeof f) => (e: { target: { value: string } }) => setF({ ...f, [k]: e.target.value });
+  const { dirty } = useUnsavedChanges(f);
   const valid = f.name.trim() && f.startDate && (!f.endDate || f.endDate >= f.startDate) && pay !== null && (f.benefits.trim() === '' || benefits !== null);
   const budget = employee ? position.annualSalary : position.dayCost;
   const overBudget = access.canSeePay && pay && budget ? pay - budget : 0;
@@ -481,6 +488,7 @@ function PersonForm({
         <button type="button" className="btn small" onClick={onDone}>
           Cancel
         </button>
+        <UnsavedNote dirty={dirty} />
       </div>
     </form>
   );
@@ -492,6 +500,7 @@ function DepartureForm({ person, asOfDate, onDone }: { person: TeamPerson; asOfD
   const [endDate, setEndDate] = useState(person.endDate ?? maxDate(asOfDate, person.startDate));
   const [reason, setReason] = useState<Exclude<TeamEndReason, ''>>('Resigned');
   const [bonus, setBonus] = useState<'default' | 'keep' | 'forfeit'>('default');
+  const { dirty } = useUnsavedChanges({ endDate, reason, bonus });
   const ids = { d: useId(), r: useId(), b: useId() };
   const save = useMutation({
     mutationFn: () =>
@@ -549,6 +558,7 @@ function DepartureForm({ person, asOfDate, onDone }: { person: TeamPerson; asOfD
         <button type="button" className="btn small" onClick={onDone}>
           Cancel
         </button>
+        <UnsavedNote dirty={dirty} />
       </div>
     </form>
   );
@@ -570,6 +580,8 @@ export function Staffing() {
   const [open, setOpen] = useState<string | null>(null);
   const [filling, setFilling] = useState<string | null>(null);
   const [area, setArea] = useState('');
+  const openRow = useDiscardGuard();
+  const fillRow = useDiscardGuard();
   const areaId = useId();
   if (staffing.error) return <ErrorBox error={staffing.error} />;
   if (!staffing.data) return <Skeletons count={3} />;
@@ -658,7 +670,7 @@ export function Staffing() {
                         )}
                         {o.weeklyRevenuePerSeat !== undefined && <td className="num">{money(o.weeklyRevenuePerSeat * o.seats, s.currency)}</td>}
                         <td>
-                          <button type="button" className="btn small" aria-expanded={filling === o.positionId} onClick={() => setFilling(filling === o.positionId ? null : o.positionId)}>
+                          <button type="button" className="btn small" aria-expanded={filling === o.positionId} onClick={() => void fillRow.guard(() => setFilling(filling === o.positionId ? null : o.positionId))}>
                             {filling === o.positionId ? 'Close' : s.canStaff ? 'Fill seat' : 'People'}
                           </button>
                         </td>
@@ -666,7 +678,9 @@ export function Staffing() {
                       {filling === o.positionId && pos && (
                         <tr className="detail-row">
                           <td colSpan={8}>
-                            <PeoplePanel p={pos} access={access} />
+                            <UnsavedScope scope={fillRow.scope}>
+                              <PeoplePanel p={pos} access={access} />
+                            </UnsavedScope>
                           </td>
                         </tr>
                       )}
@@ -686,7 +700,7 @@ export function Staffing() {
           </h2>
           <div className="form-field" style={{ flex: '0 1 240px', marginLeft: 'auto' }}>
             <label htmlFor={areaId}>Workstream</label>
-            <select id={areaId} value={area} onChange={(e) => setArea(e.target.value)}>
+            <select id={areaId} value={area} onChange={(e) => void openRow.guard(() => setArea(e.target.value))}>
               <option value="">All</option>
               {areas.map((a) => (
                 <option key={a}>{a}</option>
@@ -713,9 +727,9 @@ export function Staffing() {
                   const isOpen = open === p.id;
                   return (
                     <Fragment key={p.id}>
-                      <tr className={`clickable${isOpen ? ' open' : ''}`} onClick={() => setOpen(isOpen ? null : p.id)}>
+                      <tr className={`clickable${isOpen ? ' open' : ''}`} onClick={() => void openRow.guard(() => setOpen(isOpen ? null : p.id))}>
                         <td>
-                          <button type="button" className="link-button" aria-expanded={isOpen} onClick={(e) => (e.stopPropagation(), setOpen(isOpen ? null : p.id))}>
+                          <button type="button" className="link-button" aria-expanded={isOpen} onClick={(e) => (e.stopPropagation(), void openRow.guard(() => setOpen(isOpen ? null : p.id)))}>
                             {p.title}
                           </button>
                           <span className="hint mono"> {p.code}</span>
@@ -730,7 +744,9 @@ export function Staffing() {
                       {isOpen && (
                         <tr className="detail-row">
                           <td colSpan={5}>
-                            <PeoplePanel p={p} access={access} />
+                            <UnsavedScope scope={openRow.scope}>
+                              <PeoplePanel p={p} access={access} />
+                            </UnsavedScope>
                           </td>
                         </tr>
                       )}

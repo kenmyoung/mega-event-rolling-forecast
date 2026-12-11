@@ -7,6 +7,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { cloneElement, useId, useState, type ReactElement } from 'react';
 import { api, type Program } from '../api';
 import { useProgram } from '../components/Shell';
+import { useUnsavedChanges } from '../components/Unsaved';
 import { ErrorBox, Skeletons } from '../components/ui';
 import { money } from '../format';
 import { FORECAST_KEYS, RISK_KEYS } from '../queries';
@@ -69,6 +70,7 @@ function SettingsForm({ program, editable, saved, setSaved }: { program: Program
   const cur = program.currency;
   const start = toForm(program);
   const dirty = (Object.keys(f) as (keyof Form)[]).some((k) => f[k] !== start[k]);
+  useUnsavedChanges(dirty, { baseline: false });
 
   const values = {
     contingencyBudget: amount(f.contingencyBudget),

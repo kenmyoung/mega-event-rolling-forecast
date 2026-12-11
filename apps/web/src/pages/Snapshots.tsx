@@ -8,6 +8,7 @@ import { useState } from 'react';
 import { api, type CompareLevel, type Snapshot } from '../api';
 import { BridgeChart } from '../components/BridgeChart';
 import { useProgram } from '../components/Shell';
+import { useUnsavedChanges } from '../components/Unsaved';
 import { ErrorBox, Kpi, Skeletons } from '../components/ui';
 import { date, money, pct } from '../format';
 import { useCompare, useSnapshots } from '../queries';
@@ -33,7 +34,7 @@ export function SnapshotsPage() {
   const to = search.to ?? 'live';
   const level = search.level ?? 'workstream';
   const cmp = useCompare(programId, from, to, level);
-  const set = (patch: Partial<typeof search>) => navigate({ search: (s: Record<string, unknown>) => ({ ...s, ...patch }), replace: true });
+  const set = (patch: Partial<typeof search>) => navigate({ search: (s: Record<string, unknown>) => ({ ...s, ...patch }), replace: true, ignoreBlocker: true });
 
   if (list.error) return <ErrorBox error={list.error} />;
   if (!list.data) return <Skeletons />;
@@ -181,6 +182,7 @@ function TakeSnapshot({ programId, onTaken }: { programId: string; onTaken: (s: 
   const qc = useQueryClient();
   const [open, setOpen] = useState(false);
   const [label, setLabel] = useState('');
+  useUnsavedChanges(label.trim(), { baseline: '', enabled: open });
   const take = useMutation({
     mutationFn: () => api<Snapshot>(`/programs/${programId}/snapshots`, { method: 'POST', body: { label } }),
     onSuccess: async (s) => {

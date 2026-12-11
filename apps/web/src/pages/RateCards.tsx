@@ -9,6 +9,7 @@ import { Fragment, useId, useState, type ReactNode } from 'react';
 import { api, type CatalogItem, type ClientRateVersion, type RateChange, type Supplier, type SupplierRate } from '../api';
 import { DeleteWithReason } from '../components/LineEditing';
 import { useProgram } from '../components/Shell';
+import { UnsavedNote, UnsavedScope, useDiscardGuard, useUnsavedChanges } from '../components/Unsaved';
 import { ErrorBox, Kpi, Skeletons } from '../components/ui';
 import { date, money, number, pct, rateStatusLabel } from '../format';
 import { FORECAST_KEYS, setParam } from '../queries';
@@ -85,6 +86,8 @@ function Catalog({ items }: { items: CatalogItem[] }) {
   const [filter, setFilter] = useState<CatalogFilter>('all');
   const [open, setOpen] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
+  const openRow = useDiscardGuard();
+  const newForm = useDiscardGuard();
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const shown = filterCatalog(items, { q, discipline, filter });
   const proposals = items.filter((i) => i.proposed);
@@ -150,7 +153,7 @@ function Catalog({ items }: { items: CatalogItem[] }) {
 
         {manage && (
           <div className="action-bar" style={{ margin: '12px 0' }}>
-            <button type="button" className="btn small" onClick={() => setAdding(!adding)}>
+            <button type="button" className="btn small" onClick={() => void newForm.guard(() => setAdding(!adding))}>
               {adding ? 'Close new item' : 'Add item'}
             </button>
             {proposals.length > 0 && (
@@ -175,7 +178,7 @@ function Catalog({ items }: { items: CatalogItem[] }) {
           </div>
         )}
         {(adopt.error || agreement.error) && <ErrorBox error={adopt.error ?? agreement.error} />}
-        {adding && <ItemForm onDone={() => setAdding(false)} />}
+        <UnsavedScope scope={newForm.scope}>{adding && <ItemForm onDone={() => setAdding(false)} />}</UnsavedScope>
 
         {!items.length ? (
           <p className="empty">No items yet. Import a rate card, or add items one by one.</p>
@@ -213,7 +216,7 @@ function Catalog({ items }: { items: CatalogItem[] }) {
                   const isOpen = open === i.id;
                   return (
                     <Fragment key={i.id}>
-                      <tr className={`clickable${isOpen ? ' open' : ''}`} onClick={() => setOpen(isOpen ? null : i.id)}>
+                      <tr className={`clickable${isOpen ? ' open' : ''}`} onClick={() => void openRow.guard(() => setOpen(isOpen ? null : i.id))}>
                         {manage && (
                           <td onClick={(e) => e.stopPropagation()}>
                             {i.active && (
@@ -231,7 +234,7 @@ function Catalog({ items }: { items: CatalogItem[] }) {
                           </td>
                         )}
                         <td className="mono nowrap">
-                          <button type="button" className="link-button mono" aria-expanded={isOpen} onClick={(e) => (e.stopPropagation(), setOpen(isOpen ? null : i.id))}>
+                          <button type="button" className="link-button mono" aria-expanded={isOpen} onClick={(e) => (e.stopPropagation(), void openRow.guard(() => setOpen(isOpen ? null : i.id)))}>
                             {i.code}
                           </button>
                         </td>
@@ -264,7 +267,9 @@ function Catalog({ items }: { items: CatalogItem[] }) {
                       {isOpen && (
                         <tr className="detail-row">
                           <td colSpan={manage ? (costs ? 11 : 7) : costs ? 10 : 6}>
-                            <ItemDetail item={i} onClose={() => setOpen(null)} />
+                            <UnsavedScope scope={openRow.scope}>
+                              <ItemDetail item={i} onClose={() => setOpen(null)} />
+                            </UnsavedScope>
                           </td>
                         </tr>
                       )}
@@ -319,6 +324,7 @@ function ItemForm({ item, onDone }: { item?: CatalogItem; onDone: () => void }) 
     },
   });
   const set = (k: keyof typeof f) => (e: { target: { value: string } }) => setF({ ...f, [k]: e.target.value });
+  const { dirty } = useUnsavedChanges(f);
   const valid = (item || f.code.trim()) && f.unit.trim() && (!f.rate.trim() || Number(f.rate) >= 0);
   return (
     <form
@@ -357,6 +363,7 @@ function ItemForm({ item, onDone }: { item?: CatalogItem; onDone: () => void }) 
         <button type="button" className="btn small" onClick={onDone}>
           Cancel
         </button>
+        <UnsavedNote dirty={dirty} />
       </div>
     </form>
   );
@@ -369,6 +376,7 @@ function ItemDetail({ item, onClose }: { item: CatalogItem; onClose: () => void 
   const refresh = useRefresh();
   const [mode, setMode] = useState<'view' | 'edit' | 'remove'>('view');
   const [rate, setRate] = useState('');
+  useUnsavedChanges(rate.trim(), { baseline: '' });
   const rateId = useId();
   const history = useQuery({ queryKey: ['client-rate-history', programId, item.id], queryFn: () => api<ClientRateVersion[]>(`/programs/${programId}/catalog/${item.id}/client-rates`) });
   const supplier = useQuery({ queryKey: ['supplier-rates', programId], queryFn: () => api<SupplierRate[]>(`/programs/${programId}/supplier-rates`), enabled: can('costs.view') });
@@ -530,6 +538,7 @@ function SupplierRates({ items }: { items: CatalogItem[] }) {
   const [q, setQ] = useState('');
   const [showExpired, setShowExpired] = useState(false);
   const [adding, setAdding] = useState(false);
+  const newForm = useDiscardGuard();
   const setStatus = useMutation({
     mutationFn: ({ r, status }: { r: SupplierRate; status: string }) => api(`/programs/${programId}/supplier-rates/${r.id}`, { method: 'PATCH', body: { status, version: r.version } }),
     onSuccess: refresh,
@@ -551,12 +560,12 @@ function SupplierRates({ items }: { items: CatalogItem[] }) {
           <input type="checkbox" checked={showExpired} onChange={(e) => setShowExpired(e.target.checked)} /> Show expired
         </label>
         {manage && (
-          <button type="button" className="btn primary small" style={{ alignSelf: 'end' }} onClick={() => setAdding(!adding)}>
+          <button type="button" className="btn primary small" style={{ alignSelf: 'end' }} onClick={() => void newForm.guard(() => setAdding(!adding))}>
             {adding ? 'Close' : 'Add supplier rate'}
           </button>
         )}
       </div>
-      {adding && <SupplierRateForm items={items} onDone={() => setAdding(false)} />}
+      <UnsavedScope scope={newForm.scope}>{adding && <SupplierRateForm items={items} onDone={() => setAdding(false)} />}</UnsavedScope>
       {setStatus.error && <ErrorBox error={setStatus.error} />}
       {!shown.length ? (
         <p className="empty">{rates.data.length ? 'Nothing matches.' : 'No supplier rates yet. Costs use fallback margins until there are.'}</p>
@@ -620,6 +629,7 @@ function SupplierRateForm({ items, onDone }: { items: CatalogItem[]; onDone: () 
     },
   });
   const set = (k: keyof typeof f) => (e: { target: { value: string } }) => setF({ ...f, [k]: e.target.value });
+  const { dirty } = useUnsavedChanges(f);
   const valid = (f.supplierId === 'new' ? f.newSupplier.trim() : f.supplierId) && f.itemId && f.rate.trim() && Number(f.rate) >= 0 && Number(f.share) > 0 && Number(f.share) <= 100;
   return (
     <form
@@ -677,6 +687,7 @@ function SupplierRateForm({ items, onDone }: { items: CatalogItem[]; onDone: () 
         <button type="button" className="btn small" onClick={onDone}>
           Cancel
         </button>
+        <UnsavedNote dirty={dirty} />
       </div>
     </form>
   );

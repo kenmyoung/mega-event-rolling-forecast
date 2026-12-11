@@ -5,6 +5,7 @@
 import { Link, useNavigate } from '@tanstack/react-router';
 import { Fragment, useEffect, useMemo, useState } from 'react';
 import type { LineRow } from '../api';
+import { UnsavedScope, useDiscardGuard } from '../components/Unsaved';
 import { useProgram } from '../components/Shell';
 import { ErrorBox, Kpi, Skeletons } from '../components/ui';
 import { AddRowForm, DeleteWithReason, LineForm } from '../components/LineEditing';
@@ -47,6 +48,7 @@ export function LineDetailPage() {
   const [mode, setMode] = useState<'view' | 'edit' | 'delete'>('view');
   const [adding, setAdding] = useState(false);
   const [removing, setRemoving] = useState<string | null>(null);
+  const removal = useDiscardGuard();
   useEffect(() => {
     setPicked(null);
     setMode('view');
@@ -284,7 +286,7 @@ export function LineDetailPage() {
                         {seesCosts && <td className="r">{money(r.cost ?? 0, cur)}</td>}
                         {editsRows && (
                           <td>
-                            <button type="button" className="icon-btn" aria-label={`Remove ${r.description || r.code}`} title="Remove row" onClick={() => setRemoving(r.id)}>
+                            <button type="button" className="icon-btn" aria-label={`Remove ${r.description || r.code}`} title="Remove row" onClick={() => void removal.guard(() => setRemoving(r.id))}>
                               ×
                             </button>
                           </td>
@@ -293,7 +295,9 @@ export function LineDetailPage() {
                       {removing === r.id && (
                         <tr>
                           <td colSpan={8}>
-                            <DeleteWithReason what="this row" path={`${rowsPath}/${r.id}`} version={r.version} onCancel={() => setRemoving(null)} onDone={() => setRemoving(null)} />
+                            <UnsavedScope scope={removal.scope}>
+                              <DeleteWithReason what="this row" path={`${rowsPath}/${r.id}`} version={r.version} onCancel={() => setRemoving(null)} onDone={() => setRemoving(null)} />
+                            </UnsavedScope>
                           </td>
                         </tr>
                       )}

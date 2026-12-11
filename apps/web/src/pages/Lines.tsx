@@ -35,7 +35,7 @@ export function LinesPage() {
       (!search.workstream || l.workstream === search.workstream) &&
       (!q || [l.code, l.venue, l.workstream, l.category, l.subcategory, l.owner].some((v) => v.toLowerCase().includes(q))),
   );
-  const set = (patch: Partial<typeof search>) => navigate({ search: (s: Record<string, unknown>) => ({ ...s, ...patch }), replace: true });
+  const set = (patch: Partial<typeof search>) => navigate({ search: (s: Record<string, unknown>) => ({ ...s, ...patch }), replace: true, ignoreBlocker: true });
   const sum = (f: (l: Line) => number | undefined) => shown.reduce((s, l) => s + (f(l) ?? 0), 0);
   const totalRev = sum((l) => l.revenueEac);
   const totalCost = sum((l) => l.costEac);

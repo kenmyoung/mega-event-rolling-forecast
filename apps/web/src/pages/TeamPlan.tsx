@@ -9,6 +9,7 @@ import { useNavigate } from '@tanstack/react-router';
 import { Fragment, useId, useMemo, useState, type ReactNode } from 'react';
 import { api, upload, type AssumptionRow, type CatalogItem, type TeamActual, type TeamPlan, type TeamPosition, type TeamSheet, type TeamStaffing } from '../api';
 import { DeleteWithReason } from '../components/LineEditing';
+import { UnsavedNote, UnsavedScope, useDiscardGuard, useLeaveWithoutAsking, useUnsavedChanges } from '../components/Unsaved';
 import { PreviewToggle, useProgram } from '../components/Shell';
 import { ErrorBox, Kpi, Skeletons } from '../components/ui';
 import { date, money, month, number, pct, rateStatusLabel } from '../format';
@@ -131,6 +132,8 @@ function Plan({ team }: { team: TeamPlan }) {
   const [area, setArea] = useState('');
   const [adding, setAdding] = useState(false);
   const [open, setOpen] = useState<string | null>(null);
+  const openRow = useDiscardGuard();
+  const newForm = useDiscardGuard();
   const areaId = useId();
   const t = team.totals;
   const shown = team.positions.filter((p) => !area || p.area === area);
@@ -187,7 +190,7 @@ function Plan({ team }: { team: TeamPlan }) {
         <div className="toolbar">
           <div className="form-field" style={{ flex: '0 1 260px' }}>
             <label htmlFor={areaId}>Workstream</label>
-            <select id={areaId} value={area} onChange={(e) => setArea(e.target.value)}>
+            <select id={areaId} value={area} onChange={(e) => void openRow.guard(() => setArea(e.target.value))}>
               <option value="">All</option>
               {team.areas.map((a) => (
                 <option key={a.area}>{a.area}</option>
@@ -195,12 +198,12 @@ function Plan({ team }: { team: TeamPlan }) {
             </select>
           </div>
           {team.canManage && (
-            <button type="button" className="btn primary small" style={{ alignSelf: 'end' }} onClick={() => setAdding(!adding)}>
+            <button type="button" className="btn primary small" style={{ alignSelf: 'end' }} onClick={() => void newForm.guard(() => setAdding(!adding))}>
               {adding ? 'Close' : 'New position'}
             </button>
           )}
         </div>
-        {adding && <PositionForm team={team} onDone={() => setAdding(false)} />}
+        <UnsavedScope scope={newForm.scope}>{adding && <PositionForm team={team} onDone={() => setAdding(false)} />}</UnsavedScope>
         {!shown.length ? (
           <p className="empty">{team.positions.length ? 'Nothing matches.' : 'No positions yet. Add one, or import a staffing sheet.'}</p>
         ) : (
@@ -246,10 +249,10 @@ function Plan({ team }: { team: TeamPlan }) {
                           const isOpen = open === p.id;
                           return (
                             <Fragment key={p.id}>
-                              <tr className={`clickable${isOpen ? ' open' : ''}`} onClick={() => setOpen(isOpen ? null : p.id)}>
+                              <tr className={`clickable${isOpen ? ' open' : ''}`} onClick={() => void openRow.guard(() => setOpen(isOpen ? null : p.id))}>
                                 <td className="pin position-cell">
                                   <div className="position-title">
-                                    <button type="button" className="link-button" aria-expanded={isOpen} onClick={(e) => (e.stopPropagation(), setOpen(isOpen ? null : p.id))}>
+                                    <button type="button" className="link-button" aria-expanded={isOpen} onClick={(e) => (e.stopPropagation(), void openRow.guard(() => setOpen(isOpen ? null : p.id)))}>
                                       {p.title}
                                     </button>
                                     <span className="hint mono nowrap"> {p.code}</span>
@@ -300,7 +303,9 @@ function Plan({ team }: { team: TeamPlan }) {
                               {isOpen && (
                                 <tr className="detail-row">
                                   <td colSpan={cols}>
-                                    <PositionDetail team={team} p={p} onClose={() => setOpen(null)} />
+                                    <UnsavedScope scope={openRow.scope}>
+                                      <PositionDetail team={team} p={p} onClose={() => setOpen(null)} />
+                                    </UnsavedScope>
                                   </td>
                                 </tr>
                               )}
@@ -354,6 +359,7 @@ function Settings({ team }: { team: TeamPlan }) {
   const y = parseNum(f.workingDaysPerYear);
   const ttf = parseNum(f.timeToFillWeeks);
   const dirty = d !== team.settings.daysPerWeek || y !== team.settings.workingDaysPerYear || ttf !== team.settings.timeToFillWeeks;
+  useUnsavedChanges(dirty, { baseline: false });
   const save = useMutation({
     mutationFn: () =>
       api(`/programs/${programId}/team/settings`, {
@@ -397,6 +403,7 @@ function Settings({ team }: { team: TeamPlan }) {
             Saved.
           </span>
         )}
+        <UnsavedNote dirty={dirty} />
       </div>
       {save.error && <ErrorBox error={save.error} />}
     </form>
@@ -569,6 +576,7 @@ function PositionForm({ team, p, onDone }: { team: TeamPlan; p?: TeamPosition; o
   });
   const [windows, setWindows] = useState(p?.unchargedWindows ?? []);
   const [weeks, setWeeks] = useState<Record<string, number>>(p?.weeks ?? {});
+  const { dirty } = useUnsavedChanges({ f, windows, weeks });
   const share = parseNum(f.chargedShare);
   const salary = parseNum(f.annualSalary || '0');
   const dayCost = parseNum(f.dayCost || '0');
@@ -702,6 +710,7 @@ function PositionForm({ team, p, onDone }: { team: TeamPlan; p?: TeamPosition; o
         <button type="button" className="btn small" onClick={onDone}>
           Cancel
         </button>
+        <UnsavedNote dirty={dirty} />
       </div>
     </form>
   );
@@ -868,6 +877,7 @@ function Actuals() {
     source: '',
   });
   const [removing, setRemoving] = useState<TeamActual | null>(null);
+  useUnsavedChanges({ days: f.days, cost: f.cost }, { baseline: { days: '', cost: '' } });
   const ids = { p: useId(), w: useId(), m: useId(), d: useId(), c: useId(), s: useId() };
   const days = parseNum(f.days || '0');
   const cost = parseNum(f.cost);
@@ -1045,6 +1055,9 @@ function ImportSheet({ team, onDone }: { team: TeamPlan; onDone: () => void }) {
   });
   const ids = { f: useId(), s: useId(), t: useId(), e: useId() };
   const roles = (catalog.data ?? []).filter((c) => c.side !== 'Cost');
+  // A sheet that has been read but not turned into positions is work in hand.
+  useUnsavedChanges(!!result, { baseline: false });
+  const leave = useLeaveWithoutAsking();
 
   function choose(sheets: TeamSheet[], i: number, tidy = defaults.tidy) {
     const s = sheets[i];
@@ -1100,7 +1113,7 @@ function ImportSheet({ team, onDone }: { team: TeamPlan; onDone: () => void }) {
       }),
     onSuccess: async () => {
       await refresh();
-      onDone();
+      await leave(onDone);
     },
   });
   const setPick = (i: number, patch: Partial<Pick>) => setPicks(picks.map((p, j) => (j === i ? { ...p, ...patch } : p)));

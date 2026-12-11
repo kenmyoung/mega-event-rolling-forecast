@@ -55,6 +55,7 @@ Roles from the requirements: Steering Committee, Program Director, Finance / Com
 - Grids: read-only tables are plain HTML tables. Glide Data Grid or AG Grid Community for large editable tables and the venue day-by-day grid. **(decide when venue planning starts)**
 - Charts follow the prototype's visual language: one blue firmness scale (darker = firmer), amber reserved for preview mode, orange for risk / downside.
 - Desktop-first; read-only dashboard usable on tablet (NFR-07).
+- Unsaved changes are never lost silently (`apps/web/src/components/Unsaved.tsx`). Every edit form calls `useUnsavedChanges(values)`, which compares against what the form opened with and shows an "Unsaved changes" marker beside Save. While any form on screen has changes, leaving (another screen, a tab that is a URL change, reload or closing the browser) asks first. Inside a page, whatever closes a form (collapsing a row, opening another item, a filter that hides it) goes through `useDiscardGuard().guard(...)`, with the forms it closes wrapped in `<UnsavedScope>`, so it asks only about those forms. Moving on after a successful save passes `ignoreBlocker: true` to `navigate`, or runs through `useLeaveWithoutAsking()`. Cancel is an explicit choice and does not ask. Quantity steppers save on blur and need no guard.
 
 ### Integrations
 

@@ -7,6 +7,7 @@ import { Link, Navigate, useNavigate } from '@tanstack/react-router';
 import { useId, useState } from 'react';
 import { api, ApiError, type Program } from '../api';
 import { ErrorBox } from '../components/ui';
+import { useUnsavedChanges } from '../components/Unsaved';
 import { useMe, usePrograms } from '../queries';
 
 const PARTS = [
@@ -27,6 +28,7 @@ export function NewProgramPage() {
   const [from, setFrom] = useState('');
   const [parts, setParts] = useState<string[]>(PARTS.map((p) => p.key));
   const ids = { code: useId(), name: useId(), client: useId(), currency: useId(), asOf: useId(), start: useId(), months: useId(), from: useId() };
+  useUnsavedChanges({ f, from, parts });
 
   const create = useMutation({
     mutationFn: () =>
@@ -48,7 +50,7 @@ export function NewProgramPage() {
       }),
     onSuccess: async (p) => {
       await qc.invalidateQueries({ queryKey: ['programs'] });
-      await navigate({ to: '/p/$programId/setup', params: { programId: p.id }, search: {} });
+      await navigate({ to: '/p/$programId/setup', params: { programId: p.id }, search: {}, ignoreBlocker: true });
     },
   });
 
