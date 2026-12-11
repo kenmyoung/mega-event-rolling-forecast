@@ -372,6 +372,20 @@ tr.detail-row > td { background: #fafaf7; padding: 16px 20px; }
 .team-table .strip { display: block; }
 .team-table td.num, .team-table td.nowrap { white-space: nowrap; }
 .chip.wrap { white-space: normal; }
+/* Position column: the link to open a position and its alerts sit together on
+   the left, and the column stays pinned if the table must scroll on a narrow screen. */
+.team-table .pin { position: sticky; left: 0; z-index: 1; background: var(--surface); min-width: 200px; max-width: 300px; box-shadow: inset -1px 0 0 var(--line-soft); }
+.team-table thead .pin { z-index: 2; }
+.team-table .group-row .pin { background: var(--line-soft); }
+tr.clickable:hover td.pin { background: #fafaf7; }
+tr.clickable.open td.pin { background: var(--blue-50); }
+.team-table .position-tags { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+.team-table .position-tags .chip { font-size: 11px; padding: 2px 7px; }
+.team-table .chip.alert { font-weight: 500; }
+.team-table th, .team-table td { padding-left: 6px; padding-right: 6px; }
+.team-table .th-sub { display: block; font-weight: 400; }
+.team-table .risk-ink { color: var(--risk-ink); }
+.team-table .nowrap { white-space: nowrap; }
 .sub-fieldset { border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px 12px; margin: 12px 0 0; }
 .sub-fieldset legend { font-size: 13px; font-weight: 600; color: var(--ink-3); padding: 0 4px; }
 .week-grid { display: grid; gap: 4px; max-height: 320px; overflow: auto; }
@@ -384,7 +398,8 @@ tr.detail-row > td { background: #fafaf7; padding: 16px 20px; }
 
 /* Team plan: people on a position. Sized to the row it opens in, never wider. */
 .people-panel { width: 0; min-width: 100%; margin-bottom: 16px; }
-/* In a wide table that scrolls, keep the panel in view rather than as wide as the table. */
-.team-table .people-panel { position: sticky; left: 0; min-width: 0; width: calc(100vw - 340px); max-width: 1100px; }
+.table-wrap:has(> .team-table) { container-type: inline-size; }
+/* An opened position stays in view and as wide as the visible table, even when the table scrolls sideways. */
+.team-table .detail-row td > * { position: sticky; left: 20px; box-sizing: border-box; min-width: 0; width: calc(100cqw - 40px); max-width: 1100px; }
 .people-panel .action-bar { flex-wrap: wrap; }
 .people-panel .callout { margin-top: 8px; }

@@ -137,7 +137,7 @@ function Plan({ team }: { team: TeamPlan }) {
   const months = monthSpan(team.positions.flatMap((p) => Object.keys(p.months).filter((k) => (p.months[k]?.days ?? 0) > 0)));
   const peak = Math.max(1, ...team.positions.flatMap((p) => months.map((k) => averageHeadcount(p.months[k]?.days ?? 0, k, team.settings.daysPerWeek))));
   const groups = [...new Set(shown.map((p) => p.area))];
-  const cols = (team.canSeePay ? 9 : 7) + (team.canSeePeople ? 1 : 0);
+  const cols = (team.canSeePay ? 6 : 4) + (team.canSeePeople ? 1 : 0);
 
   return (
     <>
@@ -205,18 +205,16 @@ function Plan({ team }: { team: TeamPlan }) {
           <p className="empty">{team.positions.length ? 'Nothing matches.' : 'No positions yet. Add one, or import a staffing sheet.'}</p>
         ) : (
           <div className="table-wrap">
-            <table className="data compact team-table" style={{ minWidth: 1040 }}>
+            <table className="data compact team-table">
               <thead>
                 <tr>
-                  <th style={{ minWidth: 230 }}>Position</th>
-                  <th>Charge</th>
+                  <th className="pin">Position</th>
                   {team.canSeePeople && <th>Seats today</th>}
-                  <th className="num">Days</th>
                   <th>Engaged</th>
                   <th aria-label="Headcount by month">
-                    Headcount{' '}
+                    Headcount
                     {months.length ? (
-                      <span className="hint">
+                      <span className="hint th-sub">
                         {month(months[0]!, true)} – {month(months[months.length - 1]!, true)}
                       </span>
                     ) : null}
@@ -224,7 +222,6 @@ function Plan({ team }: { team: TeamPlan }) {
                   <th className="num">Revenue</th>
                   {team.canSeePay && <th className="num">Cost</th>}
                   {team.canSeePay && <th className="num">GP</th>}
-                  <th>Check</th>
                 </tr>
               </thead>
               <tbody>
@@ -233,15 +230,15 @@ function Plan({ team }: { team: TeamPlan }) {
                   return (
                     <Fragment key={g}>
                       <tr className="group-row">
-                        <th colSpan={team.canSeePeople ? 3 : 2} scope="rowgroup">
+                        <th className="pin" scope="rowgroup">
                           {g} <span className="hint">{a.positions} positions</span>
                         </th>
-                        <td className="num">{number(a.days)}</td>
-                        <td colSpan={2} />
+                        {team.canSeePeople && <td />}
+                        <td className="nowrap">{number(a.days)} days</td>
+                        <td />
                         <td className="num">{m(a.revenue)}</td>
                         {team.canSeePay && <td className="num">{m(a.cost ?? 0)}</td>}
                         {team.canSeePay && <td className="num">{m(a.grossProfit ?? 0)}</td>}
-                        <td />
                       </tr>
                       {shown
                         .filter((p) => p.area === g)
@@ -250,27 +247,40 @@ function Plan({ team }: { team: TeamPlan }) {
                           return (
                             <Fragment key={p.id}>
                               <tr className={`clickable${isOpen ? ' open' : ''}`} onClick={() => setOpen(isOpen ? null : p.id)}>
-                                <td>
-                                  <button type="button" className="link-button" aria-expanded={isOpen} onClick={(e) => (e.stopPropagation(), setOpen(isOpen ? null : p.id))}>
-                                    {p.title}
-                                  </button>
-                                  <span className="hint mono"> {p.code}</span>
-                                  {p.employment === 'Contractor' && (
-                                    <span className="chip" style={{ marginLeft: 6 }}>
-                                      Contractor
-                                    </span>
-                                  )}
-                                </td>
-                                <td>
-                                  <span className={`chip ${p.chargedShare <= 0 ? 'risk' : p.chargedShare < 1 || p.unchargedWindows.length ? 'amber' : 'blue'}`}>{chargeRule(p)}</span>
+                                <td className="pin position-cell">
+                                  <div className="position-title">
+                                    <button type="button" className="link-button" aria-expanded={isOpen} onClick={(e) => (e.stopPropagation(), setOpen(isOpen ? null : p.id))}>
+                                      {p.title}
+                                    </button>
+                                    <span className="hint mono nowrap"> {p.code}</span>
+                                  </div>
+                                  <div className="position-tags">
+                                    <span className={`chip ${p.chargedShare <= 0 ? 'risk' : p.chargedShare < 1 || p.unchargedWindows.length ? 'amber' : 'blue'}`}>{chargeRule(p)}</span>
+                                    {p.employment === 'Contractor' && <span className="chip">Contractor</span>}
+                                    {p.check !== 'OK' && (
+                                      <span className="chip risk wrap alert" role="status">
+                                        <span aria-hidden="true">⚠</span> {p.check}
+                                      </span>
+                                    )}
+                                  </div>
                                 </td>
                                 {team.canSeePeople && (
                                   <td>
                                     <SeatChip seats={p.seats} late={p.opening?.late} />
                                   </td>
                                 )}
-                                <td className="num">{number(p.days, 1)}</td>
-                                <td className="nowrap">{p.firstDay && p.lastDay ? `${date(p.firstDay)} – ${date(p.lastDay)}` : '–'}</td>
+                                <td>
+                                  <span className="nowrap">{number(p.days, 1)} days</span>
+                                  <div className="hint">
+                                    {p.firstDay && p.lastDay ? (
+                                      <>
+                                        <span className="nowrap">{date(p.firstDay)} –</span> <span className="nowrap">{date(p.lastDay)}</span>
+                                      </>
+                                    ) : (
+                                      'No dates'
+                                    )}
+                                  </div>
+                                </td>
                                 <td>
                                   <HeadcountStrip p={p} months={months} peak={peak} daysPerWeek={team.settings.daysPerWeek} />
                                 </td>
@@ -281,12 +291,11 @@ function Plan({ team }: { team: TeamPlan }) {
                                 </td>
                                 {team.canSeePay && (
                                   <td className="num" title={p.costEstimated ? 'Estimated from the role rate and fallback margin' : undefined}>
-                                    {p.costEstimated && <span className="chip risk" style={{ marginRight: 6 }}>Est.</span>}
                                     {m(p.cost ?? 0)}
+                                    {p.costEstimated && <div className="hint risk-ink">estimated</div>}
                                   </td>
                                 )}
                                 {team.canSeePay && <td className="num">{m(p.revenue - (p.cost ?? 0))}</td>}
-                                <td style={{ minWidth: 150 }}>{p.check === 'OK' ? <span className="chip good">OK</span> : <span className="chip risk wrap">{p.check}</span>}</td>
                               </tr>
                               {isOpen && (
                                 <tr className="detail-row">
