@@ -195,22 +195,54 @@
       "code": "NAR",
       "name": "North Arena",
       "cluster": "North",
-      "clusterManager": "cluster",
-      "installationManager": "install",
-      "phaseDates": {
-        "exclusiveUseStart": "2030-05-01",
-        "installStart": "2030-05-04",
-        "competitionStart": "2030-06-10",
-        "transitionStart": "2030-06-25",
-        "derigStart": "2030-07-01",
-        "derigEnd": "2030-07-10"
-      }
+      "owner": "cluster",
+      "installManager": "install",
+      "windows": [
+        {
+          "label": "Exclusive use",
+          "start": "2030-05-01",
+          "end": "2030-05-03"
+        },
+        {
+          "label": "Install",
+          "start": "2030-05-04",
+          "end": "2030-06-09"
+        },
+        {
+          "label": "Event",
+          "start": "2030-06-10",
+          "end": "2030-06-24"
+        },
+        {
+          "label": "Rehearsals",
+          "start": "2030-06-05",
+          "end": "2030-06-09"
+        },
+        {
+          "label": "Transition",
+          "start": "2030-06-25",
+          "end": "2030-06-30"
+        },
+        {
+          "label": "Derig",
+          "start": "2030-07-01",
+          "end": "2030-07-10"
+        }
+      ],
+      "addressLine1": "1 Example Plaza",
+      "city": "Northport",
+      "region": "North",
+      "postalCode": "00001",
+      "country": "Exampleland",
+      "contactName": "Sam Rivera",
+      "contactPhone": "+1 555 0100",
+      "contactEmail": "sam.rivera@example.com"
     },
     {
       "code": "HST",
       "name": "Harbour Stadium",
       "cluster": "Coast",
-      "clusterManager": "cluster"
+      "owner": "cluster"
     },
     {
       "code": "RVP",

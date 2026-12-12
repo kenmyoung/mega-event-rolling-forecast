@@ -268,6 +268,12 @@ export function LineDetailPage() {
                         </td>
                         {editsRows && (
                           <td>
+                            {r.daily && r.discipline !== 'print' ? (
+                              <span style={{ fontSize: 12, color: 'var(--ink-3)' }} title="This row is planned day by day. Change its days on the venue plan.">
+                                {quantityText(r)}
+                                <span className="sub">Planned by day on the venue plan</span>
+                              </span>
+                            ) : (
                             <div className="qty">
                               {(r.discipline === 'print' ? (['quantity'] as const) : r.discipline === 'labor' ? (['crew', 'days'] as const) : (['units', 'days'] as const)).map((f, i) => (
                                 <span key={f} style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
@@ -276,6 +282,7 @@ export function LineDetailPage() {
                                 </span>
                               ))}
                             </div>
+                            )}
                           </td>
                         )}
                         <td className="r">{number(r.billableQuantity, 2)}</td>

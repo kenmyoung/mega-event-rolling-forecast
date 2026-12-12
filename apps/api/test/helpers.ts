@@ -26,7 +26,7 @@ export async function setup() {
   /** Signs in as a demo user and returns a request helper carrying their cookie. */
   async function as(email: string) {
     const value = await cookie(email);
-    return (method: 'GET' | 'POST' | 'PATCH' | 'DELETE', url: string, payload?: unknown) =>
+    return (method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE', url: string, payload?: unknown) =>
       app.inject({ method, url, payload: payload as any, cookies: { rf_session: value } });
   }
 

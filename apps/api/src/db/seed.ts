@@ -1,6 +1,7 @@
 // Loads fictional demo data for local development: users for every role, one
 // program, venues, reference lists, rate cards and forecast lines. Safe to run twice.
 
+import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { eq } from 'drizzle-orm';
 import { config } from '../config.js';
@@ -37,9 +38,18 @@ export async function seedDemo(db: Db, file = new URL('../../seed/demo.json', im
       name: v.name,
       cluster: v.cluster ?? '',
       isShared: !!v.isShared,
-      clusterManagerId: v.clusterManager ? ids[v.clusterManager] : null,
-      installationManagerId: v.installationManager ? ids[v.installationManager] : null,
-      phaseDates: v.phaseDates ?? {},
+      ownerId: v.owner ? ids[v.owner] : null,
+      installManagerId: v.installManager ? ids[v.installManager] : null,
+      addressLine1: v.addressLine1 ?? '',
+      addressLine2: v.addressLine2 ?? '',
+      city: v.city ?? '',
+      region: v.region ?? '',
+      postalCode: v.postalCode ?? '',
+      country: v.country ?? '',
+      contactName: v.contactName ?? '',
+      contactPhone: v.contactPhone ?? '',
+      contactEmail: v.contactEmail ?? '',
+      windows: ((v.windows ?? []) as { label: string; start: string; end: string }[]).map((w) => ({ id: randomUUID(), ...w })),
     });
   }
   for (const [list, values] of Object.entries(data.reference as Record<string, string[]>)) {

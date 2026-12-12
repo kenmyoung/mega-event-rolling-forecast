@@ -1,0 +1,1 @@
+ALTER TABLE "quantity_rows" ADD COLUMN "daily" jsonb;

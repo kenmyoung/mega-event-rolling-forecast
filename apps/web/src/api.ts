@@ -147,6 +147,7 @@ export interface Cockpit {
     expenseNoRows?: number;
     expenseOverPlan?: number;
     overInvoicedPOs: number;
+    venuesWithoutOwner?: number;
     flaggedLines: { code: string; check: string }[];
   };
 }
@@ -205,6 +206,8 @@ export interface LineRow {
   phase?: string;
   billable?: boolean;
   uplift?: number;
+  /** Labor and equipment planned by day: ISO date → people or units. Null until days are entered. */
+  daily?: Record<string, number> | null;
   billableQuantity: number;
   clientRate: number;
   clientStatus: string;
@@ -409,15 +412,32 @@ export interface AssumptionHistory extends AssumptionVersion {
 
 export type PlanStatus = 'draft' | 'submitted' | 'signed_off';
 
+export interface VenueWindow {
+  id: string;
+  label: string;
+  start: string;
+  end: string;
+}
+
 export interface Venue {
   id: string;
   code: string;
   name: string;
   cluster: string;
-  clusterManagerId: string | null;
-  installationManagerId: string | null;
+  ownerId: string | null;
+  installManagerId: string | null;
+  addressLine1: string;
+  addressLine2: string;
+  city: string;
+  region: string;
+  postalCode: string;
+  country: string;
+  contactName: string;
+  contactPhone: string;
+  contactEmail: string;
+  windows: VenueWindow[];
+  windowsUpdatedAt: string | null;
   isShared: boolean;
-  phaseDates: Record<string, string>;
   planStatus: PlanStatus;
   planVersion: number;
   planStatusAt: string | null;
@@ -436,13 +456,22 @@ export interface PlanRow extends LineRow {
   version: number;
   lineId: string;
   lineCode: string;
+  /** Labor and equipment: the days entered, or the assumed front-loaded spread; null when there is no window to spread from. */
+  byDay?: Record<string, number> | null;
+  spreadAssumed?: boolean;
+  /** Equipment hired per unit: charged on the most units on site at once. */
+  chargedOnPeak?: boolean;
 }
 
 export interface VenuePlan {
-  venue: Omit<Venue, 'isShared'> & { planStatusByName: string | null };
+  venue: Venue & { planStatusByName: string | null; ownerName: string | null; installManagerName: string | null };
   tiers: { submitted: string; signedOff: string } | null;
+  /** The venue's windows in the team's order, with their length in days. */
   windows: PhaseWindowView[];
+  canEditDetails: boolean;
+  windowsChangedSinceSignOff: boolean;
   canEdit: boolean;
+  canEditDays: boolean;
   canChangeStatus: boolean;
   lines: { id: string; code: string; workstream: string; category: string; subcategory: string }[];
   rows: PlanRow[];

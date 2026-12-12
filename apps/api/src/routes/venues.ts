@@ -1,28 +1,49 @@
+import { randomUUID } from 'node:crypto';
 import { and, asc, eq, isNull, or, sql } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
-import { can, deleteSchema, isVenueScoped, referenceCreateSchema, venueCreateSchema, venueUpdateSchema } from '@rolling-forecast/domain';
+import { can, canEditVenueDetails, deleteSchema, isVenueScoped, referenceCreateSchema, venueCreateSchema, venueDetailsSchema, venueUpdateSchema, venueWindowsSchema, type VenueWindow } from '@rolling-forecast/domain';
 import { audit, businessFields } from '../audit.js';
 import { principalFor } from '../auth.js';
 import type { Db } from '../db/client.js';
-import { forecastLines, referenceItems, venues } from '../db/schema.js';
-import { conflict, forbidden, notFound } from '../http.js';
+import { forecastLines, programMembers, referenceItems, venues } from '../db/schema.js';
+import { conflict, forbidden, HttpError, notFound } from '../http.js';
+import { venueScope } from './lines.js';
 
 type VenueRow = typeof venues.$inferSelect;
 
-const serializeVenue = (v: VenueRow) => ({
+export const serializeVenue = (v: VenueRow) => ({
   id: v.id,
   code: v.code,
   name: v.name,
   cluster: v.cluster,
-  clusterManagerId: v.clusterManagerId,
-  installationManagerId: v.installationManagerId,
-  phaseDates: v.phaseDates,
+  ownerId: v.ownerId,
+  installManagerId: v.installManagerId,
+  addressLine1: v.addressLine1,
+  addressLine2: v.addressLine2,
+  city: v.city,
+  region: v.region,
+  postalCode: v.postalCode,
+  country: v.country,
+  contactName: v.contactName,
+  contactPhone: v.contactPhone,
+  contactEmail: v.contactEmail,
+  windows: v.windows as VenueWindow[],
+  windowsUpdatedAt: v.windowsUpdatedAt,
   isShared: v.isShared,
   planStatus: v.planStatus,
   planVersion: v.planVersion,
   planStatusAt: v.planStatusAt,
   version: v.version,
 });
+
+/** People named on a venue must be members of its program. */
+async function requireMembers(db: Db, programId: string, ids: (string | null | undefined)[]) {
+  for (const id of ids) {
+    if (!id) continue;
+    const [m] = await db.select({ userId: programMembers.userId }).from(programMembers).where(and(eq(programMembers.programId, programId), eq(programMembers.userId, id))).limit(1);
+    if (!m) throw new HttpError(400, 'Pick someone on the program team.');
+  }
+}
 
 export function venueRoutes(app: FastifyInstance, db: Db) {
   // Venue roles see only the venues they are assigned to (NFR-02).
@@ -31,7 +52,7 @@ export function venueRoutes(app: FastifyInstance, db: Db) {
     const who = await principalFor(db, req, programId);
     const base = and(eq(venues.programId, programId), isNull(venues.deletedAt));
     const where = isVenueScoped(who)
-      ? and(base, or(eq(venues.clusterManagerId, who.userId), eq(venues.installationManagerId, who.userId)))
+      ? and(base, or(eq(venues.ownerId, who.userId), eq(venues.installManagerId, who.userId)))
       : base;
     const rows = await db.select().from(venues).where(where).orderBy(asc(venues.code));
     return rows.map(serializeVenue);
@@ -42,6 +63,7 @@ export function venueRoutes(app: FastifyInstance, db: Db) {
     const who = await principalFor(db, req, programId);
     if (!can(who, 'venues.manage')) throw forbidden();
     const body = venueCreateSchema.parse(req.body);
+    await requireMembers(db, programId, [body.ownerId]);
     const created = await db.transaction(async (tx) => {
       const [v] = await tx.insert(venues).values({ ...body, programId, createdBy: who.userId, updatedBy: who.userId }).returning();
       await audit(tx as Db, { programId, actorId: who.userId, entity: 'venue', entityId: v!.id, action: 'create', after: businessFields(v!) });
@@ -56,6 +78,7 @@ export function venueRoutes(app: FastifyInstance, db: Db) {
     const who = await principalFor(db, req, programId);
     if (!can(who, 'venues.manage')) throw forbidden();
     const { version, ...changes } = venueUpdateSchema.parse(req.body);
+    await requireMembers(db, programId, [changes.ownerId]);
     const updated = await db.transaction(async (tx) => {
       const [before] = await tx.select().from(venues).where(and(eq(venues.id, venueId), eq(venues.programId, programId), isNull(venues.deletedAt)));
       if (!before) throw notFound('Venue not found');
@@ -69,6 +92,46 @@ export function venueRoutes(app: FastifyInstance, db: Db) {
       return after;
     });
     return serializeVenue(updated);
+  });
+
+  // The venue's own details and windows, kept on its Venue plan page by the
+  // Venue Owner (or anyone who manages venues).
+  async function ownedVenue(programId: string, venueId: string, req: Parameters<typeof principalFor>[1]) {
+    const who = await principalFor(db, req, programId);
+    const [venue] = await db.select().from(venues).where(and(eq(venues.id, venueId), eq(venues.programId, programId), isNull(venues.deletedAt)));
+    const scope = await venueScope(db, who, programId);
+    if (!venue || (scope && !scope.has(venue.id))) throw notFound('Venue not found');
+    if (!canEditVenueDetails(who, venue)) throw forbidden();
+    return { who, venue };
+  }
+
+  async function saveVenue(programId: string, before: VenueRow, actorId: string, set: Partial<typeof venues.$inferInsert>, version: number) {
+    return db.transaction(async (tx) => {
+      const [after] = await tx
+        .update(venues)
+        .set({ ...set, version: sql`${venues.version} + 1`, updatedAt: new Date(), updatedBy: actorId })
+        .where(and(eq(venues.id, before.id), eq(venues.version, version)))
+        .returning();
+      if (!after) throw conflict('This venue was changed by someone else. Reload and try again.');
+      await audit(tx as Db, { programId, actorId, entity: 'venue', entityId: before.id, action: 'update', before: businessFields(before), after: businessFields(after) });
+      return after;
+    });
+  }
+
+  app.put('/programs/:programId/venues/:venueId/details', async (req) => {
+    const { programId, venueId } = req.params as { programId: string; venueId: string };
+    const { who, venue } = await ownedVenue(programId, venueId, req);
+    const { version, ...details } = venueDetailsSchema.parse(req.body);
+    await requireMembers(db, programId, [details.installManagerId]);
+    return serializeVenue(await saveVenue(programId, venue, who.userId, details, version));
+  });
+
+  app.put('/programs/:programId/venues/:venueId/windows', async (req) => {
+    const { programId, venueId } = req.params as { programId: string; venueId: string };
+    const { who, venue } = await ownedVenue(programId, venueId, req);
+    const { version, windows } = venueWindowsSchema.parse(req.body);
+    const list: VenueWindow[] = windows.map((w) => ({ id: w.id ?? randomUUID(), label: w.label, start: w.start, end: w.end }));
+    return serializeVenue(await saveVenue(programId, venue, who.userId, { windows: list, windowsUpdatedAt: new Date() }, version));
   });
 
   // Soft delete with a reason; nothing commercial is ever hard-deleted (NFR-04).

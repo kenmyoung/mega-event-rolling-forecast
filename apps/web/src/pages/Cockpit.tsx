@@ -357,7 +357,7 @@ function BreakdownTable({ rows, currency, programId, preview, nameLabel }: { row
 
 function Attention({ c, programId, preview, proposals, currency, base }: { c: Cockpit; programId: string; preview: boolean; proposals: number; currency: string; base?: Cockpit }) {
   const a = c.attention;
-  const items: { tone: 'risk' | 'warn'; text: React.ReactNode; to?: 'lines' | 'assumptions' | 'team' | 'rates' | 'phasing' }[] = [];
+  const items: { tone: 'risk' | 'warn'; text: React.ReactNode; to?: 'lines' | 'assumptions' | 'team' | 'rates' | 'phasing' | 'venues' }[] = [];
   if (proposals > 0) {
     items.push({
       tone: 'risk',
@@ -413,6 +413,7 @@ function Attention({ c, programId, preview, proposals, currency, base }: { c: Co
     items.push({ tone: 'warn', to: 'team', text: <><strong>{n(a.oneTimeHighOverrides, 'one-time team cost', 'one-time team costs')}</strong> set to more than double the rule</> });
   if (a.oneTimeUnpaid)
     items.push({ tone: 'warn', to: 'team', text: <><strong>{n(a.oneTimeUnpaid, 'one-time team cost', 'one-time team costs')}</strong> with nothing paid recorded 3 months after the person started</> });
+  if (a.venuesWithoutOwner) items.push({ tone: 'warn', to: 'venues', text: <><strong>{n(a.venuesWithoutOwner, 'venue', 'venues')}</strong> with no Venue Owner yet</> });
   if (a.rowsFlagged > 0) items.push({ tone: 'warn', to: 'lines', text: <><strong>{a.rowsFlagged} quantity rows</strong> could not be fully priced</> });
   if (a.overInvoicedPOs > 0) items.push({ tone: 'warn', text: <><strong>{a.overInvoicedPOs} purchase orders</strong> invoiced beyond their value</> });
   if (a.pendingCOs > 0) items.push({ tone: 'warn', text: <><strong>{money(a.pendingCOs, currency)}</strong> in pending change orders, not in revenue EAC</> });
@@ -443,6 +444,11 @@ function Attention({ c, programId, preview, proposals, currency, base }: { c: Co
         items.map((it, i) =>
           it.to === 'rates' ? (
             <Link key={i} className="attention" to="/p/$programId/rates" params={{ programId }} search={{ ...(preview ? { preview: true } : {}), tab: 'catalog', items: (a.fallbackItems ?? []).join(',') || undefined }}>
+              <span className={`dot${it.tone === 'warn' ? ' warn' : ''}`} aria-hidden="true" />
+              <span>{it.text}</span>
+            </Link>
+          ) : it.to === 'venues' ? (
+            <Link key={i} className="attention" to="/p/$programId/setup" params={{ programId }} search={{ ...(preview ? { preview: true } : {}), tab: 'venues' }}>
               <span className={`dot${it.tone === 'warn' ? ' warn' : ''}`} aria-hidden="true" />
               <span>{it.text}</span>
             </Link>
