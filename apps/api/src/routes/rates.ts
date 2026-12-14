@@ -331,7 +331,7 @@ export function rateRoutes(app: FastifyInstance, db: Db) {
         .where(inArray(clientRates.id, toChange.map((r) => r.id)));
       const created = await t
         .insert(clientRates)
-        .values(toChange.map((r) => ({ programId, itemId: r.itemId, versionNo: next(r.itemId), lifecycle: 'Active', agreement, rate: r.rate, changeId: change.id, createdBy: who.userId, updatedBy: who.userId })))
+        .values(toChange.map((r) => ({ programId, itemId: r.itemId, versionNo: next(r.itemId), lifecycle: 'Active', agreement, rate: r.rate, dayPrices: r.dayPrices ?? {}, changeId: change.id, createdBy: who.userId, updatedBy: who.userId })))
         .returning();
       await audit(t, {
         programId, actorId: who.userId, entity: 'rate_change', entityId: change.id, action: 'create',

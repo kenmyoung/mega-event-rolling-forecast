@@ -62,6 +62,11 @@ describe('day-type rates', () => {
     const after = (await director('GET', url('/catalog'))).json().find((i: any) => i.id === item.id);
     expect(after.clientDay).toMatchObject({ sun: base * 1.5, hol: base * 1.5, overnight: base * 1.4 });
     expect(after.active.dayPrices).toMatchObject({ sun: base * 1.5 });
+    // Marking the rate submitted or agreed keeps its day prices.
+    expect((await director('POST', url('/client-rates/agreement'), { note: 'sent', agreement: 'Submitted', itemIds: [item.id] })).statusCode).toBe(200);
+    const submitted = (await director('GET', url('/catalog'))).json().find((i: any) => i.id === item.id);
+    expect(submitted.active).toMatchObject({ agreement: 'Submitted', dayPrices: { sun: base * 1.5, hol: base * 1.5, overnight: base * 1.4 } });
+    expect(submitted.clientDay).toMatchObject({ sun: base * 1.5, overnight: base * 1.4 });
     // A later proposal that leaves day prices out keeps them.
     await director('POST', url('/client-rates/proposals'), { note: 'base only', items: [{ itemId: item.id, rate: base }] });
     const history = (await director('GET', url(`/catalog/${item.id}/client-rates`))).json();
