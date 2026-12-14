@@ -167,7 +167,8 @@ export const catalogItemCreateSchema = z.object({
   variant: z.string().trim().max(100).default(''),
   parentCode: z.string().trim().max(64).default(''),
 });
-export const catalogItemUpdateSchema = catalogItemCreateSchema.omit({ code: true }).partial().extend({ version: z.number().int() });
+/** A changed code is carried to every live quantity row, team position and variant that names the item. */
+export const catalogItemUpdateSchema = catalogItemCreateSchema.partial().extend({ version: z.number().int() });
 
 /** Propose new client rates. An item with an open proposal has it replaced. */
 export const clientRateProposalSchema = z.object({
