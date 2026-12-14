@@ -469,3 +469,9 @@ tr.clickable.open td.pin { background: var(--blue-50); }
 .dp-day.hol, .dp-cell.hol { background: #f6e9e2; }
 .dp-day.hol strong { color: var(--risk-ink); }
 .dp-cell.hol .dp-input { background: #fbf2ed; }
+
+/* Client rate editor and waiting proposals (rate cards) */
+.proposal-callout { background: var(--amber-bg); border: 1px dashed var(--amber-line); color: var(--amber-ink); max-width: 760px; }
+.proposed-cell { background: var(--amber-bg); color: var(--amber-ink); }
+.rate-editor { margin-top: 10px; padding: 12px 14px; border: 1px solid var(--line, #dde3ea); border-radius: 10px; max-width: 760px; }
+.rate-editor td { vertical-align: middle; }
