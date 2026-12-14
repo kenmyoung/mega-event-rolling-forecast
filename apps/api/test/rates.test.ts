@@ -121,6 +121,20 @@ describe('client rate versions', () => {
     expect((await finance('POST', url('/client-rates/agreement'), { agreement: 'Agreed' })).json()).toMatchObject({ changed: 0 });
   });
 
+  it('carries a client status on a proposal through adoption, in one version', async () => {
+    const finance = await ctx.as('finance@example.com');
+    const created = await finance('POST', url('/catalog'), { code: 'TST-AGR-1', unit: 'day' });
+    expect(created.statusCode).toBe(201);
+    const id = created.json().id;
+    const proposed = await finance('POST', url('/client-rates/proposals'), { items: [{ itemId: id, rate: 120, agreement: 'Agreed' }] });
+    expect(proposed.statusCode).toBe(201);
+    expect(byCode((await finance('GET', url('/catalog'))).json()).get('TST-AGR-1')).toMatchObject({ proposed: { rate: 120, agreement: 'Agreed' } });
+    await finance('POST', url('/client-rates/adopt'), { itemIds: [id] });
+    expect(byCode((await finance('GET', url('/catalog'))).json()).get('TST-AGR-1')).toMatchObject({ clientRate: 120, clientAgreement: 'Agreed', active: { version: 1 }, proposed: null });
+    const bad = await finance('POST', url('/client-rates/proposals'), { items: [{ itemId: id, rate: 1, agreement: 'Signed' }] });
+    expect(bad.statusCode).toBe(400);
+  });
+
   it('keeps rate change records append-only', async () => {
     await expect(ctx.client.query(`update rate_changes set note = 'x'`)).rejects.toThrow(/append-only/);
   });
