@@ -14,12 +14,14 @@ import {
   type RoleKind,
   type SheetPicks,
 } from '@rolling-forecast/domain';
-import type { Cell, SheetInfo } from './api';
+import type { AssumptionRow, Cell, SheetInfo } from './api';
 
 export interface PickerState {
   agreement: 'Proposed' | 'Submitted' | 'Agreed';
   /** Mapping-wide settings kept from a stored mapping (duplicates, rounding, note). */
   keep: Record<string, unknown>;
+  /** For new items on every loaded sheet: used where a row has no discipline of its own, and the margin used when there is no supplier cost. */
+  newItems: { discipline: string; fallbackMarginKey: string };
   sheets: SheetPicks[];
 }
 
@@ -83,7 +85,7 @@ interface StoredMapping {
 export function initialPicker(sheets: SheetInfo[], dayTypes: DayTypeRef[], given: unknown): PickerState | null {
   const manyFiles = new Set(sheets.map((s) => s.file)).size > 1;
   const g = given as StoredMapping | null;
-  if (!g?.sheets?.length) return { agreement: 'Submitted', keep: {}, sheets: sheets.map((s) => guessedPicks(s, dayTypes, s.headerRow, manyFiles)) };
+  if (!g?.sheets?.length) return { agreement: 'Submitted', keep: {}, newItems: { discipline: '', fallbackMarginKey: '' }, sheets: sheets.map((s) => guessedPicks(s, dayTypes, s.headerRow, manyFiles)) };
   const fromMapping: SheetPicks[] = [];
   for (const m of g.sheets) {
     const sheet = sheets.find((s) => s.name === m.sheet && (m.file === undefined || s.file === m.file));
@@ -94,7 +96,8 @@ export function initialPicker(sheets: SheetInfo[], dayTypes: DayTypeRef[], given
   }
   const others = sheets.filter((s) => !fromMapping.some((p) => p.sheet === s.name && (p.file === undefined || p.file === s.file))).map((s) => ({ ...guessedPicks(s, dayTypes, s.headerRow, manyFiles), include: false }));
   const { agreement, sheets: _s, ...keep } = g;
-  return { agreement: agreement ?? 'Submitted', keep, sheets: [...fromMapping, ...others] };
+  const defaults = (g.sheets.find((m) => m.defaults)?.defaults ?? {}) as { discipline?: string; fallbackMarginKey?: string };
+  return { agreement: agreement ?? 'Submitted', keep, newItems: { discipline: defaults.discipline ?? '', fallbackMarginKey: defaults.fallbackMarginKey ?? '' }, sheets: [...fromMapping, ...others] };
 }
 
 /** The role a column gets when someone picks a kind in the dropdown, filled in from its heading where that helps. */
@@ -116,7 +119,36 @@ export const setPick = (s: SheetPicks, letter: string, role: ColumnRole): SheetP
 
 /** The body for the preview: the loaded sheets, in the order shown. */
 export function previewBody(state: PickerState) {
-  return { ...state.keep, agreement: state.agreement, sheets: state.sheets.filter((s) => s.include).map(sheetMappingFromPicks) };
+  const { discipline, fallbackMarginKey } = state.newItems;
+  return {
+    ...state.keep,
+    agreement: state.agreement,
+    sheets: state.sheets
+      .filter((s) => s.include)
+      .map((s) => {
+        const m = sheetMappingFromPicks(s);
+        return { ...m, defaults: { ...((m.defaults as object | undefined) ?? {}), discipline: discipline.trim(), fallbackMarginKey: fallbackMarginKey.trim() } };
+      }),
+  };
 }
 
 export { key as sheetKey };
+
+/**
+ * Assumptions to offer as a fallback margin: those whose driver type says
+ * margin, or every key when none does. The key already chosen is always offered.
+ */
+export function marginChoices(rows: AssumptionRow[], current: string): { key: string; label: string }[] {
+  const live = rows.map((r) => ({ key: r.key, v: r.active ?? r.proposed })).filter((r) => r.v);
+  const margins = live.filter((r) => /margin/i.test(r.v!.driverType));
+  const pool = margins.length ? margins : live;
+  const out = pool
+    .map((r) => {
+      const pct = r.v!.value <= 1 && r.v!.value >= -1 ? `${Math.round(r.v!.value * 1000) / 10}%` : String(r.v!.value);
+      const what = r.v!.description ? ` · ${r.v!.description}` : '';
+      return { key: r.key, label: `${r.key} (${pct})${what}` };
+    })
+    .sort((a, b) => a.key.localeCompare(b.key));
+  if (current && !out.some((o) => o.key === current)) out.unshift({ key: current, label: `${current} (not an assumption)` });
+  return out;
+}

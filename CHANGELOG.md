@@ -9,6 +9,8 @@ or behaviour and PATCH for fixes.
 
 ## Unreleased
 
+- Imports: a rate-card import can set the **Discipline** and **Fallback margin** for the items it creates, under "New items from this import" on Map columns (also shown for an uploaded template). The margin is picked from the program's margin assumptions. A Discipline column on the sheet still wins where a row has one; existing items keep theirs. The last import of a card starts with its values.
+
 - Imports: **rate-card templates**. Under New import, download a Labor rates, Rental rates or Unit prices template, fill in one row per item and upload it. A filled-in template needs no mapping and goes straight to the preview. Labor templates have a column for each of the program's day types plus Overnight; rental templates have Day, Week and 4 weeks columns (rename or add periods, keeping the length in brackets, e.g. "Fortnight (14 days)") and drop-off and pick-up charges. Type a supplier name at the top for a supplier quote. Unit and Discipline offer the program's values as a dropdown.
 - Imports: the rate-card **Map columns** step is now a form instead of JSON. Each heading in the sheet gets a dropdown saying what the column holds (item code, description, price, price on certain days, hire period, drop-off or pick-up charge, variant item…), filled in from the heading words: "Daily", "Weekly" and "Monthly" become 1, 7 and 28-day hire periods, "Delivery" a drop-off charge, a day type's name a day price. Pick the row the headings are on, which sheets to load and whether a sheet is client prices or a supplier quote. The last mapping of a card still opens as its starting point.
 - Imports: a rental card with no one-day price column now loads its periods and charges.

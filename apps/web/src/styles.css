@@ -494,3 +494,4 @@ tr.clickable.open td.pin { background: var(--blue-50); }
 .rental-grid .rate-editor { grid-column: 1 / -1; max-width: 760px; }
 .rental-grid .rate-editor .form-grid { max-width: 560px; }
 .rental-trace { margin-top: 6px; font-size: 13px; }
+.new-item-fields { margin: 4px 0 16px; }

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { rateCardMappingSchema } from '@rolling-forecast/domain';
 import type { SheetInfo } from './api';
-import { headingsAt, initialPicker, previewBody, roleFor, setPick } from './rate-card-picker';
+import { headingsAt, initialPicker, marginChoices, previewBody, roleFor, setPick } from './rate-card-picker';
 
 const sheet = (name: string, headings: string[], extra: Partial<SheetInfo> = {}): SheetInfo => ({
   file: 'card.xlsx',
@@ -45,5 +45,20 @@ describe('the rate-card column picker', () => {
     expect(roleFor('period', 'Long hire', [])).toEqual({ role: 'period', name: 'Long hire', days: 7 });
     const s = initialPicker([FLEET], [], null)!.sheets[0]!;
     expect(setPick(s, 'C', { role: 'dropOffPickUp' }).columns.find((c) => c.letter === 'C')!.role).toEqual({ role: 'dropOffPickUp' });
+  });
+
+  it('sets the discipline and fallback margin for new items on every loaded sheet, starting from the last mapping', () => {
+    const stored = rateCardMappingSchema.parse({ sheets: [{ sheet: 'Fleet', headerRow: 1, columns: { code: 'A' }, defaults: { discipline: 'Vehicles', fallbackMarginKey: 'M-VEH', unit: 'day' }, rates: [{ column: 'D' }] }] });
+    const s = initialPicker([FLEET], [], stored)!;
+    expect(s.newItems).toEqual({ discipline: 'Vehicles', fallbackMarginKey: 'M-VEH' });
+    const body = rateCardMappingSchema.parse(previewBody({ ...s, newItems: { discipline: 'Plant', fallbackMarginKey: 'M-PLANT' } }));
+    expect(body.sheets[0]!.defaults).toMatchObject({ discipline: 'Plant', fallbackMarginKey: 'M-PLANT', unit: 'day' });
+  });
+
+  it('offers margin assumptions as fallback margins', () => {
+    const v = (value: number, driverType: string) => ({ value, driverType, description: '' }) as never;
+    const rows = [{ key: 'M-B', active: v(0.3, 'Margin %'), proposed: null, change: null }, { key: 'REV', active: v(5000, 'Revenue $'), proposed: null, change: null }];
+    expect(marginChoices(rows, '')).toEqual([{ key: 'M-B', label: 'M-B (30%)' }]);
+    expect(marginChoices(rows, 'OLD').map((m) => m.key)).toEqual(['OLD', 'M-B']);
   });
 });

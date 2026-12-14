@@ -7,15 +7,15 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate } from '@tanstack/react-router';
 import { UnsavedNote, useUnsavedChanges } from '../components/Unsaved';
 import { useEffect, useId, useMemo, useState } from 'react';
-import { api, ApiError, upload, type ImportDetail, type ImportKind, type ImportSummary, type LogEntry, type RecordField, type RecordMapping, type SheetInfo } from '../api';
+import { api, ApiError, upload, type ImportDetail, type ImportKind, type ImportSummary, type LogEntry, type RecordField, type RecordMapping, type SheetInfo, type AssumptionRow } from '../api';
 import { useProgram } from '../components/Shell';
 import { ErrorBox, Kpi, Skeletons } from '../components/ui';
 import { date, money, number } from '../format';
 import { rentalSummary } from '../rental-view';
 import { missingFields, recordPreviewBody, startingMapping } from '../import-mapping';
-import { guessedPicks, headingsAt, initialPicker, previewBody, roleFor, samplesAt, setPick, type PickerState } from '../rate-card-picker';
+import { guessedPicks, headingsAt, initialPicker, marginChoices, previewBody, roleFor, samplesAt, setPick, type PickerState } from '../rate-card-picker';
 import { CLIENT_AGREEMENTS, COLUMN_ROLE_LABELS, OVERNIGHT_CODE, picksProblems, PRICING_TEMPLATES, type PricingTemplate, type ColumnPick, type ColumnRole, type DayTypeRef, type RoleKind, type SheetPicks } from '@rolling-forecast/domain';
-import { FORECAST_KEYS } from '../queries';
+import { FORECAST_KEYS, useCatalog } from '../queries';
 import { importsRoute } from '../router';
 
 export const KIND_LABELS: Record<ImportKind, string> = {
@@ -500,10 +500,10 @@ function SheetSample({ sheet, headerRow }: { sheet: SheetInfo; headerRow: number
 
 const ROLE_ORDER: RoleKind[] = ['ignore', 'code', 'description', 'unit', 'discipline', 'price', 'dayPrice', 'period', 'dropOff', 'pickUp', 'dropOffPickUp', 'variant', 'tier'];
 /** Plain words for settings a stored mapping carries that the picker does not show. */
-const KEPT_LABELS: Record<string, string> = { codePattern: 'which codes count as items', exclude: 'codes to skip', rules: 'rules for new items', defaults: 'defaults for new items', zeroMeansNotOffered: 'zero prices count as offered' };
+const KEPT_LABELS: Record<string, string> = { codePattern: 'which codes count as items', exclude: 'codes to skip', rules: 'rules for new items', defaults: 'unit and side for new items', zeroMeansNotOffered: 'zero prices count as offered' };
 /** A kept setting that changes how the sheet loads, rather than a default the API filled in. */
 const meaningful = (k: string, v: unknown) =>
-  k === 'zeroMeansNotOffered' ? v === false : k === 'rules' ? Array.isArray(v) && v.length > 0 : k === 'defaults' ? Object.entries((v ?? {}) as Record<string, unknown>).some(([f, x]) => x !== '' && !(f === 'side' && x === 'Sell')) : !!v;
+  k === 'zeroMeansNotOffered' ? v === false : k === 'rules' ? Array.isArray(v) && v.length > 0 : k === 'defaults' ? Object.entries((v ?? {}) as Record<string, unknown>).some(([f, x]) => !['discipline', 'fallbackMarginKey', 'pricing'].includes(f) && x !== '' && !(f === 'side' && x === 'Sell')) : !!v;
 
 function RateCardMapper({ detail, onPreview, pending }: { detail: ImportDetail; onPreview: (body: unknown) => void; pending: boolean }) {
   const dayTypes = useMemo(() => detail.dayTypes ?? [], [detail.dayTypes]);
@@ -513,8 +513,7 @@ function RateCardMapper({ detail, onPreview, pending }: { detail: ImportDetail; 
   // Previewing stores the mapping, which comes back as the new starting point.
   const { dirty } = useUnsavedChanges(state, { baseline: initial });
   const ids = { agreement: useId() };
-  const fromTemplate = detail.sheets.some((s) => s.template) && detail.status === 'previewed' && !dirty;
-  const [open, setOpen] = useState(!fromTemplate);
+  const [open, setOpen] = useState(!(detail.sheets.some((s) => s.template) && detail.status === 'previewed'));
 
   if (!state) {
     return (
@@ -551,6 +550,15 @@ function RateCardMapper({ detail, onPreview, pending }: { detail: ImportDetail; 
         <p className="notice good" role="status">
           Read as an upload template, so no mapping was needed. Check the preview below.
         </p>
+        <NewItemFields state={state} onChange={setState} />
+        {dirty && (
+          <div className="action-bar" style={{ marginTop: 12 }}>
+            <button type="button" className="btn primary small" disabled={!!problems.length || pending} onClick={() => onPreview(previewBody(state))}>
+              {pending ? 'Checking…' : 'Preview again'}
+            </button>
+            <UnsavedNote dirty={dirty} />
+          </div>
+        )}
       </section>
     );
   }
@@ -571,6 +579,7 @@ function RateCardMapper({ detail, onPreview, pending }: { detail: ImportDetail; 
           </select>
         </div>
       </div>
+      <NewItemFields state={state} onChange={setState} />
       <div className="picker-sheets">
         {state.sheets.map((s, i) => {
           const info = detail.sheets.find((x) => x.name === s.sheet && (s.file === undefined || x.file === s.file));
@@ -595,6 +604,48 @@ function RateCardMapper({ detail, onPreview, pending }: { detail: ImportDetail; 
         </ul>
       )}
     </section>
+  );
+}
+
+/** Discipline and fallback margin for the items this import creates. */
+function NewItemFields({ state, onChange }: { state: PickerState; onChange: (s: PickerState) => void }) {
+  const { programId, can } = useProgram();
+  const showMargin = can('costs.view');
+  const catalog = useCatalog(programId);
+  const assumptions = useQuery({ queryKey: ['assumptions', programId], queryFn: () => api<AssumptionRow[]>(`/programs/${programId}/assumptions`), enabled: showMargin });
+  const ids = { discipline: useId(), list: useId(), margin: useId() };
+  const disciplines = [...new Set((catalog.data ?? []).map((i) => i.discipline.trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+  const margins = marginChoices(assumptions.data ?? [], state.newItems.fallbackMarginKey);
+  const set = (k: keyof PickerState['newItems'], v: string) => onChange({ ...state, newItems: { ...state.newItems, [k]: v } });
+  return (
+    <div className="new-item-fields">
+      <h3 className="mini-head">New items from this import</h3>
+      <div className="form-grid">
+        <div className="form-field">
+          <label htmlFor={ids.discipline}>Discipline</label>
+          <input id={ids.discipline} list={ids.list} value={state.newItems.discipline} maxLength={100} placeholder="Optional" onChange={(e) => set('discipline', e.target.value)} />
+          <datalist id={ids.list}>
+            {disciplines.map((d) => (
+              <option key={d} value={d} />
+            ))}
+          </datalist>
+        </div>
+        {showMargin && (
+          <div className="form-field">
+            <label htmlFor={ids.margin}>Fallback margin</label>
+            <select id={ids.margin} value={state.newItems.fallbackMarginKey} onChange={(e) => set('fallbackMarginKey', e.target.value)}>
+              <option value="">None</option>
+              {margins.map((m) => (
+                <option key={m.key} value={m.key}>
+                  {m.label}
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
+      </div>
+      <p className="hint">Used for items this import creates. A Discipline column on the sheet wins where a row has one. Existing items keep theirs.</p>
+    </div>
   );
 }
 
