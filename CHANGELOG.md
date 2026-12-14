@@ -9,6 +9,7 @@ or behaviour and PATCH for fixes.
 
 ## Unreleased
 
+- Fix: **Mark submitted** and **Mark agreed** on a client rate no longer drop its day prices. Updating repairs rates already affected: each Submitted or Agreed version gets back the day prices of the version before it.
 - Rate cards: a new client rate is entered in one form, with the base price and every day price together. **Save and use now** adopts it at once; **Save as proposal** keeps the current rate in the forecast until it is adopted. A waiting proposal now shows beside the rate in use (amber), with an Adopt button right there, so day prices no longer seem to revert. Each rate version in the history lists its day prices.
 - Rate cards: an item's **Code** can now be changed from Edit on the item. The new code carries over to every forecast line quantity row and Team plan position that uses the item, so nothing needs re-entering and totals don't change. Snapshots keep the old code. A code already used by another item or mix is refused.
 - Venues: Program setup now only creates a venue (code, name, shared flag) and names its **Venue Owner**, who can be anyone on the team. Everything else about the venue is kept on its page in Venue plans by its Venue Owner (or the Program Director): a **Venue details** card with the address, a venue contact (name, phone, email, with call and email links), the **Install Manager** and the cluster, and a **Windows** card.

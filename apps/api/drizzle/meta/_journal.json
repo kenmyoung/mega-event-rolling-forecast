@@ -120,6 +120,13 @@
       "when": 1797273013797,
       "tag": "0016_day_rates",
       "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "7",
+      "when": 1797359413797,
+      "tag": "0017_restore_day_prices",
+      "breakpoints": true
     }
   ]
 }
