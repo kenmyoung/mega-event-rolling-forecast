@@ -6,7 +6,7 @@ import { SUPPLIER_RATE_STATUSES } from '@rolling-forecast/domain';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate } from '@tanstack/react-router';
 import { Fragment, useId, useState, type ReactNode } from 'react';
-import { api, type CatalogItem, type ClientRateVersion, type RateChange, type Supplier, type SupplierRate } from '../api';
+import { api, type CatalogItem, type DayRates, type ClientRateVersion, type RateChange, type Supplier, type SupplierRate } from '../api';
 import { DeleteWithReason } from '../components/LineEditing';
 import { useProgram } from '../components/Shell';
 import { UnsavedNote, UnsavedScope, useDiscardGuard, useUnsavedChanges } from '../components/Unsaved';
@@ -392,18 +392,9 @@ function ItemDetail({ item, onClose }: { item: CatalogItem; onClose: () => void 
   const manage = can('rates.manage');
   const refresh = useRefresh();
   const [mode, setMode] = useState<'view' | 'edit' | 'remove'>('view');
-  const [rate, setRate] = useState('');
-  useUnsavedChanges(rate.trim(), { baseline: '' });
-  const rateId = useId();
+  const days = useDayRates(programId);
   const history = useQuery({ queryKey: ['client-rate-history', programId, item.id], queryFn: () => api<ClientRateVersion[]>(`/programs/${programId}/catalog/${item.id}/client-rates`) });
   const supplier = useQuery({ queryKey: ['supplier-rates', programId], queryFn: () => api<SupplierRate[]>(`/programs/${programId}/supplier-rates`), enabled: can('costs.view') });
-  const propose = useMutation({
-    mutationFn: () => api(`/programs/${programId}/client-rates/proposals`, { method: 'POST', body: { items: [{ itemId: item.id, rate: Number(rate) }], note: 'Proposed on the rate cards screen' } }),
-    onSuccess: async () => {
-      setRate('');
-      await refresh();
-    },
-  });
   const adoptOne = useMutation({
     mutationFn: () => api(`/programs/${programId}/client-rates/adopt`, { method: 'POST', body: { itemIds: [item.id], note: 'Adopted on the rate cards screen' } }),
     onSuccess: refresh,
@@ -427,7 +418,6 @@ function ItemDetail({ item, onClose }: { item: CatalogItem; onClose: () => void 
       />
     );
   const mine = supplier.data?.filter((s) => s.itemId === item.id) ?? [];
-  const rateOk = rate.trim() !== '' && Number.isFinite(Number(rate)) && Number(rate) >= 0;
   return (
     <div className="item-detail">
       <div>
@@ -438,6 +428,7 @@ function ItemDetail({ item, onClose }: { item: CatalogItem; onClose: () => void 
               <tr>
                 <th>Version</th>
                 <th className="num">Rate</th>
+                <th>Day prices</th>
                 <th>State</th>
                 <th>Since</th>
               </tr>
@@ -447,8 +438,9 @@ function ItemDetail({ item, onClose }: { item: CatalogItem; onClose: () => void 
                 <tr key={h.id}>
                   <td>v{h.version}</td>
                   <td className="num">{money(h.rate, cur)}</td>
+                  <td className="hint">{dayPricesSummary(h.dayPrices, days.data?.dayRates, cur)}</td>
                   <td>
-                    {h.lifecycle}
+                    {h.lifecycle === 'Proposed' ? <strong>Proposed, not in use yet</strong> : h.lifecycle}
                     {h.lifecycle === 'Active' && ` · ${rateStatusLabel(h.agreement)}`}
                   </td>
                   <td>{date(h.createdAt)}</td>
@@ -459,29 +451,7 @@ function ItemDetail({ item, onClose }: { item: CatalogItem; onClose: () => void 
         ) : (
           <p className="hint">{history.isLoading ? 'Loading…' : 'No client rate yet.'}</p>
         )}
-        {manage && item.side !== 'Cost' && (
-          <form
-            className="action-bar"
-            style={{ marginTop: 10 }}
-            onSubmit={(e) => {
-              e.preventDefault();
-              if (rateOk) propose.mutate();
-            }}
-          >
-            <label htmlFor={rateId} className="hint">
-              Propose a new rate ({cur})
-            </label>
-            <input id={rateId} className="field" inputMode="decimal" value={rate} onChange={(e) => setRate(e.target.value)} style={{ width: 120 }} />
-            <button type="submit" className="btn small" disabled={!rateOk || propose.isPending}>
-              Propose
-            </button>
-            {item.proposed && (
-              <button type="button" className="btn primary small" onClick={() => adoptOne.mutate()} disabled={adoptOne.isPending}>
-                Adopt {money(item.proposed.rate, cur)}
-              </button>
-            )}
-          </form>
-        )}
+        {manage && item.side !== 'Cost' && <ClientRateEditor item={item} onAdopt={() => adoptOne.mutate()} adopting={adoptOne.isPending} />}
         {manage && item.active && item.active.agreement !== 'Agreed' && (
           <div className="action-bar" style={{ marginTop: 10 }}>
             <span className="hint">Active rate is {rateStatusLabel(item.active.agreement).toLowerCase()}.</span>
@@ -495,7 +465,7 @@ function ItemDetail({ item, onClose }: { item: CatalogItem; onClose: () => void 
             </button>
           </div>
         )}
-        {(propose.error || adoptOne.error || markOne.error) && <ErrorBox error={propose.error ?? adoptOne.error ?? markOne.error} />}
+        {(adoptOne.error || markOne.error) && <ErrorBox error={adoptOne.error ?? markOne.error} />}
       </div>
       {can('costs.view') && (
         <div>
@@ -545,6 +515,139 @@ function ItemDetail({ item, onClose }: { item: CatalogItem; onClose: () => void 
   );
 }
 
+/** "Sunday $2,000 · Overnight $2,000" for a rate version's own day prices. */
+function dayPricesSummary(d: Record<string, number> | undefined, dayRates: DayRates | undefined, cur: string) {
+  if (!d || !Object.keys(d).length) return '';
+  const order = priceColumns(dayRates);
+  const label = (k: string) => order.find((c) => c.key === k)?.label ?? k;
+  return Object.keys(d)
+    .sort((a, b) => order.findIndex((c) => c.key === a) - order.findIndex((c) => c.key === b))
+    .map((k) => `${label(k)} ${money(d[k]!, cur)}`)
+    .join(' · ');
+}
+
+/**
+ * A new client rate, entered in one go: the base price and every day price.
+ * It is saved as a proposal; Propose and adopt puts it in the forecast at once.
+ * A waiting proposal is shown with its Adopt button, so nothing looks lost.
+ */
+function ClientRateEditor({ item, onAdopt, adopting }: { item: CatalogItem; onAdopt: () => void; adopting: boolean }) {
+  const { programId, program } = useProgram();
+  const cur = program?.currency ?? 'USD';
+  const refresh = useRefresh();
+  const days = useDayRates(programId);
+  const cols = priceColumns(days.data?.dayRates);
+  const [open, setOpen] = useState(false);
+  const [typed, setTyped] = useState<Record<string, string>>({});
+  const [startedFrom, setStartedFrom] = useState<Record<string, string>>({});
+  useUnsavedChanges(typed, { baseline: startedFrom, enabled: open });
+  const from = item.proposed ?? item.active;
+  const start = () => {
+    const values: Record<string, string> = { base: from ? String(from.rate) : '' };
+    for (const c of cols) values[c.key] = from?.dayPrices?.[c.key] === undefined ? '' : String(from.dayPrices[c.key]);
+    setTyped(values);
+    setStartedFrom(values);
+    setOpen(true);
+  };
+  const base = Number(String(typed.base ?? '').replace(/[\s,$]/g, ''));
+  const baseOk = (typed.base ?? '').trim() !== '' && Number.isFinite(base) && base >= 0;
+  const { base: _b, ...dayTyped } = typed;
+  const read = readDayPrices(dayTyped);
+  // What a blank day gives: the program uplift (seen on the rate in use) or the base.
+  const activeBase = item.active?.rate ?? 0;
+  const blankGives = (k: string) => {
+    const ownCard = item.active?.dayPrices?.[k] !== undefined;
+    const resolved = item.clientDay?.[k];
+    if (!ownCard && resolved !== undefined && activeBase > 0 && baseOk) return `${money((base * resolved) / activeBase, cur)} with uplift`;
+    if (ownCard) return 'program uplift, or the base price';
+    return baseOk ? `${money(base, cur)} (base)` : 'base price';
+  };
+  const save = useMutation({
+    mutationFn: async (adopt: boolean) => {
+      if ('error' in read) throw new Error(read.error);
+      await api(`/programs/${programId}/client-rates/proposals`, { method: 'POST', body: { items: [{ itemId: item.id, rate: base, dayPrices: read.prices }], note: adopt ? 'Entered and adopted on the rate cards screen' : 'Proposed on the rate cards screen' } });
+      if (adopt) await api(`/programs/${programId}/client-rates/adopt`, { method: 'POST', body: { itemIds: [item.id], note: 'Adopted on the rate cards screen' } });
+    },
+    onSuccess: async () => {
+      setOpen(false);
+      await refresh();
+    },
+  });
+
+  if (!open) {
+    return (
+      <div className="stack" style={{ marginTop: 10, gap: 8 }}>
+        {item.proposed && (
+          <div className="callout proposal-callout" role="status">
+            <strong>Proposal v{item.proposed.version} is waiting.</strong> The forecast uses {item.active ? `v${item.active.version}` : 'no rate'} until it is adopted: {money(item.proposed.rate, cur)}
+            {Object.keys(item.proposed.dayPrices ?? {}).length ? `; ${dayPricesSummary(item.proposed.dayPrices, days.data?.dayRates, cur)}` : ''}.
+            <div className="action-bar" style={{ marginTop: 8 }}>
+              <button type="button" className="btn primary small" onClick={onAdopt} disabled={adopting}>
+                {adopting ? 'Adopting…' : 'Adopt proposal'}
+              </button>
+            </div>
+          </div>
+        )}
+        <div>
+          <button type="button" className="btn small" onClick={start}>
+            {item.proposed ? 'Change the proposal' : item.active ? 'New client rate' : 'Add client rate'}
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <form
+      className="rate-editor"
+      aria-label="New client rate"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (baseOk && !('error' in read)) save.mutate(false);
+      }}
+    >
+      <h4 className="mini-head">{item.proposed ? `Change proposal v${item.proposed.version}` : 'New client rate'}</h4>
+      <table className="data compact" style={{ maxWidth: 520 }}>
+        <tbody>
+          <tr>
+            <td>Base price ({cur})</td>
+            <td>
+              <input className="field num" inputMode="decimal" style={{ width: 120 }} aria-label="Base price" value={typed.base ?? ''} onChange={(e) => setTyped({ ...typed, base: e.target.value })} autoFocus required />
+            </td>
+            <td className="hint">All other days</td>
+          </tr>
+          {cols.map((c) => (
+            <tr key={c.key}>
+              <td>{c.label}</td>
+              <td>
+                <input className="field num" inputMode="decimal" style={{ width: 120 }} aria-label={`${c.label} price`} value={typed[c.key] ?? ''} onChange={(e) => setTyped({ ...typed, [c.key]: e.target.value })} />
+              </td>
+              <td className="hint">{(typed[c.key] ?? '').trim() ? 'from the card' : `blank: ${blankGives(c.key)}`}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <div className="action-bar" style={{ marginTop: 10 }}>
+        <button type="button" className="btn primary small" disabled={!baseOk || 'error' in read || save.isPending} onClick={() => save.mutate(true)}>
+          {save.isPending ? 'Saving…' : 'Save and use now'}
+        </button>
+        <button type="submit" className="btn small" disabled={!baseOk || 'error' in read || save.isPending}>
+          Save as proposal
+        </button>
+        <button type="button" className="btn small" onClick={() => setOpen(false)}>
+          Cancel
+        </button>
+      </div>
+      <p className="hint">
+        {'error' in read
+          ? read.error
+          : 'Save and use now adopts the rate straight away. Save as proposal keeps the current rate in the forecast until someone adopts it. A blank day uses the program uplift, or the base price.'}
+      </p>
+      {save.error && <ErrorBox error={save.error} />}
+    </form>
+  );
+}
+
 /**
  * Day prices: what the item charges and costs on each day type and on the
  * overnight shift. Card prices are proposed and adopted like the base rate;
@@ -558,8 +661,9 @@ function DayPrices({ item, supplierRates }: { item: CatalogItem; supplierRates: 
   const refresh = useRefresh();
   const days = useDayRates(programId);
   const cols = priceColumns(days.data?.dayRates);
-  const card = item.proposed?.dayPrices ?? item.active?.dayPrices ?? {};
-  const [editing, setEditing] = useState<string | null>(null); // 'client' or a supplier rate id
+  const card = item.active?.dayPrices ?? {};
+  const proposed = item.proposed;
+  const [editing, setEditing] = useState<string | null>(null); // a supplier rate id; client rates change in the editor above
   const [typed, setTyped] = useState<Record<string, string>>({});
   const [startedFrom, setStartedFrom] = useState<Record<string, string>>({});
   useUnsavedChanges(typed, { baseline: startedFrom, enabled: !!editing });
@@ -573,10 +677,6 @@ function DayPrices({ item, supplierRates }: { item: CatalogItem; supplierRates: 
   const save = useMutation({
     mutationFn: async () => {
       if ('error' in read) throw new Error(read.error);
-      if (editing === 'client') {
-        const rate = item.proposed?.rate ?? item.active?.rate ?? item.clientRate;
-        return api(`/programs/${programId}/client-rates/proposals`, { method: 'POST', body: { items: [{ itemId: item.id, rate, dayPrices: read.prices }], note: 'Day prices proposed on the rate cards screen' } });
-      }
       const r = supplierRates.find((x) => x.id === editing)!;
       return api(`/programs/${programId}/supplier-rates/${r.id}`, { method: 'PATCH', body: { dayPrices: read.prices, version: r.version } });
     },
@@ -585,7 +685,7 @@ function DayPrices({ item, supplierRates }: { item: CatalogItem; supplierRates: 
       await refresh();
     },
   });
-  const hasAny = Object.keys(card).length > 0 || supplierRates.some((r) => Object.keys(r.dayPrices ?? {}).length > 0);
+  const hasAny = Object.keys(card).length > 0 || Object.keys(proposed?.dayPrices ?? {}).length > 0 || supplierRates.some((r) => Object.keys(r.dayPrices ?? {}).length > 0);
   if (item.side === 'Cost' && !seesCosts) return null;
   if (!days.data?.dayRates.dayTypes.length && !hasAny) return null;
   const source = (k: string) => (card[k] !== undefined ? 'card' : item.clientDay?.[k] !== undefined ? 'uplift' : 'base');
@@ -602,8 +702,9 @@ function DayPrices({ item, supplierRates }: { item: CatalogItem; supplierRates: 
         <thead>
           <tr>
             <th>Day</th>
-            <th className="num">Client price</th>
+            <th className="num">Client price{proposed ? ' in use' : ''}</th>
             <th>From</th>
+            {proposed && <th className="num">Proposed v{proposed.version}</th>}
             {seesCosts && <th className="num">Cost</th>}
             {seesCosts && live.map((r) => <th key={r.id} className="num">{r.supplier}</th>)}
           </tr>
@@ -613,6 +714,7 @@ function DayPrices({ item, supplierRates }: { item: CatalogItem; supplierRates: 
             <td>Base</td>
             <td className="num">{money(item.clientRate, cur)}</td>
             <td className="hint">rate</td>
+            {proposed && <td className="num proposed-cell">{money(proposed.rate, cur)}</td>}
             {seesCosts && <td className="num">{item.cost ? money(item.cost, cur) : '–'}</td>}
             {seesCosts && live.map((r) => <td key={r.id} className="num">{money(r.rate, cur)}</td>)}
           </tr>
@@ -620,13 +722,20 @@ function DayPrices({ item, supplierRates }: { item: CatalogItem; supplierRates: 
             <tr key={c.key}>
               <td>{c.label}</td>
               <td className="num">
-                {editing === 'client' ? (
-                  <input className="field num" inputMode="decimal" style={{ width: 110 }} aria-label={`${c.label} client price`} placeholder="base" value={typed[c.key] ?? ''} onChange={(e) => setTyped({ ...typed, [c.key]: e.target.value })} />
-                ) : (
-                  money(item.clientDay?.[c.key] ?? item.clientRate, cur)
-                )}
+                {money(item.clientDay?.[c.key] ?? item.clientRate, cur)}
               </td>
               <td className="hint">{source(c.key)}</td>
+              {proposed && (
+                <td className="num proposed-cell">
+                  {proposed.dayPrices?.[c.key] !== undefined ? (
+                    money(proposed.dayPrices[c.key]!, cur)
+                  ) : (
+                    <span className="hint" title="No day price in the proposal: its base price, plus the program's uplift for this day where one is set">
+                      –
+                    </span>
+                  )}
+                </td>
+              )}
               {seesCosts && <td className="num">{item.cost ? money(item.costDay?.[c.key] ?? item.cost, cur) : '–'}</td>}
               {seesCosts &&
                 live.map((r) => (
@@ -646,12 +755,12 @@ function DayPrices({ item, supplierRates }: { item: CatalogItem; supplierRates: 
           ))}
         </tbody>
       </table>
-      {manage && (
+      {manage && seesCosts && live.length > 0 && (
         <div className="action-bar" style={{ marginTop: 10 }}>
           {editing ? (
             <>
               <button type="button" className="btn primary small" disabled={'error' in read || save.isPending} onClick={() => save.mutate()}>
-                {save.isPending ? 'Saving…' : editing === 'client' ? 'Propose day prices' : 'Save supplier day prices'}
+                {save.isPending ? 'Saving…' : 'Save supplier day prices'}
               </button>
               <button type="button" className="btn small" onClick={() => setEditing(null)}>
                 Cancel
@@ -660,11 +769,6 @@ function DayPrices({ item, supplierRates }: { item: CatalogItem; supplierRates: 
             </>
           ) : (
             <>
-              {item.side !== 'Cost' && (item.active || item.proposed) && (
-                <button type="button" className="btn small" onClick={() => start('client', card)}>
-                  Change client day prices
-                </button>
-              )}
               {seesCosts &&
                 live.map((r) => (
                   <button key={r.id} type="button" className="btn small" onClick={() => start(r.id, r.dayPrices ?? {})}>
@@ -675,7 +779,6 @@ function DayPrices({ item, supplierRates }: { item: CatalogItem; supplierRates: 
           )}
         </div>
       )}
-      {editing === 'client' && <p className="hint">Client day prices go in as a proposal with the current rate. Adopt it to use them in the forecast.</p>}
       {save.error && <ErrorBox error={save.error} />}
     </div>
   );
