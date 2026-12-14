@@ -107,6 +107,8 @@ export const clientRow = (p: PricedRow | undefined) => ({
   upsideRevenue: p?.upsideRevenue ?? 0,
   /** Labor priced by day type: crew-days and client price per day type. */
   ...(p?.dayMix ? { dayMix: p.dayMix.map((m) => ({ dayType: m.dayType, quantity: m.quantity, clientRate: m.clientRate })) } : {}),
+  /** Rental: unit-days charged and the client's hire periods and charges. */
+  ...(p?.rental ? { rental: { unitDays: p.rental.unitDays, client: p.rental.client } } : {}),
 });
 const costRow = (p: PricedRow | undefined) => ({
   ...clientRow(p),
@@ -117,6 +119,7 @@ const costRow = (p: PricedRow | undefined) => ({
   upsideCost: p?.upsideCost ?? 0,
   check: p?.check ?? 'OK',
   ...(p?.dayMix ? { dayMix: p.dayMix } : {}),
+  ...(p?.rental ? { rental: p.rental } : {}),
 });
 
 /** Runs the engine and pairs each stored row with its priced result. */

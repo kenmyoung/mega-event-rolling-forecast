@@ -5,6 +5,7 @@
 // any particular event.
 
 import type { DayRateSettings, Shift } from './daytypes.js';
+import type { PricingModel, RentalTerms } from './rental.js';
 
 /** Which assumption and client-rate versions to calculate with. */
 export type AssumptionSet = 'active' | 'preview';
@@ -78,6 +79,8 @@ export interface CatalogItem {
   fallbackMarginId: string;
   variant?: string;
   parentCode?: string;
+  /** How the item is priced. Absent = Rental for the 'machine-day' unit, else Unit. */
+  pricing?: PricingModel;
 }
 
 export interface ClientRate {
@@ -88,6 +91,8 @@ export interface ClientRate {
   rate: number;
   /** Prices by day type code or 'overnight', where the card gives them. The base rate covers the rest. */
   dayPrices?: Record<string, number>;
+  /** Hire periods and charges, for Rental items. The base rate is the one-day price. */
+  rental?: RentalTerms;
 }
 
 export interface SupplierRate {
@@ -99,6 +104,8 @@ export interface SupplierRate {
   share: number;
   /** Prices by day type code or 'overnight', where the quote gives them. */
   dayPrices?: Record<string, number>;
+  /** Hire periods and charges, for Rental items. The base rate is the one-day price. */
+  rental?: RentalTerms;
 }
 
 export interface Recipe {
@@ -150,6 +157,8 @@ export interface EquipmentRow {
   units: number;
   days: number;
   tier: QuantityTier | string;
+  /** Units on site on each date, 'YYYY-MM-DD'. Rental items price one hire per unit layer from these. */
+  daily?: Record<string, number>;
 }
 
 export interface ForecastLine {

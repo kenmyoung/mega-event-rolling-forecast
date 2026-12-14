@@ -402,6 +402,7 @@
         "description": "Installer",
         "unit": "man-day",
         "side": "Sell",
+        "pricing": "Labor",
         "minHireDays": 0,
         "fallbackMarginId": "M-LABOR"
       },
@@ -411,6 +412,7 @@
         "description": "Supervisor",
         "unit": "man-day",
         "side": "Sell",
+        "pricing": "Labor",
         "minHireDays": 0,
         "fallbackMarginId": "M-LABOR"
       },
@@ -420,6 +422,7 @@
         "description": "Scissor lift",
         "unit": "machine-day",
         "side": "Sell",
+        "pricing": "Rental",
         "minHireDays": 5,
         "fallbackMarginId": "M-EQUIP"
       }

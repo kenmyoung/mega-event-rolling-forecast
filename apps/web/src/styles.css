@@ -475,3 +475,14 @@ tr.clickable.open td.pin { background: var(--blue-50); }
 .proposed-cell { background: var(--amber-bg); color: var(--amber-ink); }
 .rate-editor { margin-top: 10px; padding: 12px 14px; border: 1px solid var(--line, #dde3ea); border-radius: 10px; max-width: 760px; }
 .rate-editor td { vertical-align: middle; }
+
+/* Rental setup: the client card beside each supplier quote. */
+.rental-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 16px; align-items: start; }
+.rental-side { border: 1px solid var(--line, #dde3ea); border-radius: 10px; padding: 12px 14px; min-width: 0; }
+.rental-side.rate-editor { margin-top: 0; }
+.rental-side-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+.rental-side-head .mini-head { margin-bottom: 8px; }
+.pricing-chip { margin-left: 6px; }
+.rental-grid .rate-editor { grid-column: 1 / -1; max-width: 760px; }
+.rental-grid .rate-editor .form-grid { max-width: 560px; }
+.rental-trace { margin-top: 6px; font-size: 13px; }

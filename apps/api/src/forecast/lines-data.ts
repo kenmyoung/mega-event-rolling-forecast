@@ -59,7 +59,7 @@ export async function readForecastData(db: Db, programId: string) {
       }),
     equipmentRows: live
       .filter((r) => r.discipline === 'equipment')
-      .map((r) => ({ lineId: lineCode.get(r.lineId)!, code: r.code, units: num(r.count), days: num(r.days), tier: r.tier })),
+      .map((r) => ({ lineId: lineCode.get(r.lineId)!, code: r.code, units: num(r.count), days: num(r.days), tier: r.tier, ...(r.daily ? { daily: r.daily as Daily } : {}) })),
     expenseRows: costRows
       .filter((r) => lineCode.has(r.lineId))
       .sort((a, b) => a.sortOrder - b.sortOrder)

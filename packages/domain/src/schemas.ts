@@ -197,6 +197,28 @@ export const dayRatesUpdateSchema = z.object({ dayRates: dayRatesSchema, version
 export const dayPricesSchema = z.record(z.string().trim().min(1).max(20), money).refine((r) => Object.keys(r).length <= 20, 'Too many day prices');
 
 export const ITEM_SIDES = ['Sell', 'Cost', 'Both'] as const;
+
+/** How an item is priced: Labor (day-type prices), Rental (hire periods and charges) or Unit (one price per unit). */
+export const PRICING_MODELS = ['Labor', 'Rental', 'Unit'] as const;
+export type PricingModel = (typeof PRICING_MODELS)[number];
+
+/**
+ * The rental part of a client rate or supplier quote. The rate's own price is
+ * the one-day price; periods are the longer ones the card offers (as many as
+ * it has). Drop-off and pick-up are charged once per unit hired.
+ */
+export const rentalTermsSchema = z.object({
+  periods: z
+    .array(z.object({ name: z.string().trim().min(1).max(40), days: z.number().int().min(1).max(366), price: money }))
+    .max(12)
+    .default([])
+    .refine((p) => new Set(p.map((x) => x.days)).size === p.length, 'Each period needs its own length'),
+  dropOff: money.optional(),
+  pickUp: money.optional(),
+  /** Shortest hire this side charges for. Left out = the item's minimum hire. */
+  minHireDays: z.number().int().min(0).max(365).optional(),
+});
+export type RentalTermsInput = z.infer<typeof rentalTermsSchema>;
 export const CLIENT_AGREEMENTS = ['Proposed', 'Submitted', 'Agreed'] as const;
 export const SUPPLIER_RATE_STATUSES = ['Quoted', 'Signed', 'Expired'] as const;
 
@@ -206,6 +228,7 @@ export const catalogItemCreateSchema = z.object({
   description: z.string().trim().max(500).default(''),
   unit: z.string().trim().min(1).max(40),
   side: z.enum(ITEM_SIDES).default('Sell'),
+  pricing: z.enum(PRICING_MODELS).default('Unit'),
   minHireDays: z.number().int().min(0).max(365).default(0),
   /** Key of the assumption holding this item's fallback margin. */
   fallbackMarginKey: z.string().trim().max(64).default(''),
@@ -219,7 +242,8 @@ export const catalogItemUpdateSchema = catalogItemCreateSchema.partial().extend(
 export const clientRateProposalSchema = z.object({
   note,
   /** dayPrices left out keeps the item's current day prices. */
-  items: z.array(z.object({ itemId: z.string().uuid(), rate: money, dayPrices: dayPricesSchema.optional() })).min(1).max(5000),
+  /** rental left out keeps the item's current hire periods and charges. */
+  items: z.array(z.object({ itemId: z.string().uuid(), rate: money, dayPrices: dayPricesSchema.optional(), rental: rentalTermsSchema.optional() })).min(1).max(5000),
 });
 
 /** Adopt proposals: Proposed becomes Active and the old Active is superseded. Omit itemIds for every open proposal. */
@@ -245,6 +269,7 @@ export const supplierRateCreateSchema = z.object({
   share: share.default(1),
   reference: z.string().trim().max(200).default(''),
   dayPrices: dayPricesSchema.default({}),
+  rental: rentalTermsSchema.default({}),
 });
 export const supplierRateUpdateSchema = supplierRateCreateSchema.omit({ supplierId: true, itemId: true }).partial().extend({ version: z.number().int() });
 
@@ -285,6 +310,9 @@ const pattern = z.string().max(200).refine((p) => { try { new RegExp(p); return 
 /** A spreadsheet column letter, e.g. "A" or "AB". */
 const column = z.string().trim().toUpperCase().regex(/^[A-Z]{1,3}$/, 'Use a column letter, e.g. "F"');
 
+/** A price column that loads onto the main item (a day-type price, rental period or charge) rather than as a variant. */
+const onMain = (x: { dayTypes?: string[]; period?: unknown; charge?: unknown }) => !!x.dayTypes?.length || !!x.period || !!x.charge;
+
 export const rateCardSheetMappingSchema = z
   .object({
     sheet: z.string().min(1).max(100),
@@ -321,6 +349,8 @@ export const rateCardSheetMappingSchema = z
         unit: z.string().trim().max(40).default(''),
         side: z.enum(ITEM_SIDES).default('Sell'),
         fallbackMarginKey: z.string().trim().max(64).default(''),
+        /** Pricing model for new items. Left out = Rental where the sheet maps rental periods or charges, Labor where it maps day types, else Unit. */
+        pricing: z.enum(PRICING_MODELS).optional(),
       })
       .default({}),
     /** Overrides for new items whose code matches a pattern, applied in order (later rules win). */
@@ -332,6 +362,7 @@ export const rateCardSheetMappingSchema = z
           unit: z.string().trim().max(40).optional(),
           side: z.enum(ITEM_SIDES).optional(),
           fallbackMarginKey: z.string().trim().max(64).optional(),
+          pricing: z.enum(PRICING_MODELS).optional(),
         }),
       )
       .max(50)
@@ -359,15 +390,24 @@ export const rateCardSheetMappingSchema = z
            * Program setup) or 'overnight', instead of as a variant item.
            */
           dayTypes: z.array(z.string().trim().min(1).max(20)).max(10).optional(),
+          /** Load this column as a rental period on the main item (name as the card has it, length in days). */
+          period: z.object({ name: z.string().trim().min(1).max(40), days: z.number().int().min(1).max(366) }).optional(),
+          /** Load this column as the main item's drop-off or pick-up charge, per unit. */
+          charge: z.enum(['dropOff', 'pickUp']).optional(),
         }),
       )
       .min(1)
       .max(20)
       .refine((r) => {
-        const variants = r.filter((x) => !x.dayTypes?.length);
+        const variants = r.filter((x) => !onMain(x));
         return new Set(variants.map((x) => x.suffix)).size === variants.length;
       }, 'Each price column needs its own code suffix')
-      .refine((r) => r.every((x) => !x.dayTypes?.length || x.suffix === ''), 'A day-type price column loads onto the main item, so it takes no code suffix'),
+      .refine((r) => r.every((x) => !onMain(x) || x.suffix === ''), 'A day-type, rental period or charge column loads onto the main item, so it takes no code suffix')
+      .refine((r) => r.every((x) => [x.dayTypes?.length ? 1 : 0, x.period ? 1 : 0, x.charge ? 1 : 0].reduce((a, b) => a + b, 0) <= 1), 'A price column is a day type, a rental period or a charge, not more than one')
+      .refine((r) => {
+        const lengths = r.filter((x) => x.period).map((x) => x.period!.days);
+        return new Set(lengths).size === lengths.length;
+      }, 'Each rental period column needs its own length'),
   })
   .refine((s) => s.kind === 'client' || s.supplier.length > 0, { message: 'Supplier cards need a supplier name', path: ['supplier'] });
 

@@ -347,3 +347,67 @@ describe('day-type price columns', () => {
     expect(rateCardMappingSchema.safeParse(bad).success).toBe(false);
   });
 });
+
+describe('rental period and charge columns', () => {
+  // A vehicle card with day, week and four-week prices and per-unit delivery and collection.
+  const CARD = {
+    rows: [
+      ['Code', 'Vehicle', 'Daily', 'Weekly', '4 weeks', 'Delivery', 'Collection'],
+      ['VEH-001', 'Sedan', 120, 600, 1800, 75, 75],
+      ['VEH-002', 'Van', null, 700, null, 90, 'TBC'],
+      ['VEH-003', 'Bus', null, null, null, null, null],
+    ] as Row[],
+  };
+  const rentalMapping = (kind: 'client' | 'supplier' = 'client') =>
+    rateCardMappingSchema.parse({
+      sheets: [{
+        file: 'fleet.xlsx', sheet: 'Fleet', headerRow: 1, kind, ...(kind === 'supplier' ? { supplier: 'Fleet Co', supplierStatus: 'Quoted' } : {}),
+        columns: { code: 'A', description: 'B' },
+        defaults: { discipline: 'Vehicles', unit: 'vehicle', side: 'Both' },
+        rates: [
+          { column: 'C' },
+          { column: 'D', period: { name: 'Week', days: 7 } },
+          { column: 'E', period: { name: '4 weeks', days: 28 } },
+          { column: 'F', charge: 'dropOff' },
+          { column: 'G', charge: 'pickUp' },
+        ],
+      }],
+    });
+  const sheets = async () => readWorkbook(await workbook({ Fleet: CARD }), 'fleet.xlsx');
+
+  it('loads periods and charges onto the main item, which is priced as a rental', async () => {
+    const plan = planRateCard(await sheets(), rentalMapping(), empty());
+    expect(plan.newItems.map((i) => [i.code, i.pricing])).toEqual([['VEH-001', 'Rental'], ['VEH-002', 'Rental']]);
+    expect(plan.clientRates).toEqual([
+      expect.objectContaining({ code: 'VEH-001', rate: 120, rental: { periods: [{ name: 'Week', days: 7, price: 600 }, { name: '4 weeks', days: 28, price: 1800 }], dropOff: 75, pickUp: 75 } }),
+      // No day price: the weekly price still loads, with no day rate.
+      expect.objectContaining({ code: 'VEH-002', rate: 0, rental: { periods: [{ name: 'Week', days: 7, price: 700 }], dropOff: 90 } }),
+    ]);
+    expect(plan.summary.rentalPriced).toBe(2);
+    expect(plan.log.some((l) => l.code === 'VEH-002' && /pick-up.*'TBC'/.test(l.message))).toBe(true);
+  });
+
+  it('proposes a change when only the periods differ, and loads supplier quotes the same way', async () => {
+    const current: CurrentRates = {
+      ...empty(),
+      items: new Map([['VEH-001', { side: 'Both' }], ['VEH-002', { side: 'Both' }]]),
+      activeClient: new Map([['VEH-001', 120], ['VEH-002', 0]]),
+      activeClientRental: new Map([
+        ['VEH-001', { periods: [{ name: 'Week', days: 7, price: 650 }, { name: '4 weeks', days: 28, price: 1800 }], dropOff: 75, pickUp: 75 }],
+        ['VEH-002', { periods: [{ name: 'Week', days: 7, price: 700 }], dropOff: 90 }],
+      ]),
+    };
+    const plan = planRateCard(await sheets(), rentalMapping(), current);
+    expect(plan.clientRates.map((r) => [r.code, r.mode])).toEqual([['VEH-001', 'proposed']]);
+    expect(plan.summary.unchanged).toBe(1);
+
+    const quotes = planRateCard(await sheets(), rentalMapping('supplier'), current);
+    expect(quotes.supplierRates.map((r) => [r.code, r.rate, r.rental?.periods?.length, r.rental?.dropOff])).toEqual([['VEH-001', 120, 2, 75], ['VEH-002', 0, 1, 90]]);
+  });
+
+  it('refuses two period columns of the same length, or a suffix on a period column', () => {
+    const base = rentalMapping().sheets[0]!;
+    expect(rateCardMappingSchema.safeParse({ sheets: [{ ...base, rates: [{ column: 'C' }, { column: 'D', period: { name: 'Week', days: 7 } }, { column: 'E', period: { name: 'Weekly', days: 7 } }] }] }).success).toBe(false);
+    expect(rateCardMappingSchema.safeParse({ sheets: [{ ...base, rates: [{ column: 'C' }, { column: 'D', suffix: '-WK', period: { name: 'Week', days: 7 } }] }] }).success).toBe(false);
+  });
+});

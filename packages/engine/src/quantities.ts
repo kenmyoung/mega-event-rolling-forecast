@@ -3,6 +3,7 @@
 
 import { CLIENT_TIERS, SUPPLIER_TIERS, type RateBook } from './rates.js';
 import { BASE_DAY, dayTypesActive, priceFor, splitByDayType, type DayRateSettings } from './daytypes.js';
+import { chargedUnitDays, hiresOf, priceHires, type HirePrice, type MixPart } from './rental.js';
 import type { Band, Bands, EquipmentRow, LaborRow, PrintRow } from './types.js';
 
 export type Discipline = 'print' | 'labor' | 'equipment' | 'team' | 'expense';
@@ -27,6 +28,16 @@ export interface PricedRow {
   check: string;
   /** Labor priced by day type: crew-days and prices per day type ('' = base), when not all at the base price. */
   dayMix?: DayMix[];
+  /** Rental rows: the hire periods and charges behind the amounts. */
+  rental?: RentalTrace;
+}
+
+export interface RentalTrace {
+  /** Unit-days charged, after the minimum hire. */
+  unitDays: number;
+  client: { hire: number; charges: number; mix: MixPart[] };
+  /** The supplier side, where the cost comes from one quote; otherwise absent. */
+  cost?: { hire: number; charges: number; mix: MixPart[] };
 }
 
 export interface DayMix {
@@ -138,8 +149,12 @@ export function priceRows(
 
   for (const r of input.equipmentRows) {
     const item = book.items.get(r.code);
-    const minHire = item?.minHireDays ?? 0;
-    const charged = !r.code ? 0 : item?.unit === 'machine-day' ? r.units * Math.max(r.days, minHire) : r.units;
+    if (item?.rental) {
+      out.push(applyRanges(bands, rentalRow(r, item, lineIds)));
+      continue;
+    }
+    // Priced per unit: one charge per unit, however long it stays.
+    const charged = !r.code ? 0 : r.units;
     const clientRate = item?.clientRate ?? 0;
     const costRate = item?.cost ?? 0;
     out.push(
@@ -161,4 +176,51 @@ export function priceRows(
   }
 
   return out;
+}
+
+type ResolvedItem = NonNullable<ReturnType<RateBook['items']['get']>>;
+
+/**
+ * A rental row: each unit's hire priced at the cheapest mix of the periods on
+ * offer, plus drop-off and pick-up per unit, on the client and supplier side
+ * separately. The cost follows the item's basis: a supplier quote, a recipe,
+ * or the client price less the fallback margin.
+ */
+function rentalRow(r: EquipmentRow, item: ResolvedItem, lineIds: Set<string>): Omit<PricedRow, 'downsideRevenue' | 'downsideCost' | 'upsideRevenue' | 'upsideCost'> {
+  const rental = item.rental!;
+  const hires = hiresOf(r);
+  const client = priceHires(rental.client, hires);
+  const unitDays = rental.client.periods.length ? client.unitDays : chargedUnitDays(hires, rental.client.minHireDays);
+  const supplierTotal = (sides: typeof rental.suppliers) => {
+    const share = sides.reduce((s, x) => s + x.share, 0);
+    return share === 0 ? 0 : sides.reduce((s, x) => s + priceHires(x.side, hires).total * x.share, 0) / share;
+  };
+  let cost: number;
+  let costTrace: HirePrice | undefined;
+  if (item.costBasis === 'Component') cost = supplierTotal(rental.suppliers);
+  else if (item.costRank === 0) cost = client.total * (1 - item.fallbackMargin);
+  else if (item.recipeRows > 0) cost = item.recipeCost * unitDays;
+  else cost = supplierTotal(rental.suppliers);
+  if ((item.costBasis === 'Component' || (item.costRank > 0 && item.recipeRows === 0)) && rental.suppliers.length === 1) costTrace = priceHires(rental.suppliers[0]!.side, hires);
+  const revenue = client.total;
+  return {
+    discipline: 'equipment',
+    lineId: r.lineId,
+    code: r.code,
+    quantity: unitDays,
+    tier: r.tier,
+    // The average per unit-day, so quantity × rate still gives the amount.
+    clientRate: unitDays > 0 ? revenue / unitDays : item.clientRate,
+    costRate: unitDays > 0 ? cost / unitDays : item.cost,
+    revenue,
+    cost,
+    clientStatus: item.clientRate === 0 ? 'Missing' : CLIENT_TIERS[item.clientRank]!,
+    supplierBasis: SUPPLIER_TIERS[item.costRank]!,
+    check: rowCheck(lineIds, r.lineId, item.clientRate, r.tier, 'code'),
+    rental: {
+      unitDays,
+      client: { hire: client.hire, charges: client.charges, mix: client.mix },
+      ...(costTrace ? { cost: { hire: costTrace.hire, charges: costTrace.charges, mix: costTrace.mix } } : {}),
+    },
+  };
 }

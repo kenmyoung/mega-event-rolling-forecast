@@ -11,6 +11,7 @@ import { api, ApiError, upload, type ImportDetail, type ImportKind, type ImportS
 import { useProgram } from '../components/Shell';
 import { ErrorBox, Kpi, Skeletons } from '../components/ui';
 import { date, money, number } from '../format';
+import { rentalSummary } from '../rental-view';
 import { missingFields, readable, recordPreviewBody, starterRateCardMapping, startingMapping } from '../import-mapping';
 import { FORECAST_KEYS } from '../queries';
 import { importsRoute } from '../router';
@@ -574,6 +575,7 @@ function PreviewPanel({ detail, cur }: { detail: ImportDetail; cur: string }) {
           ['Rates to adopt', s.proposedRates],
           ['Supplier rates', s.supplierRates],
           ...(s.dayPriced ? [['With day prices', s.dayPriced]] : []),
+          ...(s.rentalPriced ? [['With rental periods', s.rentalPriced]] : []),
           ['Unchanged', s.unchanged],
         ]
       : [
@@ -743,7 +745,7 @@ function RateChanges({ detail, cur }: { detail: ImportDetail; cur: string }) {
                 <th className="num">Current</th>
                 <th className="num">New</th>
                 <th className="num">Change</th>
-                <th>Day prices</th>
+                <th>Day prices or periods</th>
                 <th>Takes effect</th>
               </tr>
             </thead>
@@ -755,7 +757,7 @@ function RateChanges({ detail, cur }: { detail: ImportDetail; cur: string }) {
                   <td className="num">{r.from === null ? '–' : money(r.from, cur)}</td>
                   <td className="num">{money(r.rate, cur)}</td>
                   <td className="num">{r.from ? `${r.rate >= r.from ? '+' : ''}${(((r.rate - r.from) / r.from) * 100).toFixed(1)}%` : 'New'}</td>
-                  <td className="hint">{dayPricesText(r.dayPrices, cur)}</td>
+                  <td className="hint">{dayPricesText(r.dayPrices, cur) || rentalSummary(0, r.rental, cur)}</td>
                   <td>
                     <span className={`chip ${r.mode === 'active' ? 'good' : 'blue'}`}>{r.mode === 'active' ? 'Active now' : 'Proposed, adopt later'}</span>
                   </td>
@@ -772,6 +774,7 @@ function RateChanges({ detail, cur }: { detail: ImportDetail; cur: string }) {
                 <th>Description</th>
                 <th>Unit</th>
                 <th>Discipline</th>
+                <th>Pricing</th>
               </tr>
             </thead>
             <tbody>
@@ -781,6 +784,7 @@ function RateChanges({ detail, cur }: { detail: ImportDetail; cur: string }) {
                   <td>{i.description}</td>
                   <td>{i.unit}</td>
                   <td>{i.discipline}</td>
+                  <td>{i.pricing ?? ''}</td>
                 </tr>
               ))}
             </tbody>
@@ -793,7 +797,7 @@ function RateChanges({ detail, cur }: { detail: ImportDetail; cur: string }) {
                 <th>Supplier</th>
                 <th>Code</th>
                 <th className="num">Rate</th>
-                <th>Day prices</th>
+                <th>Day prices or periods</th>
                 <th>Status</th>
                 <th className="num">Replaces</th>
               </tr>
@@ -807,7 +811,7 @@ function RateChanges({ detail, cur }: { detail: ImportDetail; cur: string }) {
                   </td>
                   <td className="mono">{r.code}</td>
                   <td className="num">{money(r.rate, cur)}</td>
-                  <td className="hint">{dayPricesText(r.dayPrices, cur)}</td>
+                  <td className="hint">{dayPricesText(r.dayPrices, cur) || rentalSummary(0, r.rental, cur)}</td>
                   <td>{r.status}</td>
                   <td className="num">{r.replaces || ''}</td>
                 </tr>

@@ -14,6 +14,7 @@ import type {
   SupplierRate,
 } from './types.js';
 import { dayTypesActive, OVERNIGHT, priceKeys, type DayRateSettings } from './daytypes.js';
+import { headlineDayRate, pricingOf, rentalSide, type PricingModel, type RentalSide } from './rental.js';
 
 /** 0 = Proposed (or none), 1 = Submitted, 2 = Agreed. */
 export type ClientRank = 0 | 1 | 2;
@@ -27,6 +28,9 @@ export interface ResolvedItem {
   code: string;
   unit: string;
   minHireDays: number;
+  pricing: PricingModel;
+  /** Rental items: each side's periods and charges. Supplier quotes carry their volume shares. */
+  rental?: { client: RentalSide; suppliers: { side: RentalSide; share: number; status: string }[] };
   clientRate: number;
   clientAgreement: ClientAgreement | 'None';
   clientRank: ClientRank;
@@ -132,7 +136,7 @@ export function resolveRates(input: {
   type Partial = Pick<
     ResolvedItem,
     'clientRate' | 'clientAgreement' | 'clientRank' | 'supplierRate' | 'supplierShare' | 'supplierRank'
-  > & { clientDay: Record<string, number>; supplierDay: Record<string, number> };
+  > & { clientDay: Record<string, number>; supplierDay: Record<string, number>; rental?: ResolvedItem['rental'] };
 
   // Day-type prices: the rate's own price for a day type, else its base with the
   // program's uplift for that day type, else the base. Kept only where they differ.
@@ -165,6 +169,25 @@ export function resolveRates(input: {
     const weighted = live.reduce((s, r) => s + r.rate * r.share, 0);
     const signedShare = live.filter((r) => r.status === 'Signed').reduce((s, r) => s + r.share, 0);
     if (partial.has(item.code)) continue; // first catalog row wins, as in a lookup
+    if (pricingOf(item) === 'Rental') {
+      // Rental: the headline rate is the day price, or the cheapest price per day where the card has none.
+      const client = rentalSide(cr?.rate ?? 0, cr?.rental, item.minHireDays);
+      const suppliers = live.map((r) => ({ side: rentalSide(r.rate, r.rental, item.minHireDays), share: r.share, status: r.status }));
+      const clientRate = cr ? headlineDayRate(client) : 0;
+      const supplierRate = share === 0 ? 0 : suppliers.reduce((s, x) => s + headlineDayRate(x.side) * x.share, 0) / share;
+      partial.set(item.code, {
+        clientDay: {},
+        supplierDay: {},
+        rental: { client, suppliers },
+        clientRate,
+        clientAgreement: cr?.agreement ?? 'None',
+        clientRank: clientRank(cr?.agreement ?? ''),
+        supplierRate,
+        supplierShare: share,
+        supplierRank: share === 0 ? 0 : signedShare >= share - 0.0001 ? 2 : 1,
+      });
+      continue;
+    }
     const clientBase = cr?.rate ?? 0;
     const clientDay: Record<string, number> = {};
     const supplierDay: Record<string, number> = {};
@@ -226,6 +249,8 @@ export function resolveRates(input: {
       code: item.code,
       unit: item.unit,
       minHireDays: item.minHireDays,
+      pricing: pricingOf(item),
+      ...(p.rental ? { rental: p.rental } : {}),
       clientRate: p.clientRate,
       clientAgreement: p.clientAgreement,
       clientRank: p.clientRank,

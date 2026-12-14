@@ -54,10 +54,10 @@ units for equipment). Print rows keep a single quantity.
   clear the selected days. A row saves when you leave it. Days are only edited here; the line page
   shows the row's total and "planned by day".
 - **How days are priced.** The calculation engine is unchanged; the API turns the days into the
-  row's crew and days. Labor and machine-day equipment: days = days with a quantity, crew (or
-  units) = total ÷ those days, so the charge is the total crew-days or unit-days. Per-unit
-  equipment is charged on the most units on site at once, for the days on site. Minimum hire days
-  still apply.
+  row's crew and days. Labor and Rental equipment: days = days with a quantity, crew (or
+  units) = total ÷ those days, so the charge is the total crew-days or unit-days. Rental items are
+  priced per unit hire from the days (see Pricing models in CALCULATIONS.md), with the minimum hire
+  applied to each unit. Equipment priced per unit is charged on the most units on site at once.
 - **Rows with no days yet** (including rows from before this change) show an **assumed spread**
   with dashed tiles: their crew from the first day of the window named in their phase, for their
   number of days. Entering days replaces it. A labor row whose phase matches no window shows
