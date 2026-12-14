@@ -494,3 +494,26 @@ tr.clickable.open td.pin { background: var(--blue-50); }
 .rental-grid .rate-editor { grid-column: 1 / -1; max-width: 760px; }
 .rental-grid .rate-editor .form-grid { max-width: 560px; }
 .rental-trace { margin-top: 6px; font-size: 13px; }
+
+/* ---- Catalog item: read view and the one edit form ---- */
+.item-meta { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 4px 20px; font-size: 13px; color: var(--ink-3); margin: 0; }
+.item-meta dt { display: inline; color: var(--muted); margin-right: 6px; }
+.item-meta dd { display: inline; margin: 0; }
+.item-meta > div { white-space: nowrap; }
+.rate-headline { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; margin-bottom: 6px; }
+.rate-headline .big { font-size: 20px; font-weight: 600; color: var(--ink); }
+.rate-history summary { cursor: pointer; font-size: 13px; font-weight: 600; color: var(--ink-3); }
+.rate-history[open] summary { margin-bottom: 8px; }
+.item-editor { max-width: 1080px; }
+.item-editor > .sub-fieldset:first-child { margin-top: 0; }
+.item-editor .price-edit { width: auto; }
+.item-editor .price-edit td { vertical-align: middle; }
+.item-editor .price-edit th, .item-editor .price-edit td { padding-right: 24px; }
+.quote-head { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
+.choice-row { display: flex; flex-wrap: wrap; gap: 4px 20px; align-items: center; margin-top: 8px; }
+.choice-row .form-check { min-height: 28px; align-self: auto; cursor: pointer; color: var(--ink-2); }
+.choice-label { font-size: 13px; font-weight: 600; color: var(--ink-3); min-width: 80px; }
+.save-summary { margin-top: 12px; font-size: 13px; color: var(--ink-2); }
+.save-summary ul { margin: 4px 0 0; padding-left: 18px; }
+.error-text { color: var(--risk); margin: 0; }
+.item-editor .rental-grid { grid-template-columns: repeat(auto-fill, minmax(440px, 1fr)); }

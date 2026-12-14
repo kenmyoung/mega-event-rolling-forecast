@@ -8,23 +8,18 @@ import { Link, useNavigate } from '@tanstack/react-router';
 import { Fragment, useId, useState, type ReactNode } from 'react';
 import { api, type CatalogItem, type DayRates, type ClientRateVersion, type RateChange, type Supplier, type SupplierRate } from '../api';
 import { DeleteWithReason } from '../components/LineEditing';
-import { RentalSetup } from '../components/RentalSetup';
+import { ItemEditor, PRICING_HINT, PRICING_LABEL } from '../components/ItemEditor';
+import { RentalView } from '../components/RentalSetup';
 import { rentalSummary } from '../rental-view';
 import { useProgram } from '../components/Shell';
 import { UnsavedNote, UnsavedScope, useDiscardGuard, useUnsavedChanges } from '../components/Unsaved';
 import { ErrorBox, Kpi, Skeletons } from '../components/ui';
 import { date, money, number, pct, rateStatusLabel } from '../format';
 import { FORECAST_KEYS, setParam, useDayRates } from '../queries';
-import { priceColumns, readDayPrices } from '../day-types-view';
+import { priceColumns } from '../day-types-view';
 import { disciplines, filterCatalog, proposedChange, type CatalogFilter } from '../rate-cards-view';
 import { ratesRoute, type RatesTab } from '../router';
 
-const PRICING_LABEL: Record<string, string> = { Labor: 'Labor (day-type prices)', Rental: 'Rental (hire periods)', Unit: 'Unit (one price per unit)' };
-const PRICING_HINT: Record<string, string> = {
-  Labor: 'Labor items can take prices for weekends, holidays and overnight, set up under Day types.',
-  Rental: 'Rental items are hired by the day: cards can add longer periods (a week, four weeks) and drop-off and pick-up per unit.',
-  Unit: 'Unit items charge one price per unit, however long they are used.',
-};
 const AGREEMENT_CHIP: Record<string, string> = { Agreed: 'good', Submitted: 'blue', Proposed: '', None: 'risk' };
 const STATUS_CHIP: Record<string, string> = { Signed: 'good', Quoted: 'blue', Expired: '' };
 const RATE_KEYS = ['catalog', 'supplier-rates', 'rate-changes', 'client-rate-history', 'team', 'team-staffing', ...FORECAST_KEYS];
@@ -325,25 +320,15 @@ function F({ label, children, wide }: { label: string; wide?: boolean; children:
   );
 }
 
-function ItemForm({ item, onDone }: { item?: CatalogItem; onDone: () => void }) {
+/** A new item, with an optional first client rate. Existing items change in ItemEditor. */
+function ItemForm({ onDone }: { onDone: () => void }) {
   const { programId, can } = useProgram();
   const refresh = useRefresh();
-  const [f, setF] = useState({
-    code: item?.code ?? '',
-    description: item?.description ?? '',
-    discipline: item?.discipline ?? '',
-    unit: item?.unit ?? '',
-    side: item?.side ?? 'Sell',
-    pricing: item?.pricing ?? 'Unit',
-    minHireDays: String(item?.minHireDays ?? 0),
-    fallbackMarginKey: item?.fallbackMarginKey ?? '',
-    rate: '',
-  });
+  const [f, setF] = useState({ code: '', description: '', discipline: '', unit: '', side: 'Sell', pricing: 'Unit', minHireDays: '0', fallbackMarginKey: '', rate: '' });
   const save = useMutation({
     mutationFn: async () => {
-      const body = { description: f.description.trim(), discipline: f.discipline.trim(), unit: f.unit.trim(), side: f.side, pricing: f.pricing, minHireDays: Number(f.minHireDays) || 0, ...(can('costs.view') ? { fallbackMarginKey: f.fallbackMarginKey.trim() } : {}) };
-      if (item) return api(`/programs/${programId}/catalog/${item.id}`, { method: 'PATCH', body: { ...body, ...(recoding ? { code: f.code.trim() } : {}), version: item.version } });
-      const created = await api<{ id: string }>(`/programs/${programId}/catalog`, { method: 'POST', body: { ...body, code: f.code.trim() } });
+      const body = { code: f.code.trim(), description: f.description.trim(), discipline: f.discipline.trim(), unit: f.unit.trim(), side: f.side, pricing: f.pricing, minHireDays: Number(f.minHireDays) || 0, ...(can('costs.view') ? { fallbackMarginKey: f.fallbackMarginKey.trim() } : {}) };
+      const created = await api<{ id: string }>(`/programs/${programId}/catalog`, { method: 'POST', body });
       // A first rate for a new item is a proposal, adopted like any other.
       if (f.rate.trim() && f.side !== 'Cost') await api(`/programs/${programId}/client-rates/proposals`, { method: 'POST', body: { items: [{ itemId: created.id, rate: Number(f.rate) }], note: 'First rate for a new item' } });
       return created;
@@ -355,12 +340,11 @@ function ItemForm({ item, onDone }: { item?: CatalogItem; onDone: () => void }) 
   });
   const set = (k: keyof typeof f) => (e: { target: { value: string } }) => setF({ ...f, [k]: e.target.value });
   const { dirty } = useUnsavedChanges(f);
-  const recoding = !!item && !!f.code.trim() && f.code.trim() !== item.code;
   const valid = f.code.trim() && f.unit.trim() && (!f.rate.trim() || Number(f.rate) >= 0);
   return (
     <form
       className="inline-form"
-      aria-label={item ? `Edit ${item.code}` : 'New item'}
+      aria-label="New item"
       onSubmit={(e) => {
         e.preventDefault();
         if (valid) save.mutate();
@@ -384,7 +368,7 @@ function ItemForm({ item, onDone }: { item?: CatalogItem; onDone: () => void }) 
         </F>
         <F label="Pricing">
           {(id) => (
-            <select id={id} value={f.pricing} onChange={set('pricing')} aria-describedby={`${id}-hint`}>
+            <select id={id} value={f.pricing} onChange={set('pricing')}>
               {PRICING_MODELS.map((p) => (
                 <option key={p} value={p}>
                   {PRICING_LABEL[p]}
@@ -395,21 +379,15 @@ function ItemForm({ item, onDone }: { item?: CatalogItem; onDone: () => void }) 
         </F>
         {f.pricing === 'Rental' && <F label="Minimum hire days">{(id) => <input id={id} type="number" min={0} max={365} value={f.minHireDays} onChange={set('minHireDays')} />}</F>}
         {can('costs.view') && <F label="Fallback margin key">{(id) => <input id={id} value={f.fallbackMarginKey} onChange={set('fallbackMarginKey')} maxLength={64} placeholder="Assumption key" />}</F>}
-        {!item && f.side !== 'Cost' && <F label="Client rate (proposed)">{(id) => <input id={id} inputMode="decimal" value={f.rate} onChange={set('rate')} placeholder="Optional" />}</F>}
+        {f.side !== 'Cost' && <F label="Client rate (proposed)">{(id) => <input id={id} inputMode="decimal" value={f.rate} onChange={set('rate')} placeholder="Optional" />}</F>}
       </div>
       <p className="hint" role="note">
-        {PRICING_HINT[f.pricing as keyof typeof PRICING_HINT]}
-        {item && f.pricing !== item.pricing ? ' Prices entered under the old pricing stay in the rate history but stop pricing the forecast.' : ''}
+        {PRICING_HINT[f.pricing]} Day prices, hire periods and supplier quotes are added from the item once it exists.
       </p>
-      {recoding && (
-        <p className="muted" role="note">
-          Changing the code from {item.code} to {f.code.trim()} also changes it on every forecast line quantity and Team plan position that uses this item. Snapshots keep the old code.
-        </p>
-      )}
       {save.error && <ErrorBox error={save.error} />}
       <div className="action-bar" style={{ marginTop: 12 }}>
         <button type="submit" className="btn primary small" disabled={!valid || save.isPending}>
-          {save.isPending ? 'Saving…' : item ? 'Save item' : 'Add item'}
+          {save.isPending ? 'Saving…' : 'Add item'}
         </button>
         <button type="button" className="btn small" onClick={onDone}>
           Cancel
@@ -420,24 +398,26 @@ function ItemForm({ item, onDone }: { item?: CatalogItem; onDone: () => void }) 
   );
 }
 
+/**
+ * An open catalog row. Read only: the client rate in use and its status, the
+ * prices by day or hire period beside each supplier quote, and the history.
+ * Edit opens one form for the item's details, every price and the status.
+ */
 function ItemDetail({ item, onClose }: { item: CatalogItem; onClose: () => void }) {
   const { programId, program, can } = useProgram();
   const cur = program?.currency ?? 'USD';
   const manage = can('rates.manage');
+  const costs = can('costs.view');
   const refresh = useRefresh();
   const [mode, setMode] = useState<'view' | 'edit' | 'remove'>('view');
   const days = useDayRates(programId);
   const history = useQuery({ queryKey: ['client-rate-history', programId, item.id], queryFn: () => api<ClientRateVersion[]>(`/programs/${programId}/catalog/${item.id}/client-rates`) });
-  const supplier = useQuery({ queryKey: ['supplier-rates', programId], queryFn: () => api<SupplierRate[]>(`/programs/${programId}/supplier-rates`), enabled: can('costs.view') });
-  const adoptOne = useMutation({
-    mutationFn: () => api(`/programs/${programId}/client-rates/adopt`, { method: 'POST', body: { itemIds: [item.id], note: 'Adopted on the rate cards screen' } }),
-    onSuccess: refresh,
-  });
-  const markOne = useMutation({
-    mutationFn: (to: 'Submitted' | 'Agreed') => api(`/programs/${programId}/client-rates/agreement`, { method: 'POST', body: { agreement: to, itemIds: [item.id], note: `Marked ${to} on the rate cards screen` } }),
-    onSuccess: refresh,
-  });
-  if (mode === 'edit') return <ItemForm item={item} onDone={() => setMode('view')} />;
+  const supplier = useQuery({ queryKey: ['supplier-rates', programId], queryFn: () => api<SupplierRate[]>(`/programs/${programId}/supplier-rates`), enabled: costs });
+  const mine = supplier.data?.filter((s) => s.itemId === item.id) ?? [];
+  if (mode === 'edit') {
+    if (costs && !supplier.data) return <Skeletons count={1} />;
+    return <ItemEditor item={item} supplierRates={mine} onDone={() => setMode('view')} onSaved={refresh} />;
+  }
   if (mode === 'remove')
     return (
       <DeleteWithReason
@@ -451,58 +431,64 @@ function ItemDetail({ item, onClose }: { item: CatalogItem; onClose: () => void 
         onCancel={() => setMode('view')}
       />
     );
-  const mine = supplier.data?.filter((s) => s.itemId === item.id) ?? [];
+  const since = history.data?.find((h) => h.lifecycle === 'Active')?.createdAt;
   return (
     <div className="item-detail">
-      <div>
-        <h3 className="mini-head">Client rate history</h3>
-        {history.data?.length ? (
-          <table className="data compact">
-            <thead>
-              <tr>
-                <th>Version</th>
-                <th className="num">{item.pricing === 'Rental' ? 'Day price' : 'Rate'}</th>
-                {item.pricing !== 'Unit' && <th>{item.pricing === 'Rental' ? 'Periods and charges' : 'Day prices'}</th>}
-                <th>State</th>
-                <th>Since</th>
-              </tr>
-            </thead>
-            <tbody>
-              {history.data.map((h) => (
-                <tr key={h.id}>
-                  <td>v{h.version}</td>
-                  <td className="num">{money(h.rate, cur)}</td>
-                  {item.pricing === 'Labor' && <td className="hint">{dayPricesSummary(h.dayPrices, days.data?.dayRates, cur)}</td>}
-                  {item.pricing === 'Rental' && <td className="hint">{rentalSummary(0, h.rental, cur)}</td>}
-                  <td>
-                    {h.lifecycle === 'Proposed' ? <strong>Proposed, not in use yet</strong> : h.lifecycle}
-                    {h.lifecycle === 'Active' && ` · ${rateStatusLabel(h.agreement)}`}
-                  </td>
-                  <td>{date(h.createdAt)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        ) : (
-          <p className="hint">{history.isLoading ? 'Loading…' : 'No client rate yet.'}</p>
-        )}
-        {manage && item.side !== 'Cost' && item.pricing !== 'Rental' && <ClientRateEditor item={item} onAdopt={() => adoptOne.mutate()} adopting={adoptOne.isPending} />}
-        {manage && item.active && item.active.agreement !== 'Agreed' && (
-          <div className="action-bar" style={{ marginTop: 10 }}>
-            <span className="hint">Active rate is {rateStatusLabel(item.active.agreement).toLowerCase()}.</span>
-            {item.active.agreement !== 'Submitted' && (
-              <button type="button" className="btn small" onClick={() => markOne.mutate('Submitted')} disabled={markOne.isPending}>
-                Mark submitted
-              </button>
-            )}
-            <button type="button" className="btn small" onClick={() => markOne.mutate('Agreed')} disabled={markOne.isPending}>
-              Mark agreed
-            </button>
+      <dl className="item-meta">
+        <div>
+          <dt>Pricing</dt>
+          <dd>{item.pricing}</dd>
+        </div>
+        {item.discipline && (
+          <div>
+            <dt>Discipline</dt>
+            <dd>{item.discipline}</dd>
           </div>
         )}
-        {(adoptOne.error || markOne.error) && <ErrorBox error={adoptOne.error ?? markOne.error} />}
-      </div>
-      {can('costs.view') && (
+        <div>
+          <dt>Side</dt>
+          <dd>{item.side === 'Cost' ? 'Cost only' : item.side}</dd>
+        </div>
+        {item.pricing === 'Rental' && (
+          <div>
+            <dt>Minimum hire</dt>
+            <dd>{item.minHireDays ? `${item.minHireDays} days` : 'None'}</dd>
+          </div>
+        )}
+        {costs && (
+          <div>
+            <dt>Fallback margin</dt>
+            <dd>{item.fallbackMarginKey || '–'}</dd>
+          </div>
+        )}
+      </dl>
+      {item.side !== 'Cost' && (
+        <div>
+          <h3 className="mini-head">Client rate</h3>
+          {item.active ? (
+            <>
+              <div className="rate-headline">
+                <span className="big">{item.pricing === 'Rental' && !item.active.rate ? 'By period' : money(item.active.rate, cur)}</span>
+                <span className={`chip ${AGREEMENT_CHIP[item.active.agreement] ?? ''}`}>{rateStatusLabel(item.active.agreement)}</span>
+              </div>
+              <p className="hint">
+                In use: v{item.active.version}
+                {since ? `, since ${date(since)}` : ''}.{item.pricing === 'Labor' ? ' Base price; day prices below.' : item.pricing === 'Rental' ? ' Day price; periods and charges below.' : ''}
+              </p>
+            </>
+          ) : (
+            <p className="hint">No client rate yet.</p>
+          )}
+          {item.proposed && (
+            <p className="callout proposal-callout" role="status">
+              <strong>Proposal v{item.proposed.version} is waiting:</strong>{' '}
+              {item.pricing === 'Rental' ? rentalSummary(item.proposed.rate, item.proposed.rental, cur) : money(item.proposed.rate, cur)}
+              {item.pricing === 'Labor' && Object.keys(item.proposed.dayPrices ?? {}).length ? `; ${dayPricesSummary(item.proposed.dayPrices, days.data?.dayRates, cur)}` : ''}. {manage ? 'Edit to adopt or change it.' : 'The forecast uses the rate in use until it is adopted.'}
+            </p>
+          )}
+        </div>
+      )}
+      {costs && (
         <div>
           <h3 className="mini-head">Supplier rates</h3>
           {mine.length ? (
@@ -530,17 +516,50 @@ function ItemDetail({ item, onClose }: { item: CatalogItem; onClose: () => void 
                 </dd>
               </>
             )}
-            <dt>Pricing</dt>
-            <dd>{item.pricing}</dd>
           </dl>
         </div>
       )}
       {item.pricing === 'Labor' && <DayPrices item={item} supplierRates={mine} />}
-      {item.pricing === 'Rental' && <RentalSetup item={item} supplierRates={mine} onAdopt={() => adoptOne.mutate()} adopting={adoptOne.isPending} onSaved={refresh} />}
+      {item.pricing === 'Rental' && <RentalView item={item} supplierRates={mine} />}
+      {item.side !== 'Cost' && (
+        <details className="rate-history" style={{ gridColumn: '1 / -1' }}>
+          <summary>Client rate history{history.data ? ` (${history.data.length} ${history.data.length === 1 ? 'version' : 'versions'})` : ''}</summary>
+          {history.data?.length ? (
+            <table className="data compact" style={{ maxWidth: 760 }}>
+              <thead>
+                <tr>
+                  <th>Version</th>
+                  <th className="num">{item.pricing === 'Rental' ? 'Day price' : 'Rate'}</th>
+                  {item.pricing !== 'Unit' && <th>{item.pricing === 'Rental' ? 'Periods and charges' : 'Day prices'}</th>}
+                  <th>State</th>
+                  <th>Since</th>
+                </tr>
+              </thead>
+              <tbody>
+                {history.data.map((h) => (
+                  <tr key={h.id}>
+                    <td>v{h.version}</td>
+                    <td className="num">{money(h.rate, cur)}</td>
+                    {item.pricing === 'Labor' && <td className="hint">{dayPricesSummary(h.dayPrices, days.data?.dayRates, cur)}</td>}
+                    {item.pricing === 'Rental' && <td className="hint">{rentalSummary(0, h.rental, cur)}</td>}
+                    <td>
+                      {h.lifecycle === 'Proposed' ? <strong>Proposed, not in use yet</strong> : h.lifecycle}
+                      {h.lifecycle !== 'Superseded' && ` · ${rateStatusLabel(h.agreement)}`}
+                    </td>
+                    <td>{date(h.createdAt)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          ) : (
+            <p className="hint">{history.isLoading ? 'Loading…' : 'No client rate yet.'}</p>
+          )}
+        </details>
+      )}
       {manage && (
         <div className="action-bar" style={{ gridColumn: '1 / -1' }}>
-          <button type="button" className="btn small" onClick={() => setMode('edit')}>
-            Edit item
+          <button type="button" className="btn primary small" onClick={() => setMode('edit')}>
+            Edit item and rates
           </button>
           <button type="button" className="btn small" onClick={() => setMode('remove')}>
             Remove item
@@ -563,165 +582,17 @@ function dayPricesSummary(d: Record<string, number> | undefined, dayRates: DayRa
 }
 
 /**
- * A new client rate, entered in one go: the base price and every day price.
- * It is saved as a proposal; Propose and adopt puts it in the forecast at once.
- * A waiting proposal is shown with its Adopt button, so nothing looks lost.
- */
-function ClientRateEditor({ item, onAdopt, adopting }: { item: CatalogItem; onAdopt: () => void; adopting: boolean }) {
-  const { programId, program } = useProgram();
-  const cur = program?.currency ?? 'USD';
-  const refresh = useRefresh();
-  const days = useDayRates(programId);
-  const cols = priceColumns(days.data?.dayRates);
-  const [open, setOpen] = useState(false);
-  const [typed, setTyped] = useState<Record<string, string>>({});
-  const [startedFrom, setStartedFrom] = useState<Record<string, string>>({});
-  useUnsavedChanges(typed, { baseline: startedFrom, enabled: open });
-  const from = item.proposed ?? item.active;
-  const start = () => {
-    const values: Record<string, string> = { base: from ? String(from.rate) : '' };
-    for (const c of cols) values[c.key] = from?.dayPrices?.[c.key] === undefined ? '' : String(from.dayPrices[c.key]);
-    setTyped(values);
-    setStartedFrom(values);
-    setOpen(true);
-  };
-  const base = Number(String(typed.base ?? '').replace(/[\s,$]/g, ''));
-  const baseOk = (typed.base ?? '').trim() !== '' && Number.isFinite(base) && base >= 0;
-  const { base: _b, ...dayTyped } = typed;
-  const read = readDayPrices(dayTyped);
-  // What a blank day gives: the program uplift (seen on the rate in use) or the base.
-  const activeBase = item.active?.rate ?? 0;
-  const blankGives = (k: string) => {
-    const ownCard = item.active?.dayPrices?.[k] !== undefined;
-    const resolved = item.clientDay?.[k];
-    if (!ownCard && resolved !== undefined && activeBase > 0 && baseOk) return `${money((base * resolved) / activeBase, cur)} with uplift`;
-    if (ownCard) return 'program uplift, or the base price';
-    return baseOk ? `${money(base, cur)} (base)` : 'base price';
-  };
-  const save = useMutation({
-    mutationFn: async (adopt: boolean) => {
-      if ('error' in read) throw new Error(read.error);
-      await api(`/programs/${programId}/client-rates/proposals`, { method: 'POST', body: { items: [{ itemId: item.id, rate: base, dayPrices: read.prices }], note: adopt ? 'Entered and adopted on the rate cards screen' : 'Proposed on the rate cards screen' } });
-      if (adopt) await api(`/programs/${programId}/client-rates/adopt`, { method: 'POST', body: { itemIds: [item.id], note: 'Adopted on the rate cards screen' } });
-    },
-    onSuccess: async () => {
-      setOpen(false);
-      await refresh();
-    },
-  });
-
-  if (!open) {
-    return (
-      <div className="stack" style={{ marginTop: 10, gap: 8 }}>
-        {item.proposed && (
-          <div className="callout proposal-callout" role="status">
-            <strong>Proposal v{item.proposed.version} is waiting.</strong> The forecast uses {item.active ? `v${item.active.version}` : 'no rate'} until it is adopted: {money(item.proposed.rate, cur)}
-            {Object.keys(item.proposed.dayPrices ?? {}).length ? `; ${dayPricesSummary(item.proposed.dayPrices, days.data?.dayRates, cur)}` : ''}.
-            <div className="action-bar" style={{ marginTop: 8 }}>
-              <button type="button" className="btn primary small" onClick={onAdopt} disabled={adopting}>
-                {adopting ? 'Adopting…' : 'Adopt proposal'}
-              </button>
-            </div>
-          </div>
-        )}
-        <div>
-          <button type="button" className="btn small" onClick={start}>
-            {item.proposed ? 'Change the proposal' : item.active ? 'New client rate' : 'Add client rate'}
-          </button>
-        </div>
-      </div>
-    );
-  }
-
-  return (
-    <form
-      className="rate-editor"
-      aria-label="New client rate"
-      onSubmit={(e) => {
-        e.preventDefault();
-        if (baseOk && !('error' in read)) save.mutate(false);
-      }}
-    >
-      <h4 className="mini-head">{item.proposed ? `Change proposal v${item.proposed.version}` : 'New client rate'}</h4>
-      <table className="data compact" style={{ maxWidth: 520 }}>
-        <tbody>
-          <tr>
-            <td>Base price ({cur})</td>
-            <td>
-              <input className="field num" inputMode="decimal" style={{ width: 120 }} aria-label="Base price" value={typed.base ?? ''} onChange={(e) => setTyped({ ...typed, base: e.target.value })} autoFocus required />
-            </td>
-            <td className="hint">All other days</td>
-          </tr>
-          {cols.map((c) => (
-            <tr key={c.key}>
-              <td>{c.label}</td>
-              <td>
-                <input className="field num" inputMode="decimal" style={{ width: 120 }} aria-label={`${c.label} price`} value={typed[c.key] ?? ''} onChange={(e) => setTyped({ ...typed, [c.key]: e.target.value })} />
-              </td>
-              <td className="hint">{(typed[c.key] ?? '').trim() ? 'from the card' : `blank: ${blankGives(c.key)}`}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-      <div className="action-bar" style={{ marginTop: 10 }}>
-        <button type="button" className="btn primary small" disabled={!baseOk || 'error' in read || save.isPending} onClick={() => save.mutate(true)}>
-          {save.isPending ? 'Saving…' : 'Save and use now'}
-        </button>
-        <button type="submit" className="btn small" disabled={!baseOk || 'error' in read || save.isPending}>
-          Save as proposal
-        </button>
-        <button type="button" className="btn small" onClick={() => setOpen(false)}>
-          Cancel
-        </button>
-      </div>
-      <p className="hint">
-        {'error' in read
-          ? read.error
-          : 'Save and use now adopts the rate straight away. Save as proposal keeps the current rate in the forecast until someone adopts it. A blank day uses the program uplift, or the base price.'}
-      </p>
-      {save.error && <ErrorBox error={save.error} />}
-    </form>
-  );
-}
-
-/**
- * Day prices: what the item charges and costs on each day type and on the
- * overnight shift. Card prices are proposed and adopted like the base rate;
- * blanks use the program's uplift, or the base price.
+ * Day prices, read only: what the item charges and costs on each day type and
+ * on the overnight shift, and where each client price comes from.
  */
 function DayPrices({ item, supplierRates }: { item: CatalogItem; supplierRates: SupplierRate[] }) {
   const { programId, program, can } = useProgram();
   const cur = program?.currency ?? 'USD';
-  const manage = can('rates.manage');
   const seesCosts = can('costs.view');
-  const refresh = useRefresh();
   const days = useDayRates(programId);
   const cols = priceColumns(days.data?.dayRates);
   const card = item.active?.dayPrices ?? {};
-  const proposed = item.proposed;
-  const [editing, setEditing] = useState<string | null>(null); // a supplier rate id; client rates change in the editor above
-  const [typed, setTyped] = useState<Record<string, string>>({});
-  const [startedFrom, setStartedFrom] = useState<Record<string, string>>({});
-  useUnsavedChanges(typed, { baseline: startedFrom, enabled: !!editing });
-  const start = (what: string, from: Record<string, number>) => {
-    const values = Object.fromEntries(cols.map((c) => [c.key, from[c.key] === undefined ? '' : String(from[c.key])]));
-    setTyped(values);
-    setStartedFrom(values);
-    setEditing(what);
-  };
-  const read = readDayPrices(typed);
-  const save = useMutation({
-    mutationFn: async () => {
-      if ('error' in read) throw new Error(read.error);
-      const r = supplierRates.find((x) => x.id === editing)!;
-      return api(`/programs/${programId}/supplier-rates/${r.id}`, { method: 'PATCH', body: { dayPrices: read.prices, version: r.version } });
-    },
-    onSuccess: async () => {
-      setEditing(null);
-      await refresh();
-    },
-  });
-  const hasAny = Object.keys(card).length > 0 || Object.keys(proposed?.dayPrices ?? {}).length > 0 || supplierRates.some((r) => Object.keys(r.dayPrices ?? {}).length > 0);
+  const hasAny = Object.keys(card).length > 0 || supplierRates.some((r) => Object.keys(r.dayPrices ?? {}).length > 0);
   if (item.side === 'Cost' && !seesCosts) return null;
   if (!days.data?.dayRates.dayTypes.length && !hasAny) return null;
   const source = (k: string) => (card[k] !== undefined ? 'card' : item.clientDay?.[k] !== undefined ? 'uplift' : 'base');
@@ -729,18 +600,14 @@ function DayPrices({ item, supplierRates }: { item: CatalogItem; supplierRates: 
 
   return (
     <div style={{ gridColumn: '1 / -1' }}>
-      <h3 className="mini-head">Day prices</h3>
-      <p className="hint">
-        Labor rows on these days, or marked Overnight, use these prices. An overnight shift takes the higher of the day's price and the overnight price. Other days use the base price. Where a card or quote has no day price (–), its base price applies, plus the
-        program's uplift for that day if one is set in Program setup.
-      </p>
+      <h3 className="mini-head">Day prices in use</h3>
+      <p className="hint">Labor rows on these days, or marked Overnight, use these prices; an overnight shift takes the higher of the day's price and the overnight price. A day with no price on the card or quote uses the base price, plus the program's uplift for that day where one is set.</p>
       <table className="data compact" style={{ maxWidth: 760 }}>
         <thead>
           <tr>
             <th>Day</th>
-            <th className="num">Client price{proposed ? ' in use' : ''}</th>
-            <th>From</th>
-            {proposed && <th className="num">Proposed v{proposed.version}</th>}
+            {item.side !== 'Cost' && <th className="num">Client price</th>}
+            {item.side !== 'Cost' && <th>From</th>}
             {seesCosts && <th className="num">Cost</th>}
             {seesCosts && live.map((r) => <th key={r.id} className="num">{r.supplier}</th>)}
           </tr>
@@ -748,37 +615,21 @@ function DayPrices({ item, supplierRates }: { item: CatalogItem; supplierRates: 
         <tbody>
           <tr>
             <td>Base</td>
-            <td className="num">{money(item.clientRate, cur)}</td>
-            <td className="hint">rate</td>
-            {proposed && <td className="num proposed-cell">{money(proposed.rate, cur)}</td>}
+            {item.side !== 'Cost' && <td className="num">{money(item.clientRate, cur)}</td>}
+            {item.side !== 'Cost' && <td className="hint">rate</td>}
             {seesCosts && <td className="num">{item.cost ? money(item.cost, cur) : '–'}</td>}
             {seesCosts && live.map((r) => <td key={r.id} className="num">{money(r.rate, cur)}</td>)}
           </tr>
           {cols.map((c) => (
             <tr key={c.key}>
               <td>{c.label}</td>
-              <td className="num">
-                {money(item.clientDay?.[c.key] ?? item.clientRate, cur)}
-              </td>
-              <td className="hint">{source(c.key)}</td>
-              {proposed && (
-                <td className="num proposed-cell">
-                  {proposed.dayPrices?.[c.key] !== undefined ? (
-                    money(proposed.dayPrices[c.key]!, cur)
-                  ) : (
-                    <span className="hint" title="No day price in the proposal: its base price, plus the program's uplift for this day where one is set">
-                      –
-                    </span>
-                  )}
-                </td>
-              )}
+              {item.side !== 'Cost' && <td className="num">{money(item.clientDay?.[c.key] ?? item.clientRate, cur)}</td>}
+              {item.side !== 'Cost' && <td className="hint">{source(c.key)}</td>}
               {seesCosts && <td className="num">{item.cost ? money(item.costDay?.[c.key] ?? item.cost, cur) : '–'}</td>}
               {seesCosts &&
                 live.map((r) => (
                   <td key={r.id} className="num">
-                    {editing === r.id ? (
-                      <input className="field num" inputMode="decimal" style={{ width: 110 }} aria-label={`${c.label} price from ${r.supplier}`} placeholder="base" value={typed[c.key] ?? ''} onChange={(e) => setTyped({ ...typed, [c.key]: e.target.value })} />
-                    ) : r.dayPrices?.[c.key] !== undefined ? (
+                    {r.dayPrices?.[c.key] !== undefined ? (
                       money(r.dayPrices[c.key]!, cur)
                     ) : (
                       <span className="hint" title="No day price on this quote: its base price, plus the program's supplier uplift for this day where one is set">
@@ -791,31 +642,6 @@ function DayPrices({ item, supplierRates }: { item: CatalogItem; supplierRates: 
           ))}
         </tbody>
       </table>
-      {manage && seesCosts && live.length > 0 && (
-        <div className="action-bar" style={{ marginTop: 10 }}>
-          {editing ? (
-            <>
-              <button type="button" className="btn primary small" disabled={'error' in read || save.isPending} onClick={() => save.mutate()}>
-                {save.isPending ? 'Saving…' : 'Save supplier day prices'}
-              </button>
-              <button type="button" className="btn small" onClick={() => setEditing(null)}>
-                Cancel
-              </button>
-              <span className="hint">{'error' in read ? read.error : 'Leave a price blank to use the program uplift, or the base price.'}</span>
-            </>
-          ) : (
-            <>
-              {seesCosts &&
-                live.map((r) => (
-                  <button key={r.id} type="button" className="btn small" onClick={() => start(r.id, r.dayPrices ?? {})}>
-                    Change {r.supplier} day prices
-                  </button>
-                ))}
-            </>
-          )}
-        </div>
-      )}
-      {save.error && <ErrorBox error={save.error} />}
     </div>
   );
 }

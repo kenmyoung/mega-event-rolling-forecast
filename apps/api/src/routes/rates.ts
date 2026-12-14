@@ -257,7 +257,7 @@ export function rateRoutes(app: FastifyInstance, db: Db) {
       const change = await recordChange(t, who, programId, 'propose', note, items.length);
       const created = await t
         .insert(clientRates)
-        .values(items.map((i) => ({ programId, itemId: i.itemId, versionNo: next(i.itemId), lifecycle: 'Proposed', agreement: 'Proposed', rate: String(i.rate), dayPrices: i.dayPrices ?? currentDays.get(i.itemId) ?? {}, rental: i.rental ?? currentRental.get(i.itemId) ?? {}, changeId: change.id, createdBy: who.userId, updatedBy: who.userId })))
+        .values(items.map((i) => ({ programId, itemId: i.itemId, versionNo: next(i.itemId), lifecycle: 'Proposed', agreement: i.agreement ?? 'Proposed', rate: String(i.rate), dayPrices: i.dayPrices ?? currentDays.get(i.itemId) ?? {}, rental: i.rental ?? currentRental.get(i.itemId) ?? {}, changeId: change.id, createdBy: who.userId, updatedBy: who.userId })))
         .returning();
       await audit(t, {
         programId, actorId: who.userId, entity: 'rate_change', entityId: change.id, action: 'create',

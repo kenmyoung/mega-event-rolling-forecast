@@ -243,7 +243,11 @@ export const clientRateProposalSchema = z.object({
   note,
   /** dayPrices left out keeps the item's current day prices. */
   /** rental left out keeps the item's current hire periods and charges. */
-  items: z.array(z.object({ itemId: z.string().uuid(), rate: money, dayPrices: dayPricesSchema.optional(), rental: rentalTermsSchema.optional() })).min(1).max(5000),
+  /** agreement: the client status the proposal carries when adopted (default Proposed = not submitted). */
+  items: z
+    .array(z.object({ itemId: z.string().uuid(), rate: money, dayPrices: dayPricesSchema.optional(), rental: rentalTermsSchema.optional(), agreement: z.enum(['Proposed', 'Submitted', 'Agreed']).optional() }))
+    .min(1)
+    .max(5000),
 });
 
 /** Adopt proposals: Proposed becomes Active and the old Active is superseded. Omit itemIds for every open proposal. */
