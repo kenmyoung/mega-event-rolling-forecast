@@ -68,3 +68,27 @@ export function QtyInput({ row, field, label, step, programId, disabled, compact
     </span>
   );
 }
+
+/** A labor row's shift: Day, or Overnight (priced at the higher of the day's and the overnight price). Saves on change. */
+export function ShiftSelect({ row, programId, disabled }: { row: EditableRow & { shift?: 'Day' | 'Overnight' }; programId: string; disabled: boolean }) {
+  const qc = useQueryClient();
+  const save = useMutation({
+    mutationFn: (shift: string) => api(`/programs/${programId}/lines/${row.lineId}/rows/${row.id}`, { method: 'PATCH', body: { shift, version: row.version } }),
+    onSettled: async () => {
+      await Promise.all(FORECAST_KEYS.map((k) => qc.invalidateQueries({ queryKey: [k] })));
+    },
+  });
+  return (
+    <select
+      className={`field shift-select${save.isError ? ' bad' : ''}`}
+      aria-label="Shift"
+      title={save.error instanceof Error ? save.error.message : 'Overnight rows take the overnight price, or the day’s price when that is higher'}
+      value={row.shift ?? 'Day'}
+      disabled={disabled || save.isPending}
+      onChange={(e) => save.mutate(e.target.value)}
+    >
+      <option value="Day">Day shift</option>
+      <option value="Overnight">Overnight</option>
+    </select>
+  );
+}

@@ -16,12 +16,14 @@ import { FORECAST_KEYS, useMembers, useReference, useVenues } from '../queries';
 import { setupRoute, type SetupTab } from '../router';
 import { rowsToBands, toRows, type BandRow } from '../setup-rules';
 import { PersonPicker } from '../components/PersonPicker';
+import { DayTypesTab } from '../components/DayTypesSetup';
 
 const TABS: { key: SetupTab; label: string; cap: string }[] = [
   { key: 'venues', label: 'Venues', cap: 'venues.manage' },
   { key: 'lists', label: 'Lists', cap: 'reference.manage' },
   { key: 'team', label: 'Team', cap: 'members.manage' },
   { key: 'tiers', label: 'Tiers and phasing', cap: 'program.manage' },
+  { key: 'days', label: 'Day types', cap: 'rates.manage' },
 ];
 
 export function SetupPage() {
@@ -36,7 +38,7 @@ export function SetupPage() {
       <header className="page-head">
         <div>
           <h1>Program setup</h1>
-          <p className="sub">Venues, lists, the team and tiers. Every change is recorded in the audit log.</p>
+          <p className="sub">Venues, lists, the team, tiers and day types. Every change is recorded in the audit log.</p>
         </div>
       </header>
       {!current ? (
@@ -45,7 +47,7 @@ export function SetupPage() {
         </div>
       ) : (
         <>
-          <div className="tabs" role="tablist" aria-label="Setup" style={{ maxWidth: 560 }}>
+          <div className="tabs" role="tablist" aria-label="Setup" style={{ maxWidth: 680 }}>
             {tabs.map((t) => (
               <button key={t.key} type="button" role="tab" aria-selected={t.key === current.key} onClick={() => navigate({ to: '.', search: (s: Record<string, unknown>) => ({ ...s, tab: t.key }) })}>
                 {t.label}
@@ -56,6 +58,7 @@ export function SetupPage() {
           {current.key === 'lists' && <ListsTab />}
           {current.key === 'team' && <TeamTab />}
           {current.key === 'tiers' && <TiersTab />}
+          {current.key === 'days' && <DayTypesTab />}
         </>
       )}
     </>

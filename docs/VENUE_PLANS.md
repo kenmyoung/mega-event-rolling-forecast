@@ -63,9 +63,13 @@ units for equipment). Print rows keep a single quantity.
   number of days. Entering days replaces it. A labor row whose phase matches no window shows
   "days not set".
 - **Sign-off.** The client signs off the cost of the plan, not the spread. After sign-off, days can
-  still move, but each row's charged total must stay as approved: the chart marks a changed labor
-  total in amber and does not save it, and the API refuses any change to a row's charge
-  (`409`, naming the signed-off and new totals). To change totals, start a new plan version.
+  still move, but each row's charge must stay as approved. For a billable labor row that is its
+  client charge in money, priced by day type: moving a weekday to a Sunday changes it even with the
+  same crew-days. The API refuses a change (`409`, naming the signed-off and new amounts). In a
+  program with no day types the charge is the crew-days, so the chart marks a changed labor total
+  in amber and does not save it. Equipment keeps its unit check. To change a charge, start a new plan version.
+- **Day types.** Holidays from Program setup › Day types are marked on the calendar (the tooltip
+  names the holiday and the day type that prices it). Labor rows marked Overnight say so.
 - API: `PUT /programs/:id/venues/:venueId/plan/rows/:rowId/days` with `{ daily: { "YYYY-MM-DD": n },
   version }`. Rows in the plan carry `byDay`, `spreadAssumed` and `chargedOnPeak`. The forecast line
   API refuses crew, units or days changes on a row planned by day.

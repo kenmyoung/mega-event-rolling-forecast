@@ -4,6 +4,8 @@
 // cards) arrives as data in ProgramInput. The engine itself has no knowledge of
 // any particular event.
 
+import type { DayRateSettings, Shift } from './daytypes.js';
+
 /** Which assumption and client-rate versions to calculate with. */
 export type AssumptionSet = 'active' | 'preview';
 
@@ -84,6 +86,8 @@ export interface ClientRate {
   lifecycle: Lifecycle;
   agreement: ClientAgreement;
   rate: number;
+  /** Prices by day type code or 'overnight', where the card gives them. The base rate covers the rest. */
+  dayPrices?: Record<string, number>;
 }
 
 export interface SupplierRate {
@@ -93,6 +97,8 @@ export interface SupplierRate {
   rate: number;
   /** Volume share, 0–1. Shares per item should total 1. */
   share: number;
+  /** Prices by day type code or 'overnight', where the quote gives them. */
+  dayPrices?: Record<string, number>;
 }
 
 export interface Recipe {
@@ -129,8 +135,13 @@ export interface LaborRow {
   crew: number;
   days: number;
   billable: boolean;
+  /** Per-row uplift. Retired once the program has day types; ignored then. */
   uplift: number;
   tier: QuantityTier | string;
+  /** 'Overnight' prices at the overnight rate (or the day's, if higher). Default 'Day'. */
+  shift?: Shift;
+  /** Crew on each date, 'YYYY-MM-DD'. Splits the crew-days across day types. */
+  daily?: Record<string, number>;
 }
 
 export interface EquipmentRow {
@@ -243,6 +254,8 @@ export interface ProgramInput {
   team?: TeamPlan;
   /** Cost rows on Expense lines. */
   expenseRows?: ExpenseRow[];
+  /** Day types, holidays and uplifts for labor rates. Absent = one rate every day. */
+  dayRates?: DayRateSettings;
 }
 
 export type EmploymentType = 'Employee' | 'Contractor';

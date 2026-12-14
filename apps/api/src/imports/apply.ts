@@ -5,6 +5,7 @@ import { and, eq, inArray, isNull, max, sql } from 'drizzle-orm';
 import type { Db } from '../db/client.js';
 import { catalogItems, clientRates, rateChanges, supplierRates, suppliers } from '../db/schema.js';
 import { readRateData } from '../rates/book.js';
+import { readDayRates } from '../rates/day-rates.js';
 import type { CurrentRates, RateCardPlan } from './rate-card.js';
 
 export async function currentRates(db: Db, programId: string): Promise<CurrentRates> {
@@ -16,7 +17,7 @@ export async function currentRates(db: Db, programId: string): Promise<CurrentRa
     if (r.status === 'Expired') continue;
     const key = `${nameOf.get(r.supplierId)}|${codeOf.get(r.itemId)}`;
     const list = supplierRateMap.get(key) ?? [];
-    list.push({ id: r.id, rate: Number(r.rate), status: r.status, share: Number(r.share) });
+    list.push({ id: r.id, rate: Number(r.rate), status: r.status, share: Number(r.share), dayPrices: (r.dayPrices ?? {}) as Record<string, number> });
     supplierRateMap.set(key, list);
   }
   return {
@@ -25,6 +26,9 @@ export async function currentRates(db: Db, programId: string): Promise<CurrentRa
     proposedClient: new Map(data.clientRates.filter((r) => r.lifecycle === 'Proposed').map((r) => [r.itemCode, r.rate])),
     supplierRates: supplierRateMap,
     suppliers: new Set(rows.suppliers.map((s) => s.name)),
+    activeClientDays: new Map(data.clientRates.filter((r) => r.lifecycle === 'Active').map((r) => [r.itemCode, r.dayPrices ?? {}])),
+    proposedClientDays: new Map(data.clientRates.filter((r) => r.lifecycle === 'Proposed').map((r) => [r.itemCode, r.dayPrices ?? {}])),
+    dayTypeCodes: new Set((await readDayRates(db, programId))?.dayTypes.map((d) => d.code) ?? []),
   };
 }
 
@@ -69,7 +73,7 @@ export async function applyPlan(
         programId, itemId, versionNo: (top.get(itemId) ?? 0) + 1,
         lifecycle: r.mode === 'active' ? 'Active' : 'Proposed',
         agreement: r.mode === 'active' ? o.agreement : 'Proposed',
-        rate: String(r.rate), changeId: change!.id, ...by,
+        rate: String(r.rate), dayPrices: r.dayPrices ?? {}, changeId: change!.id, ...by,
       };
     });
     for (let i = 0; i < values.length; i += 500) await tx.insert(clientRates).values(values.slice(i, i + 500));
@@ -88,7 +92,7 @@ export async function applyPlan(
         .where(inArray(supplierRates.id, expire));
     }
     await tx.insert(supplierRates).values(
-      plan.supplierRates.map((r) => ({ programId, supplierId: supplierId.get(r.supplier)!, itemId: idOf.get(r.code)!, status: r.status, rate: String(r.rate), share: String(r.share), ...by })),
+      plan.supplierRates.map((r) => ({ programId, supplierId: supplierId.get(r.supplier)!, itemId: idOf.get(r.code)!, status: r.status, rate: String(r.rate), share: String(r.share), dayPrices: r.dayPrices ?? {}, ...by })),
     );
   }
   return change!;

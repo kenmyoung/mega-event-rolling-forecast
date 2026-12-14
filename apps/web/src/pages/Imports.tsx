@@ -559,6 +559,10 @@ function RateCardMapper({ detail, onPreview, pending }: { detail: ImportDetail; 
 
 // ------------------------------------------------------------------- preview
 
+/** "sun 1,600 · overnight 1,600": a rate's day prices, by the codes in the mapping. */
+const dayPricesText = (d: Record<string, number> | undefined, cur: string) =>
+  d && Object.keys(d).length ? Object.entries(d).map(([k, v]) => `${k} ${money(v, cur)}`).join(' · ') : '';
+
 function PreviewPanel({ detail, cur }: { detail: ImportDetail; cur: string }) {
   const s = detail.summary ?? {};
   const kpis =
@@ -569,6 +573,7 @@ function PreviewPanel({ detail, cur }: { detail: ImportDetail; cur: string }) {
           ['New active rates', s.activeRates],
           ['Rates to adopt', s.proposedRates],
           ['Supplier rates', s.supplierRates],
+          ...(s.dayPriced ? [['With day prices', s.dayPriced]] : []),
           ['Unchanged', s.unchanged],
         ]
       : [
@@ -738,6 +743,7 @@ function RateChanges({ detail, cur }: { detail: ImportDetail; cur: string }) {
                 <th className="num">Current</th>
                 <th className="num">New</th>
                 <th className="num">Change</th>
+                <th>Day prices</th>
                 <th>Takes effect</th>
               </tr>
             </thead>
@@ -749,6 +755,7 @@ function RateChanges({ detail, cur }: { detail: ImportDetail; cur: string }) {
                   <td className="num">{r.from === null ? '–' : money(r.from, cur)}</td>
                   <td className="num">{money(r.rate, cur)}</td>
                   <td className="num">{r.from ? `${r.rate >= r.from ? '+' : ''}${(((r.rate - r.from) / r.from) * 100).toFixed(1)}%` : 'New'}</td>
+                  <td className="hint">{dayPricesText(r.dayPrices, cur)}</td>
                   <td>
                     <span className={`chip ${r.mode === 'active' ? 'good' : 'blue'}`}>{r.mode === 'active' ? 'Active now' : 'Proposed, adopt later'}</span>
                   </td>
@@ -786,6 +793,7 @@ function RateChanges({ detail, cur }: { detail: ImportDetail; cur: string }) {
                 <th>Supplier</th>
                 <th>Code</th>
                 <th className="num">Rate</th>
+                <th>Day prices</th>
                 <th>Status</th>
                 <th className="num">Replaces</th>
               </tr>
@@ -799,6 +807,7 @@ function RateChanges({ detail, cur }: { detail: ImportDetail; cur: string }) {
                   </td>
                   <td className="mono">{r.code}</td>
                   <td className="num">{money(r.rate, cur)}</td>
+                  <td className="hint">{dayPricesText(r.dayPrices, cur)}</td>
                   <td>{r.status}</td>
                   <td className="num">{r.replaces || ''}</td>
                 </tr>

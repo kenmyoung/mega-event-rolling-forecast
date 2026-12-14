@@ -7,6 +7,7 @@ import type { Db } from '../db/client.js';
 import { programs, snapshots } from '../db/schema.js';
 import { notFound } from '../http.js';
 import { readRateData } from '../rates/book.js';
+import { engineDayRates } from '../rates/day-rates.js';
 import { readCommitmentData } from './commitments-data.js';
 import { readForecastData } from './lines-data.js';
 import { readRiskData } from './risks-data.js';
@@ -39,6 +40,7 @@ export async function loadProgramInput(db: Db, programId: string, set: Assumptio
     bands: bandsToEngine(p.bands as BandLists),
     ...data,
     ...forecast,
+    ...(engineDayRates(p.dayRates) ? { dayRates: engineDayRates(p.dayRates) } : {}),
     ...committed,
     ...risk,
     ...(team.positions.length ? { team } : {}),

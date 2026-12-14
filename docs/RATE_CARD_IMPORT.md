@@ -36,6 +36,17 @@ Per sheet:
 - `rules`: `{ match, discipline?, unit?, side?, fallbackMarginKey? }` for new items whose code matches.
 - `zeroMeansNotOffered` (default true).
 
+### Day-type price columns
+
+A price column with `dayTypes` loads as the main item's price on those days instead of as a variant
+item, for example `{ "column": "G", "dayTypes": ["sun", "hol"] }` for a "Sunday and public holiday"
+column, or `["overnight"]` for an overnight column. Codes are the program's day types (Program setup ›
+Day types) plus `overnight`; an unknown code is an error in the load log and that column is not
+loaded. Such a column takes no `suffix`. `onlyIfDifferent` skips a day price equal to the base price.
+A day type with no column keeps the base price (or the program's uplift). Supplier cards work the
+same way. A mapping with no day-type columns leaves items' day prices as they are. The preview counts
+rates loaded with day prices and lists them beside each rate.
+
 ## Reading rules
 
 - Formulas give their cached values; merged cells count once (top-left).

@@ -68,6 +68,8 @@ export const programs = pgTable(
     teamWorkingDaysPerYear: numeric('team_working_days_per_year', { precision: 6, scale: 2 }).notNull().default('260'),
     /** Team plan: weeks a seat stays empty after a departure, or after it fell due unfilled. */
     teamTimeToFillWeeks: numeric('team_time_to_fill_weeks', { precision: 6, scale: 2 }).notNull().default('4'),
+    /** Labor day types, holidays and uplift assumptions: { dayTypes: [], holidays: [], overnight: {} }. Empty = one rate every day. */
+    dayRates: jsonb('day_rates').notNull().default({}),
     ...audited(),
   },
   (t) => [uniqueIndex('programs_code_live').on(t.code).where(sql`${t.deletedAt} is null`)],
@@ -226,6 +228,8 @@ export const clientRates = pgTable(
     lifecycle: text('lifecycle').notNull(), // Active | Proposed | Superseded
     agreement: text('agreement').notNull(), // Proposed | Submitted | Agreed
     rate: numeric('rate').notNull(),
+    /** Prices by day type code or 'overnight', where the card gives them. */
+    dayPrices: jsonb('day_prices').notNull().default({}),
     changeId: uuid('change_id').references(() => rateChanges.id),
     ...audited(),
   },
@@ -259,6 +263,8 @@ export const supplierRates = pgTable(
     rate: numeric('rate').notNull(),
     /** Volume share, 0 to 1. */
     share: numeric('share').notNull(),
+    /** Prices by day type code or 'overnight', where the quote gives them. */
+    dayPrices: jsonb('day_prices').notNull().default({}),
     reference: text('reference').notNull().default(''),
     ...audited(),
   },
@@ -378,6 +384,8 @@ export const quantityRows = pgTable(
     daily: jsonb('daily'),
     billable: boolean('billable').notNull().default(true),
     uplift: numeric('uplift').notNull().default('0'),
+    /** Labor: Day or Overnight. */
+    shift: text('shift').notNull().default('Day'),
     note: text('note').notNull().default(''),
     sortOrder: integer('sort_order').notNull().default(0),
     ...audited(),

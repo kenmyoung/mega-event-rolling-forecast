@@ -132,8 +132,8 @@ export const ratesRoute = createRoute({
   component: RateCardsPage,
 });
 
-export type SetupTab = 'venues' | 'lists' | 'team' | 'tiers';
-const SETUP_TABS: SetupTab[] = ['venues', 'lists', 'team', 'tiers'];
+export type SetupTab = 'venues' | 'lists' | 'team' | 'tiers' | 'days';
+const SETUP_TABS: SetupTab[] = ['venues', 'lists', 'team', 'tiers', 'days'];
 
 export const setupRoute = createRoute({
   getParentRoute: () => programRoute,

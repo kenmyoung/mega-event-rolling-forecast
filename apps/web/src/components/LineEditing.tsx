@@ -215,7 +215,8 @@ export function AddRowForm({ programId, lineId, tiers, currency, onDone }: { pro
   const [tier, setTier] = useState(tiers[0] ?? '');
   const [phase, setPhase] = useState('');
   const [billable, setBillable] = useState(true);
-  const { dirty } = useUnsavedChanges({ d, code, a, b, tier, phase, billable });
+  const [shift, setShift] = useState<'Day' | 'Overnight'>('Day');
+  const { dirty } = useUnsavedChanges({ d, code, a, b, tier, phase, billable, shift });
   const leave = useLeaveWithoutAsking();
 
   const items = [...(catalog.data ?? [])].filter((i) => i.side !== 'Cost').sort((x, y) => rank(x.discipline, d) - rank(y.discipline, d) || x.code.localeCompare(y.code));
@@ -228,7 +229,7 @@ export function AddRowForm({ programId, lineId, tiers, currency, onDone }: { pro
         d === 'print'
           ? { discipline: d, code, quantity: n(a), tier }
           : d === 'labor'
-            ? { discipline: d, code, crew: n(a), days: n(b), tier, phase, billable }
+            ? { discipline: d, code, crew: n(a), days: n(b), tier, phase, billable, shift }
             : { discipline: d, code, units: n(a), days: n(b), tier };
       return api(`/programs/${programId}/lines/${lineId}/rows`, { method: 'POST', body });
     },
@@ -292,6 +293,14 @@ export function AddRowForm({ programId, lineId, tiers, currency, onDone }: { pro
         {d === 'labor' && (
           <Field label="Phase">
             <ListInput value={phase} onChange={setPhase} options={phases} />
+          </Field>
+        )}
+        {d === 'labor' && (
+          <Field label="Shift" hint={shift === 'Overnight' ? 'Priced at the overnight rate, or the day’s rate when higher' : undefined}>
+            <select value={shift} onChange={(e) => setShift(e.target.value as 'Day' | 'Overnight')}>
+              <option value="Day">Day shift</option>
+              <option value="Overnight">Overnight</option>
+            </select>
           </Field>
         )}
         <Field label="Quantity tier">

@@ -12,7 +12,8 @@ import { useProgram } from '../components/Shell';
 import { UnsavedNote, UnsavedScope, useDiscardGuard, useUnsavedChanges } from '../components/Unsaved';
 import { ErrorBox, Kpi, Skeletons } from '../components/ui';
 import { date, money, number, pct, rateStatusLabel } from '../format';
-import { FORECAST_KEYS, setParam } from '../queries';
+import { FORECAST_KEYS, setParam, useDayRates } from '../queries';
+import { priceColumns, readDayPrices } from '../day-types-view';
 import { disciplines, filterCatalog, proposedChange, type CatalogFilter } from '../rate-cards-view';
 import { ratesRoute, type RatesTab } from '../router';
 
@@ -529,6 +530,7 @@ function ItemDetail({ item, onClose }: { item: CatalogItem; onClose: () => void 
           </dl>
         </div>
       )}
+      <DayPrices item={item} supplierRates={mine} />
       {manage && (
         <div className="action-bar" style={{ gridColumn: '1 / -1' }}>
           <button type="button" className="btn small" onClick={() => setMode('edit')}>
@@ -539,6 +541,142 @@ function ItemDetail({ item, onClose }: { item: CatalogItem; onClose: () => void 
           </button>
         </div>
       )}
+    </div>
+  );
+}
+
+/**
+ * Day prices: what the item charges and costs on each day type and on the
+ * overnight shift. Card prices are proposed and adopted like the base rate;
+ * blanks use the program's uplift, or the base price.
+ */
+function DayPrices({ item, supplierRates }: { item: CatalogItem; supplierRates: SupplierRate[] }) {
+  const { programId, program, can } = useProgram();
+  const cur = program?.currency ?? 'USD';
+  const manage = can('rates.manage');
+  const seesCosts = can('costs.view');
+  const refresh = useRefresh();
+  const days = useDayRates(programId);
+  const cols = priceColumns(days.data?.dayRates);
+  const card = item.proposed?.dayPrices ?? item.active?.dayPrices ?? {};
+  const [editing, setEditing] = useState<string | null>(null); // 'client' or a supplier rate id
+  const [typed, setTyped] = useState<Record<string, string>>({});
+  const [startedFrom, setStartedFrom] = useState<Record<string, string>>({});
+  useUnsavedChanges(typed, { baseline: startedFrom, enabled: !!editing });
+  const start = (what: string, from: Record<string, number>) => {
+    const values = Object.fromEntries(cols.map((c) => [c.key, from[c.key] === undefined ? '' : String(from[c.key])]));
+    setTyped(values);
+    setStartedFrom(values);
+    setEditing(what);
+  };
+  const read = readDayPrices(typed);
+  const save = useMutation({
+    mutationFn: async () => {
+      if ('error' in read) throw new Error(read.error);
+      if (editing === 'client') {
+        const rate = item.proposed?.rate ?? item.active?.rate ?? item.clientRate;
+        return api(`/programs/${programId}/client-rates/proposals`, { method: 'POST', body: { items: [{ itemId: item.id, rate, dayPrices: read.prices }], note: 'Day prices proposed on the rate cards screen' } });
+      }
+      const r = supplierRates.find((x) => x.id === editing)!;
+      return api(`/programs/${programId}/supplier-rates/${r.id}`, { method: 'PATCH', body: { dayPrices: read.prices, version: r.version } });
+    },
+    onSuccess: async () => {
+      setEditing(null);
+      await refresh();
+    },
+  });
+  const hasAny = Object.keys(card).length > 0 || supplierRates.some((r) => Object.keys(r.dayPrices ?? {}).length > 0);
+  if (item.side === 'Cost' && !seesCosts) return null;
+  if (!days.data?.dayRates.dayTypes.length && !hasAny) return null;
+  const source = (k: string) => (card[k] !== undefined ? 'card' : item.clientDay?.[k] !== undefined ? 'uplift' : 'base');
+  const live = supplierRates.filter((r) => r.status !== 'Expired');
+
+  return (
+    <div style={{ gridColumn: '1 / -1' }}>
+      <h3 className="mini-head">Day prices</h3>
+      <p className="hint">
+        Labor rows on these days, or marked Overnight, use these prices. An overnight shift takes the higher of the day's price and the overnight price. Other days use the base price. Where a card or quote has no day price (–), its base price applies, plus the
+        program's uplift for that day if one is set in Program setup.
+      </p>
+      <table className="data compact" style={{ maxWidth: 760 }}>
+        <thead>
+          <tr>
+            <th>Day</th>
+            <th className="num">Client price</th>
+            <th>From</th>
+            {seesCosts && <th className="num">Cost</th>}
+            {seesCosts && live.map((r) => <th key={r.id} className="num">{r.supplier}</th>)}
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Base</td>
+            <td className="num">{money(item.clientRate, cur)}</td>
+            <td className="hint">rate</td>
+            {seesCosts && <td className="num">{item.cost ? money(item.cost, cur) : '–'}</td>}
+            {seesCosts && live.map((r) => <td key={r.id} className="num">{money(r.rate, cur)}</td>)}
+          </tr>
+          {cols.map((c) => (
+            <tr key={c.key}>
+              <td>{c.label}</td>
+              <td className="num">
+                {editing === 'client' ? (
+                  <input className="field num" inputMode="decimal" style={{ width: 110 }} aria-label={`${c.label} client price`} placeholder="base" value={typed[c.key] ?? ''} onChange={(e) => setTyped({ ...typed, [c.key]: e.target.value })} />
+                ) : (
+                  money(item.clientDay?.[c.key] ?? item.clientRate, cur)
+                )}
+              </td>
+              <td className="hint">{source(c.key)}</td>
+              {seesCosts && <td className="num">{item.cost ? money(item.costDay?.[c.key] ?? item.cost, cur) : '–'}</td>}
+              {seesCosts &&
+                live.map((r) => (
+                  <td key={r.id} className="num">
+                    {editing === r.id ? (
+                      <input className="field num" inputMode="decimal" style={{ width: 110 }} aria-label={`${c.label} price from ${r.supplier}`} placeholder="base" value={typed[c.key] ?? ''} onChange={(e) => setTyped({ ...typed, [c.key]: e.target.value })} />
+                    ) : r.dayPrices?.[c.key] !== undefined ? (
+                      money(r.dayPrices[c.key]!, cur)
+                    ) : (
+                      <span className="hint" title="No day price on this quote: its base price, plus the program's supplier uplift for this day where one is set">
+                        –
+                      </span>
+                    )}
+                  </td>
+                ))}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {manage && (
+        <div className="action-bar" style={{ marginTop: 10 }}>
+          {editing ? (
+            <>
+              <button type="button" className="btn primary small" disabled={'error' in read || save.isPending} onClick={() => save.mutate()}>
+                {save.isPending ? 'Saving…' : editing === 'client' ? 'Propose day prices' : 'Save supplier day prices'}
+              </button>
+              <button type="button" className="btn small" onClick={() => setEditing(null)}>
+                Cancel
+              </button>
+              <span className="hint">{'error' in read ? read.error : 'Leave a price blank to use the program uplift, or the base price.'}</span>
+            </>
+          ) : (
+            <>
+              {item.side !== 'Cost' && (item.active || item.proposed) && (
+                <button type="button" className="btn small" onClick={() => start('client', card)}>
+                  Change client day prices
+                </button>
+              )}
+              {seesCosts &&
+                live.map((r) => (
+                  <button key={r.id} type="button" className="btn small" onClick={() => start(r.id, r.dayPrices ?? {})}>
+                    Change {r.supplier} day prices
+                  </button>
+                ))}
+            </>
+          )}
+        </div>
+      )}
+      {editing === 'client' && <p className="hint">Client day prices go in as a proposal with the current rate. Adopt it to use them in the forecast.</p>}
+      {save.error && <ErrorBox error={save.error} />}
     </div>
   );
 }

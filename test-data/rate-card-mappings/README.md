@@ -20,3 +20,16 @@ Trial run against the v3 baseline (2026-12-10): 504 coded rows read; 435 prices 
 on the card). Load log: duplicate LOK-PEI-003 loaded as LOK-PEI-003-B; no bids on
 LOK-BOI-003, LOK-BOI-006, SIG-MAT-60; 145 items with volume tiers (first tier loaded).
 ADD-WH-CREW and ADD-VCM come from the Additional Costs tab and are maintained by hand.
+
+## look-signage-day-types.json
+
+The same mapping, except that the staffing sheets' **Sunday and public holiday** and **Overnight**
+columns load as day prices on the main item instead of `-SUN` and `-NGT` variant items.
+Set up these day types in Program setup › Day types first (codes must match):
+
+| Code | Name | Covers |
+| --- | --- | --- |
+| `hol` | Public holiday | the holiday list |
+| `sun` | Sunday | Sunday |
+
+The card has no Saturday column, so Saturday bills at the business-day price.

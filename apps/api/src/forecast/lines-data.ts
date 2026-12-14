@@ -2,7 +2,8 @@
 // engine-shaped lines and rows into the database (used by tests and seeds).
 
 import { and, eq, isNull } from 'drizzle-orm';
-import type { EquipmentRow, ExpenseRow, ForecastLine, LaborRow, PrintRow, SupplierBasis } from '@rolling-forecast/engine';
+import { assumedDaily, timelineWindows, type Daily, type PhaseWindow, type VenueWindow } from '@rolling-forecast/domain';
+import type { EquipmentRow, ExpenseRow, ForecastLine, LaborRow, PrintRow, Shift, SupplierBasis } from '@rolling-forecast/engine';
 import type { Db } from '../db/client.js';
 import { expenseRows, forecastLines, quantityRows, venues } from '../db/schema.js';
 
@@ -25,6 +26,11 @@ export async function readForecastData(db: Db, programId: string) {
   ]);
   const venueName = new Map(venueRows.map((v) => [v.id, v.name]));
   const lineCode = new Map(lineRows.map((l) => [l.id, l.code]));
+  // Labor days split crew-days across day types: the days entered, or the assumed spread from the venue's windows.
+  const windowsOf = new Map<string, PhaseWindow[]>(venueRows.map((v) => [v.id, timelineWindows((v.windows ?? []) as VenueWindow[])]));
+  const venueOfLine = new Map(lineRows.map((l) => [l.id, l.venueId]));
+  const laborDaily = (r: (typeof rows)[number]): Daily | null =>
+    (r.daily as Daily | null) ?? assumedDaily({ discipline: 'labor', count: num(r.count), days: num(r.days), phase: r.phase }, windowsOf.get(venueOfLine.get(r.lineId) ?? '') ?? []);
   const live = rows.filter((r) => lineCode.has(r.lineId)).sort((a, b) => a.sortOrder - b.sortOrder);
   const data: ForecastData = {
     lines: lineRows.map((l) => ({
@@ -43,7 +49,14 @@ export async function readForecastData(db: Db, programId: string) {
     printRows: live.filter((r) => r.discipline === 'print').map((r) => ({ lineId: lineCode.get(r.lineId)!, code: r.code, quantity: num(r.quantity), tier: r.tier })),
     laborRows: live
       .filter((r) => r.discipline === 'labor')
-      .map((r) => ({ lineId: lineCode.get(r.lineId)!, phase: r.phase, roleCode: r.code, crew: num(r.count), days: num(r.days), billable: r.billable, uplift: num(r.uplift), tier: r.tier })),
+      .map((r) => {
+        const daily = laborDaily(r);
+        return {
+          lineId: lineCode.get(r.lineId)!, phase: r.phase, roleCode: r.code, crew: num(r.count), days: num(r.days), billable: r.billable, uplift: num(r.uplift), tier: r.tier,
+          ...(r.shift === 'Overnight' ? { shift: 'Overnight' as Shift } : {}),
+          ...(daily ? { daily } : {}),
+        };
+      }),
     equipmentRows: live
       .filter((r) => r.discipline === 'equipment')
       .map((r) => ({ lineId: lineCode.get(r.lineId)!, code: r.code, units: num(r.count), days: num(r.days), tier: r.tier })),

@@ -276,3 +276,74 @@ describe('import API', () => {
     expect((await finance('POST', url(`/imports/${imp.id}/discard`))).json()).toMatchObject({ status: 'discarded' });
   });
 });
+
+describe('day-type price columns', () => {
+  // A card with a business-day price, one price for Sundays and public holidays, and an overnight price.
+  const CARD = {
+    rows: [
+      ['Code', 'Role', 'Business day', 'Sunday and public holiday', 'Overnight'],
+      ['CRW-001', 'Installer', 1000, 1500, 1500],
+      ['CRW-002', 'Supervisor', 1200, 1200, 'TBC'],
+      ['CRW-003', 'Rigger', null, 1800, null],
+    ] as Row[],
+  };
+  const dayMapping = (kind: 'client' | 'supplier' = 'client') =>
+    rateCardMappingSchema.parse({
+      sheets: [{
+        file: 'days.xlsx', sheet: 'Labor', headerRow: 1, kind, ...(kind === 'supplier' ? { supplier: 'Crew Co', supplierStatus: 'Quoted' } : {}),
+        columns: { code: 'A', description: 'B' },
+        defaults: { discipline: 'Labor', unit: 'man-day', side: 'Both' },
+        rates: [{ column: 'C' }, { column: 'D', dayTypes: ['sun', 'hol'], variant: 'Sunday and public holiday' }, { column: 'E', dayTypes: ['overnight'] }],
+      }],
+    });
+  const sheets = async () => readWorkbook(await workbook({ Labor: CARD }), 'days.xlsx');
+  const withDays = (): CurrentRates => ({ ...empty(), dayTypeCodes: new Set(['sun', 'hol', 'sat']) });
+
+  it('loads day-type columns onto the main item, not as variant items', async () => {
+    const plan = planRateCard(await sheets(), dayMapping(), withDays());
+    expect(plan.newItems.map((i) => i.code)).toEqual(['CRW-001', 'CRW-002']);
+    expect(plan.clientRates).toEqual([
+      expect.objectContaining({ code: 'CRW-001', rate: 1000, dayPrices: { sun: 1500, hol: 1500, overnight: 1500 } }),
+      expect.objectContaining({ code: 'CRW-002', rate: 1200, dayPrices: { sun: 1200, hol: 1200 } }),
+    ]);
+    expect(plan.summary.dayPriced).toBe(2);
+    expect(plan.log.map((l) => l.message).join('\n')).toMatch(/CRW-002.*'TBC'.*base price used/);
+    expect(plan.log.some((l) => l.code === 'CRW-003' && /no base price/.test(l.message))).toBe(true);
+  });
+
+  it('refuses day types the program has not set up', async () => {
+    const plan = planRateCard(await sheets(), dayMapping(), { ...empty(), dayTypeCodes: new Set(['sun']) });
+    expect(plan.log.filter((l) => l.level === 'error').map((l) => l.message)).toEqual([expect.stringMatching(/day type 'hol'.*not set up/)]);
+    expect(plan.clientRates[0]!.dayPrices).toEqual({ sun: 1500, overnight: 1500 });
+  });
+
+  it('proposes a change when only the day prices differ, and keeps day prices when a card has no day columns', async () => {
+    const current: CurrentRates = {
+      ...withDays(),
+      items: new Map([['CRW-001', { side: 'Both' }], ['CRW-002', { side: 'Both' }]]),
+      activeClient: new Map([['CRW-001', 1000], ['CRW-002', 1200]]),
+      activeClientDays: new Map<string, Record<string, number>>([['CRW-001', { sun: 1500, hol: 1500, overnight: 1400 }], ['CRW-002', { sun: 1200, hol: 1200 }]]),
+    };
+    const plan = planRateCard(await sheets(), dayMapping(), current);
+    expect(plan.clientRates).toEqual([expect.objectContaining({ code: 'CRW-001', mode: 'proposed', dayPrices: { sun: 1500, hol: 1500, overnight: 1500 } })]);
+    expect(plan.summary.unchanged).toBe(1);
+
+    const plain = rateCardMappingSchema.parse({ sheets: [{ ...dayMapping().sheets[0], rates: [{ column: 'C' }] }] });
+    const repriced = planRateCard(await sheets(), plain, { ...current, activeClient: new Map([['CRW-001', 900], ['CRW-002', 1200]]) });
+    expect(repriced.clientRates).toEqual([expect.objectContaining({ code: 'CRW-001', rate: 1000, dayPrices: { sun: 1500, hol: 1500, overnight: 1400 } })]);
+  });
+
+  it('loads supplier day prices the same way', async () => {
+    const current: CurrentRates = { ...withDays(), items: new Map([['CRW-001', { side: 'Both' }], ['CRW-002', { side: 'Both' }]]) };
+    const plan = planRateCard(await sheets(), dayMapping('supplier'), current);
+    expect(plan.supplierRates.map((r) => [r.code, r.rate, r.dayPrices])).toEqual([
+      ['CRW-001', 1000, { sun: 1500, hol: 1500, overnight: 1500 }],
+      ['CRW-002', 1200, { sun: 1200, hol: 1200 }],
+    ]);
+  });
+
+  it('does not allow a code suffix on a day-type column', () => {
+    const bad = { sheets: [{ ...dayMapping().sheets[0], rates: [{ column: 'C' }, { column: 'D', suffix: '-SUN', dayTypes: ['sun'] }] }] };
+    expect(rateCardMappingSchema.safeParse(bad).success).toBe(false);
+  });
+});
