@@ -184,6 +184,12 @@ export function planRateCard(sheets: Sheet[], mapping: RateCardMapping, current:
         unknownDayTypes.add(k);
       }
     }
+    // A rental card may have hire periods and charges but no one-day price
+    // column: load them onto an item with no day price of its own.
+    const rates: typeof m.rates =
+      m.rates.some((r) => r.suffix === '' && !onMain(r)) || !m.rates.some((r) => r.period || r.charge)
+        ? m.rates
+        : [{ column: '', suffix: '', variant: '', onlyIfDifferent: false }, ...m.rates];
     /** Codes seen in this sheet: final code → price and description. */
     const inSheet = new Map<string, { rate: number; description: string }>();
 
@@ -235,7 +241,7 @@ export function planRateCard(sheets: Sheet[], mapping: RateCardMapping, current:
       const short = description.length > 60 ? `${description.slice(0, 60)}…` : description;
       // Resolve each price column, falling back to orColumn where empty.
       const consumed = new Set<string>();
-      const prices = m.rates.map((spec) => {
+      const prices = rates.map((spec) => {
         let p = priceFor(g, spec.column);
         if (p.price.kind === 'empty' && spec.orColumn) {
           p = priceFor(g, spec.orColumn);
@@ -243,13 +249,13 @@ export function planRateCard(sheets: Sheet[], mapping: RateCardMapping, current:
         }
         return p;
       });
-      const mainIndex = m.rates.findIndex((r) => r.suffix === '' && !onMain(r));
+      const mainIndex = rates.findIndex((r) => r.suffix === '' && !onMain(r));
       const mainPrice = mainIndex >= 0 ? prices[mainIndex]!.price : ({ kind: 'empty' } as const);
       const round = (v: number) => (mapping.roundTo === undefined ? v : Math.round(v * 10 ** mapping.roundTo) / 10 ** mapping.roundTo);
 
       // Day-type columns: prices for the main item by day type, not variant items.
       const dayPrices: Record<string, number> = {};
-      for (const [i, spec] of m.rates.entries()) {
+      for (const [i, spec] of rates.entries()) {
         if (!spec.dayTypes?.length || consumed.has(spec.column.toUpperCase())) continue;
         const { price } = prices[i]!;
         if (price.kind === 'other') {
@@ -264,7 +270,7 @@ export function planRateCard(sheets: Sheet[], mapping: RateCardMapping, current:
 
       // Rental period and charge columns: the main item's hire periods and per-unit charges.
       const rental: RentalTermsInput = { periods: [] };
-      for (const [i, spec] of m.rates.entries()) {
+      for (const [i, spec] of rates.entries()) {
         if (!(spec.period || spec.charge) || consumed.has(spec.column.toUpperCase())) continue;
         const { price } = prices[i]!;
         const what = spec.period ? spec.period.name : spec.charge === 'dropOff' ? 'drop-off' : 'pick-up';
@@ -277,15 +283,15 @@ export function planRateCard(sheets: Sheet[], mapping: RateCardMapping, current:
         else if (spec.charge === 'dropOff') rental.dropOff = round(price.value);
         else rental.pickUp = round(price.value);
       }
-      const mapsRental = m.rates.some((r) => r.period || r.charge);
+      const mapsRental = rates.some((r) => r.period || r.charge);
       const rentalLoaded = hasRental(rental) ? rental : undefined;
       // A mapping with no day-type columns leaves an item's day prices as they are.
-      const mapsDays = m.rates.some((r) => r.dayTypes?.length);
+      const mapsDays = rates.some((r) => r.dayTypes?.length);
       if (hasDays && mainPrice.kind !== 'number') {
         log.push({ level: 'warning', type: 'invalid', sheet: label, row: rowNo, code, message: `${code} has day-type prices but no base price – not loaded` });
       }
 
-      for (const [i, spec] of m.rates.entries()) {
+      for (const [i, spec] of rates.entries()) {
         let finalCode = code + spec.suffix;
         if (onMain(spec)) continue;
         if (consumed.has(spec.column.toUpperCase())) continue;

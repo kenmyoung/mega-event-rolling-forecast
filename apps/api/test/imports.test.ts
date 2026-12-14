@@ -411,3 +411,84 @@ describe('rental period and charge columns', () => {
     expect(rateCardMappingSchema.safeParse({ sheets: [{ ...base, rates: [{ column: 'C' }, { column: 'D', suffix: '-WK', period: { name: 'Week', days: 7 } }] }] }).success).toBe(false);
   });
 });
+
+describe('rental card with no one-day column', () => {
+  it('loads periods and charges onto items with no day price', async () => {
+    const sheets = await readWorkbook(await workbook({ Fleet: { rows: [['Code', 'Vehicle', 'Weekly', 'Monthly', 'Delivery'], ['VEH-001', 'Van', 700, 2100, 90]] } }), 'fleet.xlsx');
+    const m = rateCardMappingSchema.parse({
+      sheets: [{ sheet: 'Fleet', headerRow: 1, columns: { code: 'A', description: 'B' }, rates: [{ column: 'C', period: { name: 'Week', days: 7 } }, { column: 'D', period: { name: 'Month', days: 28 } }, { column: 'E', charge: 'dropOff' }, { column: 'E', charge: 'pickUp' }] }],
+    });
+    const plan = planRateCard(sheets, m, empty());
+    expect(plan.newItems.map((i) => [i.code, i.pricing])).toEqual([['VEH-001', 'Rental']]);
+    expect(plan.clientRates).toEqual([expect.objectContaining({ code: 'VEH-001', rate: 0, rental: { periods: [{ name: 'Week', days: 7, price: 700 }, { name: 'Month', days: 28, price: 2100 }], dropOff: 90, pickUp: 90 } })]);
+  });
+});
+
+describe('upload templates', () => {
+  let ctx: Awaited<ReturnType<typeof setup>>;
+  beforeAll(async () => { ctx = await setup(); });
+  afterAll(async () => { await ctx.close(); });
+  const url = (p: string) => `/programs/${ctx.programId}${p}`;
+  const XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+
+  async function download(as: string, model: string) {
+    return ctx.app.inject({ method: 'GET', url: url(`/imports/rate-card-template?model=${model}`), cookies: { rf_session: await ctx.cookie(as) } });
+  }
+  async function fill(file: Buffer, rows: Row[], supplier?: string) {
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load(file as unknown as ArrayBuffer);
+    const ws = wb.worksheets[0]!;
+    if (supplier) ws.getCell('B2').value = supplier;
+    rows.forEach((r, i) => r.forEach((v, j) => (ws.getCell(6 + i, j + 1).value = v)));
+    return Buffer.from(await wb.xlsx.writeBuffer());
+  }
+  async function upload(file: Buffer) {
+    return ctx.app.inject({ method: 'POST', url: url('/imports/rate-card?fileName=filled.xlsx'), headers: { 'content-type': XLSX }, payload: file, cookies: { rf_session: await ctx.cookie('finance@example.com') } });
+  }
+
+  it('builds labor templates from the program day types and refuses unknown models and other roles', async () => {
+    const director = await ctx.as('director@example.com');
+    const v = (await director('GET', url('/day-rates'))).json().version;
+    const put = await director('PUT', url('/day-rates'), { dayRates: { dayTypes: [{ code: 'sun', name: 'Sunday', weekdays: [0] }], holidays: [] }, version: v });
+    expect(put.statusCode).toBe(200);
+    const res = await download('finance@example.com', 'labor');
+    expect(res.statusCode).toBe(200);
+    expect(res.headers['content-disposition']).toMatch(/labor-rates-template\.xlsx/);
+    const sheets = await readWorkbook(res.rawPayload, 'labor.xlsx');
+    expect(sheets.map((s) => s.name)).toEqual(['Labor rates', 'Instructions', 'Lists']);
+    expect(sheets[0]!.rows[4]).toEqual(['Code', 'Description', 'Unit', 'Discipline', 'Price', 'Sunday', 'Overnight']);
+    expect((await download('finance@example.com', 'banana')).statusCode).toBe(400);
+    expect((await download('cluster@example.com', 'unit')).statusCode).toBe(403);
+  });
+
+  it('goes straight to the preview when a filled-in template is uploaded', async () => {
+    const blank = (await download('finance@example.com', 'rental')).rawPayload;
+    const res = await upload(await fill(blank, [['TPL-VAN', 'Cargo van', 'vehicle', 'Vehicles', 150, 700, 2000, 80, 80], ['TPL-LIFT', 'Forklift', 'each', 'Plant', null, 900, null, 'No Bid', null]]));
+    expect(res.statusCode).toBe(201);
+    const d = res.json();
+    expect(d.status).toBe('previewed');
+    expect(d.sheets.map((s: any) => [s.name, s.template])).toEqual([['Rental rates', true], ['Instructions', false], ['Lists', false]]);
+    expect(d.newItems.map((i: any) => [i.code, i.pricing, i.unit, i.discipline])).toEqual([['TPL-VAN', 'Rental', 'vehicle', 'Vehicles'], ['TPL-LIFT', 'Rental', 'each', 'Plant']]);
+    expect(d.clientRates).toEqual([
+      expect.objectContaining({ code: 'TPL-VAN', rate: 150, rental: { periods: [{ name: 'Week', days: 7, price: 700 }, { name: '4 weeks', days: 28, price: 2000 }], dropOff: 80, pickUp: 80 } }),
+      expect.objectContaining({ code: 'TPL-LIFT', rate: 0, rental: { periods: [{ name: 'Week', days: 7, price: 900 }] } }),
+    ]);
+    expect(d.log.some((l: any) => l.type === 'no_bid' && l.code === 'TPL-LIFT')).toBe(true);
+    const commit = await (await ctx.as('finance@example.com'))('POST', url(`/imports/${d.id}/commit`), { version: d.version });
+    expect(commit.statusCode).toBe(200);
+  });
+
+  it('reads a supplier name on the template as a supplier quote', async () => {
+    const blank = (await download('finance@example.com', 'unit')).rawPayload;
+    const d = (await upload(await fill(blank, [['TPL-VAN', 'Cargo van', 'vehicle', 'Vehicles', 120]], 'Van Hire Co'))).json();
+    expect(d.status).toBe('previewed');
+    expect(d.supplierRates).toEqual([expect.objectContaining({ supplier: 'Van Hire Co', code: 'TPL-VAN', rate: 120, status: 'Quoted' })]);
+  });
+
+  it('leaves a card in its own layout for mapping', async () => {
+    const d = (await upload(await workbook({ Fleet: { rows: [['Code', 'Vehicle', 'Daily'], ['X-1', 'Van', 100]] } }))).json();
+    expect(d.status).toBe('uploaded');
+    expect(d.sheets[0].template).toBe(false);
+    expect(d.dayTypes).toEqual([{ code: 'sun', name: 'Sunday' }]);
+  });
+});

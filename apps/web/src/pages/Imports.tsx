@@ -12,7 +12,9 @@ import { useProgram } from '../components/Shell';
 import { ErrorBox, Kpi, Skeletons } from '../components/ui';
 import { date, money, number } from '../format';
 import { rentalSummary } from '../rental-view';
-import { missingFields, readable, recordPreviewBody, starterRateCardMapping, startingMapping } from '../import-mapping';
+import { missingFields, recordPreviewBody, startingMapping } from '../import-mapping';
+import { guessedPicks, headingsAt, initialPicker, previewBody, roleFor, samplesAt, setPick, type PickerState } from '../rate-card-picker';
+import { CLIENT_AGREEMENTS, COLUMN_ROLE_LABELS, OVERNIGHT_CODE, picksProblems, PRICING_TEMPLATES, type PricingTemplate, type ColumnPick, type ColumnRole, type DayTypeRef, type RoleKind, type SheetPicks } from '@rolling-forecast/domain';
 import { FORECAST_KEYS } from '../queries';
 import { importsRoute } from '../router';
 
@@ -161,10 +163,22 @@ function NewImport({ programId, kinds }: { programId: string; kinds: ImportKind[
           </button>
         </div>
       </form>
+      {kind === 'rate_card' && (
+        <div className="templates">
+          <span>Templates, ready to fill in and upload with no mapping:</span>
+          {PRICING_TEMPLATES.map((m) => (
+            <a key={m} className="btn small" href={`/api/programs/${programId}/imports/rate-card-template?model=${m}`} download>
+              {TEMPLATE_NAMES[m]}
+            </a>
+          ))}
+        </div>
+      )}
       {send.error && <ErrorBox error={send.error} />}
     </section>
   );
 }
+
+const TEMPLATE_NAMES: Record<PricingTemplate, string> = { labor: 'Labor rates', rental: 'Rental rates', unit: 'Unit prices' };
 
 function summaryText(r: ImportSummary): string {
   if (!r.summary) return '–';
@@ -484,79 +498,245 @@ function SheetSample({ sheet, headerRow }: { sheet: SheetInfo; headerRow: number
 
 // --------------------------------------------------------- rate-card mapping
 
-function RateCardMapper({ detail, onPreview, pending }: { detail: ImportDetail; onPreview: (body: unknown) => void; pending: boolean }) {
-  const initial = useMemo(() => JSON.stringify(readable(detail.mapping ?? starterRateCardMapping(detail.sheets)), null, 2), [detail.mapping, detail.sheets]);
-  const [text, setText] = useState(initial);
-  const [parseError, setParseError] = useState('');
-  const id = useId();
-  useEffect(() => setText(initial), [initial]);
-  // Previewing stores the mapping, which comes back as the new starting text.
-  const { dirty } = useUnsavedChanges(text, { baseline: initial });
+const ROLE_ORDER: RoleKind[] = ['ignore', 'code', 'description', 'unit', 'discipline', 'price', 'dayPrice', 'period', 'dropOff', 'pickUp', 'dropOffPickUp', 'variant', 'tier'];
+/** Plain words for settings a stored mapping carries that the picker does not show. */
+const KEPT_LABELS: Record<string, string> = { codePattern: 'which codes count as items', exclude: 'codes to skip', rules: 'rules for new items', defaults: 'defaults for new items', zeroMeansNotOffered: 'zero prices count as offered' };
+/** A kept setting that changes how the sheet loads, rather than a default the API filled in. */
+const meaningful = (k: string, v: unknown) =>
+  k === 'zeroMeansNotOffered' ? v === false : k === 'rules' ? Array.isArray(v) && v.length > 0 : k === 'defaults' ? Object.entries((v ?? {}) as Record<string, unknown>).some(([f, x]) => x !== '' && !(f === 'side' && x === 'Sell')) : !!v;
 
-  function submit() {
-    try {
-      onPreview(JSON.parse(text));
-      setParseError('');
-    } catch (e) {
-      setParseError(`The mapping is not valid JSON: ${(e as Error).message}`);
-    }
+function RateCardMapper({ detail, onPreview, pending }: { detail: ImportDetail; onPreview: (body: unknown) => void; pending: boolean }) {
+  const dayTypes = useMemo(() => detail.dayTypes ?? [], [detail.dayTypes]);
+  const initial = useMemo(() => initialPicker(detail.sheets, dayTypes, detail.mapping), [detail.sheets, dayTypes, detail.mapping]);
+  const [state, setState] = useState<PickerState | null>(initial);
+  useEffect(() => setState(initial), [initial]);
+  // Previewing stores the mapping, which comes back as the new starting point.
+  const { dirty } = useUnsavedChanges(state, { baseline: initial });
+  const ids = { agreement: useId() };
+  const fromTemplate = detail.sheets.some((s) => s.template) && detail.status === 'previewed' && !dirty;
+  const [open, setOpen] = useState(!fromTemplate);
+
+  if (!state) {
+    return (
+      <section className="card" aria-label="Map columns">
+        <div className="card-head">
+          <h2>Map columns</h2>
+        </div>
+        <p className="notice">This card was last loaded with settings the column picker cannot show, so it will be read exactly as last time.</p>
+        <div className="action-bar" style={{ marginTop: 12 }}>
+          <button type="button" className="btn primary small" onClick={() => onPreview(detail.mapping)} disabled={pending}>
+            {pending ? 'Checking…' : detail.status === 'previewed' ? 'Preview again' : 'Preview changes'}
+          </button>
+          <button type="button" className="btn small" onClick={() => setState(initialPicker(detail.sheets, dayTypes, null))}>
+            Pick the columns again
+          </button>
+        </div>
+      </section>
+    );
+  }
+
+  const problems = state.sheets.flatMap((s) => picksProblems(s).map((p) => `${s.sheet}: ${p}`));
+  const loading = state.sheets.filter((s) => s.include).length;
+  const update = (i: number, s: SheetPicks) => setState({ ...state, sheets: state.sheets.map((x, j) => (j === i ? s : x)) });
+
+  if (!open) {
+    return (
+      <section className="card" aria-label="Map columns">
+        <div className="card-head">
+          <h2>Map columns</h2>
+          <button type="button" className="btn small" onClick={() => setOpen(true)}>
+            Show columns
+          </button>
+        </div>
+        <p className="notice good" role="status">
+          Read as an upload template, so no mapping was needed. Check the preview below.
+        </p>
+      </section>
+    );
   }
 
   return (
     <section className="card" aria-label="Map columns">
       <div className="card-head">
         <h2>Map columns</h2>
-        <span className="hint">{detail.mapping ? 'Started from the last rate-card import' : 'A starting point guessed from the headings. Edit it before previewing.'}</span>
+        <span className="hint">{detail.mapping ? 'Started from the last import of this card. Check each column.' : 'Guessed from the headings. Check what each column holds.'}</span>
       </div>
-      <div className="split">
-        <div>
-          <label htmlFor={id} className="form-field">
-            Mapping
-            <span className="hint">Which sheets to load, the heading row, and the code, description, unit and price columns. The rules are in docs/RATE_CARD_IMPORT.md.</span>
-          </label>
-          <textarea id={id} className="code-input" value={text} onChange={(e) => setText(e.target.value)} spellCheck={false} rows={22} aria-invalid={!!parseError || undefined} />
-          {parseError && (
-            <p className="hint risk-text" role="alert">
-              {parseError}
-            </p>
-          )}
-          <div className="action-bar" style={{ marginTop: 12 }}>
-            <button type="button" className="btn primary small" onClick={submit} disabled={pending}>
-              {pending ? 'Checking…' : detail.status === 'previewed' ? 'Preview again' : 'Preview changes'}
-            </button>
-            <button type="button" className="btn small" onClick={() => setText(initial)} disabled={text === initial}>
-              Reset
-            </button>
-            <UnsavedNote dirty={dirty} />
-          </div>
-        </div>
-        <div>
-          <h3 className="mini-head">Sheets in the file</h3>
-          <ul className="sheet-list">
-            {detail.sheets.map((s) => (
-              <li key={`${s.file}/${s.name}`}>
-                <strong>{s.name}</strong>
-                <span className="hint">
-                  {number(s.rowCount)} rows · headings on row {s.headerRow}
-                  {new Set(detail.sheets.map((x) => x.file)).size > 1 ? ` · ${s.file}` : ''}
-                </span>
-                <span className="cols">
-                  {s.columns
-                    .filter((c) => c.heading)
-                    .map((c) => (
-                      <span key={c.letter}>
-                        <span className="col-letter">{c.letter}</span> {c.heading}
-                      </span>
-                    ))}
-                </span>
-              </li>
+      <div className="form-grid" style={{ marginBottom: 12 }}>
+        <div className="form-field">
+          <label htmlFor={ids.agreement}>New client prices are</label>
+          <select id={ids.agreement} value={state.agreement} onChange={(e) => setState({ ...state, agreement: e.target.value as PickerState['agreement'] })}>
+            {CLIENT_AGREEMENTS.map((a) => (
+              <option key={a}>{a}</option>
             ))}
-          </ul>
+          </select>
         </div>
       </div>
+      <div className="picker-sheets">
+        {state.sheets.map((s, i) => {
+          const info = detail.sheets.find((x) => x.name === s.sheet && (s.file === undefined || x.file === s.file));
+          return info ? <SheetPicker key={`${s.file ?? ''}/${s.sheet}`} info={info} picks={s} dayTypes={dayTypes} many={new Set(detail.sheets.map((x) => x.file)).size > 1} onChange={(p) => update(i, p)} /> : null;
+        })}
+      </div>
+      <div className="action-bar" style={{ marginTop: 16 }}>
+        <button type="button" className="btn primary small" disabled={!!problems.length || !loading || pending} onClick={() => onPreview(previewBody(state))}>
+          {pending ? 'Checking…' : detail.status === 'previewed' ? 'Preview again' : 'Preview changes'}
+        </button>
+        <button type="button" className="btn small" onClick={() => setState(initial)} disabled={!dirty}>
+          Reset
+        </button>
+        <UnsavedNote dirty={dirty} />
+        {!loading && <span className="hint">Choose at least one sheet to load.</span>}
+      </div>
+      {!!problems.length && (
+        <ul className="hint risk-text picker-problems" role="alert">
+          {problems.map((p) => (
+            <li key={p}>{p}</li>
+          ))}
+        </ul>
+      )}
     </section>
   );
 }
+
+function SheetPicker({ info, picks, dayTypes, many, onChange }: { info: SheetInfo; picks: SheetPicks; dayTypes: DayTypeRef[]; many: boolean; onChange: (p: SheetPicks) => void }) {
+  const ids = { include: useId(), header: useId(), kind: useId(), supplier: useId(), status: useId() };
+  const headings = headingsAt(info, picks.headerRow);
+  const samples = samplesAt(info, picks.headerRow);
+  const byLetter = new Map(picks.columns.map((c) => [c.letter, c]));
+  const letters = [...new Set([...headings.map((h) => h.letter), ...picks.columns.map((c) => c.letter)])];
+  const kept = Object.entries(picks.keep ?? {}).filter(([k, v]) => KEPT_LABELS[k] && meaningful(k, v)).map(([k]) => k);
+  return (
+    <div className={`picker-sheet${picks.include ? '' : ' off'}`}>
+      <div className="picker-sheet-head">
+        <label htmlFor={ids.include} className="form-check-inline">
+          <input id={ids.include} type="checkbox" checked={picks.include} onChange={(e) => onChange({ ...picks, include: e.target.checked })} />
+          <strong>{info.name}</strong>
+        </label>
+        <span className="hint">
+          {number(info.rowCount)} rows{many ? ` · ${info.file}` : ''}
+        </span>
+        {info.template && <span className="chip good">Upload template</span>}
+      </div>
+      {picks.include && (
+        <>
+          <div className="form-grid picker-fields">
+            <div className="form-field">
+              <label htmlFor={ids.header}>Headings on row</label>
+              <input
+                id={ids.header}
+                type="number"
+                min={1}
+                value={picks.headerRow}
+                onChange={(e) => {
+                  const row = Math.max(1, Number(e.target.value) || 1);
+                  onChange({ ...guessedPicks(info, dayTypes, row, picks.file !== undefined), include: true, kind: picks.kind, supplier: picks.supplier, supplierStatus: picks.supplierStatus, ...(picks.keep ? { keep: picks.keep } : {}) });
+                }}
+              />
+            </div>
+            <div className="form-field">
+              <label htmlFor={ids.kind}>Prices on this sheet</label>
+              <select id={ids.kind} value={picks.kind} onChange={(e) => onChange({ ...picks, kind: e.target.value as SheetPicks['kind'] })}>
+                <option value="client">Client prices</option>
+                <option value="supplier">Supplier quote</option>
+              </select>
+            </div>
+            {picks.kind === 'supplier' && (
+              <>
+                <div className="form-field">
+                  <label htmlFor={ids.supplier}>Supplier</label>
+                  <input id={ids.supplier} value={picks.supplier} onChange={(e) => onChange({ ...picks, supplier: e.target.value })} aria-invalid={!picks.supplier.trim() || undefined} />
+                </div>
+                <div className="form-field">
+                  <label htmlFor={ids.status}>Quote status</label>
+                  <select id={ids.status} value={picks.supplierStatus} onChange={(e) => onChange({ ...picks, supplierStatus: e.target.value as SheetPicks['supplierStatus'] })}>
+                    <option>Quoted</option>
+                    <option>Signed</option>
+                  </select>
+                </div>
+              </>
+            )}
+          </div>
+          <div className="table-wrap">
+            <table className="data map-table picker-table">
+              <thead>
+                <tr>
+                  <th>Heading in the sheet</th>
+                  <th>Sample values</th>
+                  <th>This column is…</th>
+                </tr>
+              </thead>
+              <tbody>
+                {letters.map((l, i) => {
+                  const heading = headings.find((h) => h.letter === l)?.heading ?? '';
+                  const pick = byLetter.get(l) ?? { letter: l, role: { role: 'ignore' } as ColumnRole };
+                  const sample = samples[i] ?? [];
+                  if (!heading && !sample.length && pick.role.role === 'ignore') return null;
+                  return <PickRow key={l} letter={l} heading={heading} sample={sample} pick={pick} dayTypes={dayTypes} onChange={(role) => onChange(setPick(picks, l, role))} />;
+                })}
+              </tbody>
+            </table>
+          </div>
+          {!!kept.length && <p className="hint">Also uses from the last import: {kept.map((k) => KEPT_LABELS[k]).join(', ')}.</p>}
+        </>
+      )}
+    </div>
+  );
+}
+
+function PickRow({ letter, heading, sample, pick, dayTypes, onChange }: { letter: string; heading: string; sample: string[]; pick: ColumnPick; dayTypes: DayTypeRef[]; onChange: (r: ColumnRole) => void }) {
+  const id = useId();
+  const r = pick.role;
+  const days = [...dayTypes, { code: OVERNIGHT_CODE, name: 'Overnight' }];
+  return (
+    <tr className={r.role === 'ignore' ? 'unused' : undefined}>
+      <th scope="row">
+        <label htmlFor={id}>
+          <span className="col-letter">{letter}</span> {heading || <span className="hint">No heading</span>}
+        </label>
+      </th>
+      <td className="hint">{sample.join(', ')}</td>
+      <td>
+        <div className="pick-cell">
+          <select id={id} className="field" value={r.role} onChange={(e) => onChange(roleFor(e.target.value as RoleKind, heading, dayTypes))}>
+            {ROLE_ORDER.map((k) => (
+              <option key={k} value={k}>
+                {COLUMN_ROLE_LABELS[k]}
+              </option>
+            ))}
+          </select>
+          {r.role === 'period' && (
+            <span className="pick-extra">
+              <input className="field field-sm" aria-label={`Hire period name for column ${letter}`} value={r.name} onChange={(e) => onChange({ ...r, name: e.target.value })} />
+              <input className="field field-xs" type="number" min={1} max={366} aria-label={`Days in the hire period for column ${letter}`} value={r.days} onChange={(e) => onChange({ ...r, days: Math.max(1, Math.round(Number(e.target.value) || 1)) })} />
+              <span className="hint">days</span>
+            </span>
+          )}
+          {r.role === 'variant' && (
+            <span className="pick-extra">
+              <input className="field field-sm" aria-label={`Variant name for column ${letter}`} placeholder="Name" value={r.name} onChange={(e) => onChange({ ...r, name: e.target.value })} />
+              <input className="field field-xs" aria-label={`Code suffix for column ${letter}`} placeholder="-SUFFIX" value={r.suffix} onChange={(e) => onChange({ ...r, suffix: e.target.value })} />
+            </span>
+          )}
+          {r.role === 'dayPrice' && (
+            <span className="pick-extra" role="group" aria-label={`Days for column ${letter}`}>
+              {days.map((d) => (
+                <label key={d.code} className="form-check-inline">
+                  <input
+                    type="checkbox"
+                    checked={r.dayTypes.includes(d.code)}
+                    onChange={(e) => onChange({ ...r, dayTypes: e.target.checked ? [...r.dayTypes, d.code] : r.dayTypes.filter((x) => x !== d.code) })}
+                  />
+                  {d.name}
+                </label>
+              ))}
+            </span>
+          )}
+        </div>
+      </td>
+    </tr>
+  );
+}
+
 
 // ------------------------------------------------------------------- preview
 

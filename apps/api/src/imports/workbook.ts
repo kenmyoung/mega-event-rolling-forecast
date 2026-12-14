@@ -77,6 +77,8 @@ export async function readWorkbook(buffer: Buffer, file: string): Promise<Sheet[
   return sheets;
 }
 
+const TOP_ROWS = 15;
+
 /** Headings and a few sample rows per sheet, so a person can map columns. */
 export function describeSheets(sheets: Sheet[], sampleRows = 5) {
   return sheets.map((s) => {
@@ -89,6 +91,8 @@ export function describeSheets(sheets: Sheet[], sampleRows = 5) {
       headerRow,
       columns: header.map((h, i) => ({ letter: columnLetter(i), heading: h === null ? '' : String(h) })),
       sample: s.rows.slice(headerRow, headerRow + sampleRows),
+      /** The first rows as they are, so headings can be read from another row than the guess. */
+      top: s.rows.slice(0, TOP_ROWS),
     };
   });
 }

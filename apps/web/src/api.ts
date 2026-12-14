@@ -652,6 +652,10 @@ export interface SheetInfo {
   headerRow: number;
   columns: { letter: string; heading: string }[];
   sample: Cell[][];
+  /** The first rows of the sheet as they are. */
+  top?: Cell[][];
+  /** Laid out as a rate-card upload template (rate cards only). */
+  template?: boolean;
 }
 
 export interface RecordField {
@@ -690,6 +694,8 @@ export interface ImportDetail extends ImportSummary {
   clientRates?: { code: string; rate: number; mode: 'active' | 'proposed'; from: number | null; dayPrices?: Record<string, number>; rental?: RentalTerms }[];
   supplierRates?: { supplier: string; code: string; rate: number; status: string; replaces: number; dayPrices?: Record<string, number>; rental?: RentalTerms }[];
   newSuppliers?: string[];
+  /** The program's day types, for rate-card price columns. */
+  dayTypes?: { code: string; name: string }[];
 }
 
 // ---- Commitments, purchase orders and invoices ----

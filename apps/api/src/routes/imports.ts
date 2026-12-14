@@ -5,15 +5,21 @@
 // current data so a stale preview cannot be applied.
 
 import { createHash } from 'node:crypto';
-import { and, desc, eq, inArray, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import {
   can,
   importCommitSchema,
+  PRICING_TEMPLATES,
   rateCardMappingSchema,
+  readTemplateSheet,
+  sheetMappingFromPicks,
+  suggestColumns,
   RECORD_IMPORT_KINDS,
   recordImportMappingSchema,
   type Capability,
+  type DayTypeRef,
+  type PricingTemplate,
   type Principal,
   type RateCardMapping,
   type RecordImportMapping,
@@ -21,7 +27,9 @@ import {
 import { audit } from '../audit.js';
 import { principalFor } from '../auth.js';
 import type { Db } from '../db/client.js';
-import { imports } from '../db/schema.js';
+import { catalogItems, imports, programs } from '../db/schema.js';
+import { readDayRates } from '../rates/day-rates.js';
+import { rateCardTemplate, templateFileName } from '../imports/rate-card-template.js';
 import { conflict, forbidden, HttpError, notFound } from '../http.js';
 import { applyPlan, currentRates } from '../imports/apply.js';
 import { readCsv } from '../imports/csv.js';
@@ -152,6 +160,51 @@ export function importRoutes(app: FastifyInstance, db: Db) {
     return ok ? { ...previous, sheets: mapped } : null;
   }
 
+  /** The program's day types, which name the day-price columns of labor cards. */
+  async function dayTypesOf(programId: string): Promise<DayTypeRef[]> {
+    return ((await readDayRates(db, programId))?.dayTypes ?? []).map((d) => ({ code: d.code, name: d.name }));
+  }
+
+  /** Sheets as the column picker shows them, each marked when it is laid out as an upload template. */
+  const sheetsFor = (sheets: Sheet[], dayTypes: DayTypeRef[]) =>
+    describeSheets(sheets).map((d, i) => ({ ...d, template: !!readTemplateSheet(sheets[i]!, dayTypes) }));
+
+  /**
+   * The mapping for a file laid out as upload templates: every template sheet,
+   * as long as no other sheet looks like a card that needs mapping by hand.
+   */
+  function templateMapping(sheets: Sheet[], dayTypes: DayTypeRef[]): RateCardMapping | null {
+    const picks = sheets.map((s) => readTemplateSheet(s, dayTypes));
+    if (!picks.some(Boolean)) return null;
+    const described = describeSheets(sheets);
+    const other = sheets.some((_, i) => !picks[i] && suggestColumns(described[i]!.columns, dayTypes).some((c) => c.role.role === 'code'));
+    if (other) return null;
+    const manyFiles = new Set(sheets.map((s) => s.file)).size > 1;
+    const parsed = rateCardMappingSchema.safeParse({
+      sheets: picks.filter((p) => p !== null).map((p) => sheetMappingFromPicks({ ...p, file: manyFiles ? p.file : undefined })),
+    });
+    return parsed.success ? parsed.data : null;
+  }
+
+  /** A blank upload template for one pricing model, built from the program's day types, units and disciplines. */
+  app.get('/programs/:programId/imports/rate-card-template', async (req, reply) => {
+    const { programId } = req.params as { programId: string };
+    await manager(req, programId, 'rate_card');
+    const model = String((req.query as { model?: string }).model ?? '');
+    if (!(PRICING_TEMPLATES as readonly string[]).includes(model)) throw new HttpError(400, `Give model as one of ${PRICING_TEMPLATES.join(', ')}`);
+    const [program] = await db.select({ name: programs.name }).from(programs).where(eq(programs.id, programId));
+    const items = await db.select({ unit: catalogItems.unit, discipline: catalogItems.discipline }).from(catalogItems).where(and(eq(catalogItems.programId, programId), isNull(catalogItems.deletedAt)));
+    const distinct = (xs: string[]) => [...new Set(xs.map((x) => x.trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+    const file = await rateCardTemplate(model as PricingTemplate, {
+      programName: program?.name ?? '',
+      dayTypes: await dayTypesOf(programId),
+      units: distinct(items.map((i) => i.unit)),
+      disciplines: distinct(items.map((i) => i.discipline)),
+    });
+    reply.header('Content-Type', XLSX).header('Content-Disposition', `attachment; filename="${templateFileName(model as PricingTemplate)}"`);
+    return reply.send(file);
+  });
+
   /** Upload a rate card. Body: the .xlsx file. Query: fileName. */
   app.post('/programs/:programId/imports/rate-card', { bodyLimit: MAX_BYTES }, async (req, reply) => {
     const { programId } = req.params as { programId: string };
@@ -159,13 +212,17 @@ export function importRoutes(app: FastifyInstance, db: Db) {
     const body = req.body;
     const fileName = String((req.query as { fileName?: string }).fileName ?? 'rate-card.xlsx').slice(0, 255);
     const sheets = await readUpload(body, fileName, req.headers['content-type'], false);
+    const dayTypes = await dayTypesOf(programId);
+    // A filled-in template needs no mapping: go straight to the preview.
+    const fromTemplate = templateMapping(sheets, dayTypes);
+    const planned = fromTemplate ? { mapping: fromTemplate, plan: planRateCard(sheets, fromTemplate, await currentRates(db, programId)), status: 'previewed' } : { status: 'uploaded' };
     const [row] = await db
       .insert(imports)
-      .values({ programId, kind: 'rate_card', fileName, sha256: createHash('sha256').update(body as Buffer).digest('hex'), status: 'uploaded', sheets, createdBy: who.userId, updatedBy: who.userId })
+      .values({ programId, kind: 'rate_card', fileName, sha256: createHash('sha256').update(body as Buffer).digest('hex'), sheets, ...planned, createdBy: who.userId, updatedBy: who.userId })
       .returning();
 
     reply.status(201);
-    return { ...summaryOf(row!), sheets: describeSheets(sheets), suggestedMapping: await suggestMapping(programId, sheets) };
+    return { ...(row!.plan ? previewOf(row!) : summaryOf(row!)), sheets: sheetsFor(sheets, dayTypes), dayTypes, suggestedMapping: fromTemplate ?? (await suggestMapping(programId, sheets)) };
   });
 
   /**
@@ -206,7 +263,8 @@ export function importRoutes(app: FastifyInstance, db: Db) {
       .set({ sheets, fileName: files.join(' + ').slice(0, 1000), sha256: hash, plan: null, status: 'uploaded', version: sql`${imports.version} + 1`, updatedAt: new Date(), updatedBy: who.userId })
       .where(eq(imports.id, importId))
       .returning();
-    return { ...summaryOf(after!), sheets: describeSheets(sheets), suggestedMapping: await suggestMapping(programId, sheets) };
+    const dayTypes = await dayTypesOf(programId);
+    return { ...summaryOf(after!), sheets: sheetsFor(sheets, dayTypes), dayTypes, suggestedMapping: templateMapping(sheets, dayTypes) ?? (await suggestMapping(programId, sheets)) };
   });
 
   app.get('/programs/:programId/imports', async (req) => {
@@ -224,13 +282,13 @@ export function importRoutes(app: FastifyInstance, db: Db) {
     const sheets = row.sheets as Sheet[];
     // Enough to resume work on an import: its sheets, the fields a record kind
     // understands, and the mapping last used or the one suggested from history.
-    const mapping = row.mapping ?? (row.status === 'uploaded' ? (isRecordKind(row.kind) ? await suggestRecordMapping(programId, row.kind, sheets) : await suggestMapping(programId, sheets)) : null);
-    return {
-      ...(row.plan ? previewOf(row) : summaryOf(row)),
-      mapping,
-      sheets: describeSheets(sheets),
-      ...(isRecordKind(row.kind) ? { fields: recordFields(row.kind) } : {}),
-    };
+    if (isRecordKind(row.kind)) {
+      const mapping = row.mapping ?? (row.status === 'uploaded' ? await suggestRecordMapping(programId, row.kind, sheets) : null);
+      return { ...(row.plan ? previewOf(row) : summaryOf(row)), mapping, sheets: describeSheets(sheets), fields: recordFields(row.kind) };
+    }
+    const dayTypes = await dayTypesOf(programId);
+    const mapping = row.mapping ?? (row.status === 'uploaded' ? (templateMapping(sheets, dayTypes) ?? (await suggestMapping(programId, sheets))) : null);
+    return { ...(row.plan ? previewOf(row) : summaryOf(row)), mapping, sheets: sheetsFor(sheets, dayTypes), dayTypes };
   });
 
   /** Plans an import against the current data. */
