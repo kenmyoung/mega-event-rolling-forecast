@@ -9,6 +9,7 @@ or behaviour and PATCH for fixes.
 
 ## Unreleased
 
+- Fix: updating to the pricing-models release left existing databases without the new columns, so screens said "The database is not up to date" even after `pnpm db:migrate`. `pnpm db:migrate` (or `pnpm dev`) now applies it.
 - Rate cards: each item now has a **Pricing** model: Labor, Rental or Unit. The item shows only the setup its model needs, so **Day prices** appear on Labor items only and no longer on vehicles or materials. Filter the catalog by pricing. Change it from Edit on the item.
 - **Rental rates** for vehicles, plant and equipment: a client rate or supplier quote can list any number of hire periods as the card has them (for example a day, a week and four weeks), plus drop-off and pick-up per unit and its own minimum hire. Each unit's hire is priced at the cheapest mix of periods, on the client and supplier side separately. The item shows the client card beside each supplier quote; enter a client rate in one form (**Save and use now** or **Save as proposal**) and edit a quote in place. The line trace shows the periods used and the charges.
 - Imports: a rate-card mapping can load a column as a rental period (`period`) or as the drop-off or pick-up charge (`charge`). See docs/RATE_CARD_IMPORT.md.
