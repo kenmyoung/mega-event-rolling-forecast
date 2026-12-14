@@ -517,3 +517,4 @@ tr.clickable.open td.pin { background: var(--blue-50); }
 .save-summary ul { margin: 4px 0 0; padding-left: 18px; }
 .error-text { color: var(--risk); margin: 0; }
 .item-editor .rental-grid { grid-template-columns: repeat(auto-fill, minmax(440px, 1fr)); }
+.new-item-fields { margin: 4px 0 16px; }
