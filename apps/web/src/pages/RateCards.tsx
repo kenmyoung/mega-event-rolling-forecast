@@ -18,7 +18,7 @@ import { ratesRoute, type RatesTab } from '../router';
 
 const AGREEMENT_CHIP: Record<string, string> = { Agreed: 'good', Submitted: 'blue', Proposed: '', None: 'risk' };
 const STATUS_CHIP: Record<string, string> = { Signed: 'good', Quoted: 'blue', Expired: '' };
-const RATE_KEYS = ['catalog', 'supplier-rates', 'rate-changes', 'client-rate-history', ...FORECAST_KEYS];
+const RATE_KEYS = ['catalog', 'supplier-rates', 'rate-changes', 'client-rate-history', 'team', 'team-staffing', ...FORECAST_KEYS];
 
 function useRefresh() {
   const qc = useQueryClient();
@@ -322,7 +322,7 @@ function ItemForm({ item, onDone }: { item?: CatalogItem; onDone: () => void }) 
   const save = useMutation({
     mutationFn: async () => {
       const body = { description: f.description.trim(), discipline: f.discipline.trim(), unit: f.unit.trim(), side: f.side, minHireDays: Number(f.minHireDays) || 0, ...(can('costs.view') ? { fallbackMarginKey: f.fallbackMarginKey.trim() } : {}) };
-      if (item) return api(`/programs/${programId}/catalog/${item.id}`, { method: 'PATCH', body: { ...body, version: item.version } });
+      if (item) return api(`/programs/${programId}/catalog/${item.id}`, { method: 'PATCH', body: { ...body, ...(recoding ? { code: f.code.trim() } : {}), version: item.version } });
       const created = await api<{ id: string }>(`/programs/${programId}/catalog`, { method: 'POST', body: { ...body, code: f.code.trim() } });
       // A first rate for a new item is a proposal, adopted like any other.
       if (f.rate.trim() && f.side !== 'Cost') await api(`/programs/${programId}/client-rates/proposals`, { method: 'POST', body: { items: [{ itemId: created.id, rate: Number(f.rate) }], note: 'First rate for a new item' } });
@@ -335,7 +335,8 @@ function ItemForm({ item, onDone }: { item?: CatalogItem; onDone: () => void }) 
   });
   const set = (k: keyof typeof f) => (e: { target: { value: string } }) => setF({ ...f, [k]: e.target.value });
   const { dirty } = useUnsavedChanges(f);
-  const valid = (item || f.code.trim()) && f.unit.trim() && (!f.rate.trim() || Number(f.rate) >= 0);
+  const recoding = !!item && !!f.code.trim() && f.code.trim() !== item.code;
+  const valid = f.code.trim() && f.unit.trim() && (!f.rate.trim() || Number(f.rate) >= 0);
   return (
     <form
       className="inline-form"
@@ -346,7 +347,7 @@ function ItemForm({ item, onDone }: { item?: CatalogItem; onDone: () => void }) 
       }}
     >
       <div className="form-grid">
-        {!item && <F label="Code">{(id) => <input id={id} value={f.code} onChange={set('code')} required maxLength={64} />}</F>}
+        <F label="Code">{(id) => <input id={id} value={f.code} onChange={set('code')} required maxLength={64} />}</F>
         <F label="Description" wide>
           {(id) => <input id={id} value={f.description} onChange={set('description')} maxLength={500} />}
         </F>
@@ -365,6 +366,11 @@ function ItemForm({ item, onDone }: { item?: CatalogItem; onDone: () => void }) 
         {can('costs.view') && <F label="Fallback margin key">{(id) => <input id={id} value={f.fallbackMarginKey} onChange={set('fallbackMarginKey')} maxLength={64} placeholder="Assumption key" />}</F>}
         {!item && f.side !== 'Cost' && <F label="Client rate (proposed)">{(id) => <input id={id} inputMode="decimal" value={f.rate} onChange={set('rate')} placeholder="Optional" />}</F>}
       </div>
+      {recoding && (
+        <p className="muted" role="note">
+          Changing the code from {item.code} to {f.code.trim()} also changes it on every forecast line quantity and Team plan position that uses this item. Snapshots keep the old code.
+        </p>
+      )}
       {save.error && <ErrorBox error={save.error} />}
       <div className="action-bar" style={{ marginTop: 12 }}>
         <button type="submit" className="btn primary small" disabled={!valid || save.isPending}>

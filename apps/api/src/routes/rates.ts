@@ -25,7 +25,7 @@ import { SUPPLIER_TIERS, type ResolvedItem, type ResolvedMix } from '@rolling-fo
 import { audit, businessFields } from '../audit.js';
 import { principalFor } from '../auth.js';
 import type { Db } from '../db/client.js';
-import { catalogItems, clientRates, mixComponents, mixProfiles, rateChanges, recipes, supplierRates, suppliers } from '../db/schema.js';
+import { catalogItems, clientRates, mixComponents, mixProfiles, quantityRows, rateChanges, recipes, supplierRates, suppliers, teamPositions } from '../db/schema.js';
 import { conflict, forbidden, HttpError, notFound } from '../http.js';
 import { resolveProgramRates } from '../rates/book.js';
 
@@ -134,14 +134,15 @@ export function rateRoutes(app: FastifyInstance, db: Db) {
     const { version, ...changes } = catalogItemUpdateSchema.parse(req.body);
     return db.transaction(async (tx) => {
       const before = await liveItem(tx as Db, programId, itemId);
+      const recoded = changes.code !== undefined && changes.code !== before.code ? await recode(tx as Db, programId, before.code, changes.code, who.userId) : undefined;
       const [after] = await tx
         .update(catalogItems)
         .set({ ...changes, version: sql`${catalogItems.version} + 1`, updatedAt: new Date(), updatedBy: who.userId })
         .where(and(eq(catalogItems.id, itemId), eq(catalogItems.version, version)))
         .returning();
       if (!after) throw stale('item');
-      await audit(tx as Db, { programId, actorId: who.userId, entity: 'catalog_item', entityId: itemId, action: 'update', before: businessFields(before), after: businessFields(after) });
-      return { id: after.id, code: after.code, version: after.version };
+      await audit(tx as Db, { programId, actorId: who.userId, entity: 'catalog_item', entityId: itemId, action: 'update', before: businessFields(before), after: { ...businessFields(after), ...(recoded ? { recoded } : {}) } });
+      return { id: after.id, code: after.code, version: after.version, ...(recoded ? { recoded } : {}) };
     });
   });
 
@@ -443,6 +444,33 @@ export function rateRoutes(app: FastifyInstance, db: Db) {
 }
 
 // ------------------------------------------------------------------ helpers
+
+/**
+ * Gives an item a new code. Quantity rows, team positions and variants refer to
+ * the item by its code, so their live rows move with it; snapshots keep the old one.
+ */
+async function recode(db: Db, programId: string, from: string, to: string, userId: string) {
+  const [item] = await db.select({ id: catalogItems.id }).from(catalogItems).where(and(eq(catalogItems.programId, programId), eq(catalogItems.code, to), isNull(catalogItems.deletedAt)));
+  const [mix] = await db.select({ id: mixProfiles.id }).from(mixProfiles).where(and(eq(mixProfiles.programId, programId), eq(mixProfiles.code, to), isNull(mixProfiles.deletedAt)));
+  if (item || mix) throw conflict(`The code ${to} is already used by ${item ? 'another item' : 'a mix'}`);
+  const touched = { version: sql`version + 1`, updatedAt: new Date(), updatedBy: userId };
+  const rows = await db
+    .update(quantityRows)
+    .set({ code: to, ...touched })
+    .where(and(eq(quantityRows.programId, programId), eq(quantityRows.code, from), isNull(quantityRows.deletedAt)))
+    .returning({ id: quantityRows.id });
+  const positions = await db
+    .update(teamPositions)
+    .set({ roleCode: to, ...touched })
+    .where(and(eq(teamPositions.programId, programId), eq(teamPositions.roleCode, from), isNull(teamPositions.deletedAt)))
+    .returning({ id: teamPositions.id });
+  const variants = await db
+    .update(catalogItems)
+    .set({ parentCode: to, ...touched })
+    .where(and(eq(catalogItems.programId, programId), eq(catalogItems.parentCode, from), isNull(catalogItems.deletedAt)))
+    .returning({ id: catalogItems.id });
+  return { from, to, quantityRows: rows.length, teamPositions: positions.length, variants: variants.length };
+}
 
 async function liveItem(db: Db, programId: string, itemId: string) {
   const [row] = await db.select().from(catalogItems).where(and(eq(catalogItems.id, itemId), eq(catalogItems.programId, programId), isNull(catalogItems.deletedAt)));

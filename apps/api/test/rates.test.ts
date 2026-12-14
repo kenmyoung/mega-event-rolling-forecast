@@ -189,3 +189,33 @@ describe.each(cases)('reference rates through the database: %s', (name) => {
     }
   });
 });
+
+describe('changing an item code', () => {
+  it('carries the new code to quantity rows and team positions, and refuses a code in use', async () => {
+    const director = await ctx.as('director@example.com');
+    const finance = await ctx.as('finance@example.com');
+    const created = await director('POST', url('/team/positions'), {
+      code: 'R-001', area: 'Central', title: 'Supervisor', employment: 'Employee', roleCode: 'LAB-SUP', tier: 'Approved',
+      annualSalary: 100_000, weeks: { '2029-06-04': 1 },
+    });
+    expect(created.statusCode).toBe(201);
+    const count = async (sql: string) => Number(((await ctx.client.query(sql)).rows[0] as { n: number }).n);
+    const rowsBefore = await count(`select count(*)::int as n from quantity_rows where code = 'LAB-SUP' and deleted_at is null`);
+    expect(rowsBefore).toBeGreaterThan(0);
+    const cockpitBefore = (await finance('GET', url('/cockpit'))).json();
+
+    const item = byCode((await finance('GET', url('/catalog'))).json()).get('LAB-SUP');
+    expect((await finance('PATCH', url(`/catalog/${item.id}`), { code: 'PRN-001', version: item.version })).statusCode).toBe(409);
+    const res = await finance('PATCH', url(`/catalog/${item.id}`), { code: 'LAB-SUP-2', version: item.version });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toMatchObject({ code: 'LAB-SUP-2', recoded: { from: 'LAB-SUP', to: 'LAB-SUP-2', quantityRows: rowsBefore, teamPositions: 1 } });
+
+    expect(await count(`select count(*)::int as n from quantity_rows where code = 'LAB-SUP' and deleted_at is null`)).toBe(0);
+    expect(await count(`select count(*)::int as n from quantity_rows where code = 'LAB-SUP-2' and deleted_at is null`)).toBe(rowsBefore);
+    const positions = (await director('GET', url('/team'))).json().positions;
+    expect(positions.find((p: any) => p.code === 'R-001').roleCode).toBe('LAB-SUP-2');
+    const cockpitAfter = (await finance('GET', url('/cockpit'))).json();
+    expect(cockpitAfter.atCompletion).toEqual(cockpitBefore.atCompletion);
+    expect(cockpitBefore.atCompletion).toBeTruthy();
+  });
+});
