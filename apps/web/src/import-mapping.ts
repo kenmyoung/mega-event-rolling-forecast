@@ -102,7 +102,7 @@ export function starterRateCardMapping(sheets: SheetInfo[]) {
 }
 
 /** Keys in the order a person reads a mapping; stored mappings come back with keys reordered. */
-const KEY_ORDER = ['agreement', 'onDuplicate', 'roundTo', 'note', 'file', 'sheet', 'label', 'headerRow', 'kind', 'supplier', 'supplierStatus', 'columns', 'code', 'description', 'unit', 'discipline', 'share', 'tier', 'rates', 'column', 'suffix', 'variant', 'orColumn', 'onlyIfDifferent', 'codePattern', 'exclude', 'zeroMeansNotOffered', 'defaults', 'rules', 'sheets'];
+const KEY_ORDER = ['agreement', 'onDuplicate', 'roundTo', 'note', 'file', 'sheet', 'label', 'headerRow', 'kind', 'supplier', 'supplierStatus', 'columns', 'code', 'description', 'unit', 'discipline', 'share', 'tier', 'rates', 'column', 'suffix', 'variant', 'orColumn', 'onlyIfDifferent', 'dayTypes', 'codePattern', 'exclude', 'zeroMeansNotOffered', 'defaults', 'rules', 'sheets'];
 
 export function readable(v: unknown): unknown {
   if (Array.isArray(v)) return v.map(readable);

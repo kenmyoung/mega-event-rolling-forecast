@@ -11,8 +11,13 @@ export interface CurrentRates {
   activeClient: Map<string, number>;
   proposedClient: Map<string, number>;
   /** Live, non-expired supplier rates keyed by "supplier|code". */
-  supplierRates: Map<string, { id: string; rate: number; status: string; share: number }[]>;
+  supplierRates: Map<string, { id: string; rate: number; status: string; share: number; dayPrices?: Record<string, number> }[]>;
   suppliers: Set<string>;
+  /** Day prices on the Active and Proposed client rates, by code. */
+  activeClientDays?: Map<string, Record<string, number>>;
+  proposedClientDays?: Map<string, Record<string, number>>;
+  /** The program's day type codes; a mapping can load prices for these and 'overnight'. */
+  dayTypeCodes?: Set<string>;
 }
 
 export type LogLevel = 'info' | 'warning' | 'error';
@@ -60,6 +65,8 @@ export interface PlannedClientRate {
   from: number | null;
   /** An open proposal this replaces. */
   replacesProposal: number | null;
+  /** Prices by day type or overnight, from the mapping's day-type columns. */
+  dayPrices?: Record<string, number>;
 }
 
 export interface PlannedSupplierRate {
@@ -70,6 +77,7 @@ export interface PlannedSupplierRate {
   share: number;
   /** Existing rows from the same supplier for the item, to mark Expired. */
   replaces: string[];
+  dayPrices?: Record<string, number>;
 }
 
 export interface RateCardPlan {
@@ -85,6 +93,8 @@ export interface RateCardPlan {
     proposedRates: number;
     unchanged: number;
     supplierRates: number;
+    /** Rates loaded with day-type or overnight prices. */
+    dayPriced: number;
     noBids: number;
     duplicates: number;
     conflicts: number;
@@ -108,6 +118,12 @@ export function readPrice(v: Cell | undefined): { kind: 'number'; value: number 
 }
 
 const same = (a: number, b: number) => Math.abs(a - b) < 1e-9;
+const sameDays = (a: Record<string, number> | undefined, b: Record<string, number> | undefined) => {
+  const ka = Object.keys(a ?? {});
+  const kb = Object.keys(b ?? {});
+  return ka.length === kb.length && ka.every((k) => b?.[k] !== undefined && same(a![k]!, b[k]!));
+};
+const OVERNIGHT = 'overnight';
 const fmt = (n: number) => String(Math.round(n * 1e6) / 1e6);
 
 export function planRateCard(sheets: Sheet[], mapping: RateCardMapping, current: CurrentRates): RateCardPlan {
@@ -136,6 +152,15 @@ export function planRateCard(sheets: Sheet[], mapping: RateCardMapping, current:
     const cDisc = col(m.columns.discipline);
     const cShare = col(m.columns.share);
     const cTier = col(m.columns.tier);
+    // Day-type columns must name the program's day types (or overnight).
+    const unknownDayTypes = new Set<string>();
+    for (const spec of m.rates) {
+      for (const k of spec.dayTypes ?? []) {
+        if (k === OVERNIGHT || current.dayTypeCodes?.has(k)) continue;
+        if (!unknownDayTypes.has(k)) log.push({ level: 'error', type: 'mapping', sheet: label, row: null, code: '', message: `Column ${spec.column} is mapped to day type '${k}', which is not set up in Program setup – not loaded` });
+        unknownDayTypes.add(k);
+      }
+    }
     /** Codes seen in this sheet: final code → price and description. */
     const inSheet = new Map<string, { rate: number; description: string }>();
 
@@ -195,12 +220,36 @@ export function planRateCard(sheets: Sheet[], mapping: RateCardMapping, current:
         }
         return p;
       });
-      const mainIndex = m.rates.findIndex((r) => r.suffix === '');
+      const mainIndex = m.rates.findIndex((r) => r.suffix === '' && !r.dayTypes?.length);
       const mainPrice = mainIndex >= 0 ? prices[mainIndex]!.price : ({ kind: 'empty' } as const);
+      const round = (v: number) => (mapping.roundTo === undefined ? v : Math.round(v * 10 ** mapping.roundTo) / 10 ** mapping.roundTo);
+
+      // Day-type columns: prices for the main item by day type, not variant items.
+      const dayPrices: Record<string, number> = {};
+      for (const [i, spec] of m.rates.entries()) {
+        if (!spec.dayTypes?.length || consumed.has(spec.column.toUpperCase())) continue;
+        const { price } = prices[i]!;
+        if (price.kind === 'other') {
+          log.push({ level: 'warning', type: 'no_bid', sheet: label, row: rowNo, code, message: `No price: ${code} (${label}) ${spec.variant || spec.dayTypes.join('/')} – value '${price.raw}' – base price used on those days` });
+          continue;
+        }
+        if (price.kind !== 'number' || price.value < 0) continue;
+        if (spec.onlyIfDifferent && mainPrice.kind === 'number' && same(mainPrice.value, price.value)) continue;
+        for (const k of spec.dayTypes) if (!unknownDayTypes.has(k)) dayPrices[k] = round(price.value);
+      }
+      const hasDays = Object.keys(dayPrices).length > 0;
+      // A mapping with no day-type columns leaves an item's day prices as they are.
+      const mapsDays = m.rates.some((r) => r.dayTypes?.length);
+      if (hasDays && mainPrice.kind !== 'number') {
+        log.push({ level: 'warning', type: 'invalid', sheet: label, row: rowNo, code, message: `${code} has day-type prices but no base price – not loaded` });
+      }
 
       for (const [i, spec] of m.rates.entries()) {
         let finalCode = code + spec.suffix;
+        if (spec.dayTypes?.length) continue;
         if (consumed.has(spec.column.toUpperCase())) continue;
+        const days = i === mainIndex && hasDays ? dayPrices : undefined;
+        const nonEmpty = (d: Record<string, number> | undefined) => (d && Object.keys(d).length ? d : undefined);
         const { price, tiers } = prices[i]!;
         if (price.kind === 'empty') continue;
         if (price.kind === 'other') {
@@ -212,7 +261,7 @@ export function planRateCard(sheets: Sheet[], mapping: RateCardMapping, current:
           continue;
         }
         if (spec.onlyIfDifferent && spec.suffix !== '' && mainPrice.kind === 'number' && same(mainPrice.value, price.value)) continue;
-        const rate = mapping.roundTo === undefined ? price.value : Math.round(price.value * 10 ** mapping.roundTo) / 10 ** mapping.roundTo;
+        const rate = round(price.value);
         if (new Set(tiers.map((t) => t.split(' = ').pop())).size > 1) {
           log.push({ level: 'info', type: 'tiers', sheet: label, row: rowNo, code: finalCode, message: `Volume tiers on ${finalCode}: ${tiers.join('; ')} – first tier loaded` });
         }
@@ -244,12 +293,12 @@ export function planRateCard(sheets: Sheet[], mapping: RateCardMapping, current:
           const share = cShare >= 0 ? readPrice(row[cShare]) : { kind: 'empty' as const };
           const shareValue = share.kind === 'number' ? (share.value > 1 ? share.value / 100 : share.value) : 1;
           const existing = current.supplierRates.get(`${m.supplier}|${finalCode}`) ?? [];
-          if (existing.length === 1 && same(existing[0]!.rate, rate) && existing[0]!.status === m.supplierStatus && same(existing[0]!.share, shareValue)) {
+          if (existing.length === 1 && same(existing[0]!.rate, rate) && existing[0]!.status === m.supplierStatus && same(existing[0]!.share, shareValue) && (!mapsDays || sameDays(existing[0]!.dayPrices, days))) {
             unchanged++;
             continue;
           }
           if (!current.suppliers.has(m.supplier)) newSuppliers.add(m.supplier);
-          supplierRates.push({ supplier: m.supplier, code: finalCode, rate, status: m.supplierStatus, share: shareValue, replaces: existing.map((e) => e.id) });
+          supplierRates.push({ supplier: m.supplier, code: finalCode, rate, status: m.supplierStatus, share: shareValue, replaces: existing.map((e) => e.id), ...(mapsDays ? (days ? { dayPrices: days } : {}) : nonEmpty(existing[0]?.dayPrices) ? { dayPrices: existing[0]!.dayPrices! } : {}) });
           continue;
         }
 
@@ -292,9 +341,12 @@ export function planRateCard(sheets: Sheet[], mapping: RateCardMapping, current:
         }
         const active = current.activeClient.get(finalCode);
         const proposed = current.proposedClient.get(finalCode);
-        if (active === undefined) clientRates.set(finalCode, { code: finalCode, rate, mode: 'active', from: null, replacesProposal: null });
-        else if (same(active, rate) || (proposed !== undefined && same(proposed, rate))) unchanged++;
-        else clientRates.set(finalCode, { code: finalCode, rate, mode: 'proposed', from: active, replacesProposal: proposed ?? null });
+        const kept = nonEmpty(current.activeClientDays?.get(finalCode));
+        const withDays = mapsDays ? (days ? { dayPrices: days } : {}) : kept ? { dayPrices: kept } : {};
+        const matches = (price: number | undefined, days_?: Map<string, Record<string, number>>) => price !== undefined && same(price, rate) && (!mapsDays || sameDays(days_?.get(finalCode), days));
+        if (active === undefined) clientRates.set(finalCode, { code: finalCode, rate, mode: 'active', from: null, replacesProposal: null, ...withDays });
+        else if (matches(active, current.activeClientDays) || matches(proposed, current.proposedClientDays)) unchanged++;
+        else clientRates.set(finalCode, { code: finalCode, rate, mode: 'proposed', from: active, replacesProposal: proposed ?? null, ...withDays });
       }
     }
   }
@@ -314,6 +366,7 @@ export function planRateCard(sheets: Sheet[], mapping: RateCardMapping, current:
       proposedRates: rates.filter((r) => r.mode === 'proposed').length,
       unchanged,
       supplierRates: supplierRates.length,
+      dayPriced: rates.filter((r) => r.dayPrices).length + supplierRates.filter((r) => r.dayPrices).length,
       noBids: count('no_bid'),
       duplicates: count('duplicate_code'),
       conflicts: count('conflict'),

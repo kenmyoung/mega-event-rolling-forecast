@@ -455,3 +455,17 @@ tr.clickable.open td.pin { background: var(--blue-50); }
 .details-box > .kv { display: flex; flex-direction: column; gap: 2px; }
 .details-box > .btn { margin-left: auto; }
 .details-box.editing { flex-direction: column; align-items: stretch; }
+
+/* Day types: weekday checkboxes, holiday markers and day prices */
+.day-types-table th.center, .day-types-table td.center { text-align: center; }
+.day-types-table input.field { width: 140px; }
+.day-types-table input.field.mono { width: 76px; }
+.day-types-table select.field { width: 150px; }
+.day-types-table td, .day-types-table th { padding-left: 6px; padding-right: 6px; }
+.day-warn { color: var(--amber-ink); }
+.shift-select { margin-top: 4px; font-size: 12px; min-height: 28px; padding: 2px 6px; }
+.day-mix { margin-top: 6px; font-size: 12px; }
+.day-mix td { padding: 2px 6px; }
+.dp-day.hol, .dp-cell.hol { background: #f6e9e2; }
+.dp-day.hol strong { color: var(--risk-ink); }
+.dp-cell.hol .dp-input { background: #fbf2ed; }

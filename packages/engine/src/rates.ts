@@ -13,6 +13,7 @@ import type {
   SupplierBasis,
   SupplierRate,
 } from './types.js';
+import { dayTypesActive, OVERNIGHT, priceKeys, type DayRateSettings } from './daytypes.js';
 
 /** 0 = Proposed (or none), 1 = Submitted, 2 = Agreed. */
 export type ClientRank = 0 | 1 | 2;
@@ -41,6 +42,10 @@ export interface ResolvedItem {
   costBasis: SupplierBasis | 'Component';
   impliedMargin: number | null;
   check: string;
+  /** Client price by day type code or 'overnight', where it differs from the base. */
+  clientDay: Record<string, number>;
+  /** Cost per client unit by day type code or 'overnight', where it differs from the base. */
+  costDay: Record<string, number>;
 }
 
 export interface ResolvedMix {
@@ -115,6 +120,7 @@ export function resolveRates(input: {
   mixComponents: MixComponent[];
   assumptions: Assumption[];
   assumptionSet: AssumptionSet;
+  dayRates?: DayRateSettings;
 }): RateBook {
   const set = input.assumptionSet;
   const assumption = assumptionResolver(input.assumptions, set);
@@ -126,7 +132,31 @@ export function resolveRates(input: {
   type Partial = Pick<
     ResolvedItem,
     'clientRate' | 'clientAgreement' | 'clientRank' | 'supplierRate' | 'supplierShare' | 'supplierRank'
-  >;
+  > & { clientDay: Record<string, number>; supplierDay: Record<string, number> };
+
+  // Day-type prices: the rate's own price for a day type, else its base with the
+  // program's uplift for that day type, else the base. Kept only where they differ.
+  const keys = priceKeys(input.dayRates);
+  const active = dayTypesActive(input.dayRates);
+  const upliftId = (side: 'client' | 'supplier', key: string) => {
+    const s = input.dayRates;
+    if (key === OVERNIGHT) return side === 'client' ? s?.overnight?.clientUpliftId : s?.overnight?.supplierUpliftId;
+    const t = s?.dayTypes.find((d) => d.code === key);
+    return side === 'client' ? t?.clientUpliftId : t?.supplierUpliftId;
+  };
+  const dayPrice = (side: 'client' | 'supplier', base: number, own: Record<string, number> | undefined, key: string) => {
+    // Day-type keys only count once the program has day types; overnight always can.
+    if (key !== OVERNIGHT && !active) return base;
+    const explicit = own?.[key];
+    if (explicit !== undefined && Number.isFinite(explicit)) return explicit;
+    const id = upliftId(side, key);
+    return id ? base * (1 + assumption(id)) : base;
+  };
+  const differing = (base: number, byKey: Record<string, number>) => {
+    const out: Record<string, number> = {};
+    for (const [k, v] of Object.entries(byKey)) if (Math.abs(v - base) > 1e-9) out[k] = v;
+    return out;
+  };
   const partial = new Map<string, Partial>();
   for (const item of input.catalog) {
     const cr = pickVersion(clientByItem.get(item.code) ?? [], () => true, (r) => r.lifecycle, set);
@@ -135,7 +165,16 @@ export function resolveRates(input: {
     const weighted = live.reduce((s, r) => s + r.rate * r.share, 0);
     const signedShare = live.filter((r) => r.status === 'Signed').reduce((s, r) => s + r.share, 0);
     if (partial.has(item.code)) continue; // first catalog row wins, as in a lookup
+    const clientBase = cr?.rate ?? 0;
+    const clientDay: Record<string, number> = {};
+    const supplierDay: Record<string, number> = {};
+    for (const k of keys) {
+      clientDay[k] = dayPrice('client', clientBase, cr?.dayPrices, k);
+      supplierDay[k] = share === 0 ? 0 : live.reduce((s, r) => s + dayPrice('supplier', r.rate, r.dayPrices, k) * r.share, 0) / share;
+    }
     partial.set(item.code, {
+      clientDay: differing(clientBase, clientDay),
+      supplierDay: differing(share === 0 ? 0 : weighted / share, supplierDay),
       clientRate: cr?.rate ?? 0,
       clientAgreement: cr?.agreement ?? 'None',
       clientRank: clientRank(cr?.agreement ?? ''),
@@ -167,6 +206,18 @@ export function resolveRates(input: {
         : recipe.length > 0
           ? recipeCost
           : p.supplierRate;
+    // Cost by day type follows the same basis as the base cost; recipe costs have no day types.
+    const costDay: Record<string, number> = {};
+    for (const k of keys) {
+      const c = isCost
+        ? (p.supplierDay[k] ?? p.supplierRate)
+        : costRank === 0
+          ? (p.clientDay[k] ?? p.clientRate) * (1 - fallbackMargin)
+          : recipe.length > 0
+            ? recipeCost
+            : (p.supplierDay[k] ?? p.supplierRate);
+      if (Math.abs(c - cost) > 1e-9) costDay[k] = c;
+    }
     let check = 'OK';
     if (p.supplierShare > 0 && Math.abs(p.supplierShare - 1) > 0.001) check = 'Supplier shares ≠ 100%';
     else if (!isCost && p.clientRate === 0) check = 'No active client rate';
@@ -175,7 +226,14 @@ export function resolveRates(input: {
       code: item.code,
       unit: item.unit,
       minHireDays: item.minHireDays,
-      ...p,
+      clientRate: p.clientRate,
+      clientAgreement: p.clientAgreement,
+      clientRank: p.clientRank,
+      supplierRate: p.supplierRate,
+      supplierShare: p.supplierShare,
+      supplierRank: p.supplierRank,
+      clientDay: p.clientDay,
+      costDay,
       recipeRows: recipe.length,
       recipeCost: recipe.length ? recipeCost : 0,
       costRank,

@@ -206,6 +206,10 @@ export interface LineRow {
   phase?: string;
   billable?: boolean;
   uplift?: number;
+  /** Labor: Day or Overnight. */
+  shift?: 'Day' | 'Overnight';
+  /** Labor priced by day type ('' = base day): crew-days and prices. Present only when some days price differently. */
+  dayMix?: { dayType: string; quantity: number; clientRate: number; costRate?: number }[];
   /** Labor and equipment planned by day: ISO date → people or units. Null until days are entered. */
   daily?: Record<string, number> | null;
   billableQuantity: number;
@@ -275,6 +279,8 @@ export interface RateVersionRef {
   version: number;
   agreement: string;
   rate: number;
+  /** Prices by day type code or 'overnight', as entered on the card. */
+  dayPrices?: Record<string, number>;
 }
 
 export interface CatalogItem {
@@ -290,6 +296,8 @@ export interface CatalogItem {
   version: number;
   clientRate: number;
   clientAgreement: string;
+  /** Client price by day type or overnight where it differs from the base (card price or program uplift). */
+  clientDay?: Record<string, number>;
   active: RateVersionRef | null;
   proposed: RateVersionRef | null;
   /** Cost-side fields, for roles that see costs. */
@@ -301,6 +309,7 @@ export interface CatalogItem {
   recipeRows?: number;
   recipeCost?: number;
   cost?: number;
+  costDay?: Record<string, number>;
   costBasis?: string;
   impliedMargin?: number | null;
   check?: string;
@@ -312,6 +321,7 @@ export interface ClientRateVersion {
   lifecycle: string;
   agreement: string;
   rate: number;
+  dayPrices: Record<string, number>;
   changeId: string | null;
   createdAt: string;
 }
@@ -331,6 +341,7 @@ export interface SupplierRate {
   status: 'Quoted' | 'Signed' | 'Expired';
   rate: number;
   share: number;
+  dayPrices: Record<string, number>;
   reference: string;
   version: number;
 }
@@ -475,6 +486,29 @@ export interface VenuePlan {
   canChangeStatus: boolean;
   lines: { id: string; code: string; workstream: string; category: string; subcategory: string }[];
   rows: PlanRow[];
+}
+
+// ---- Day types and holidays ----
+
+export interface DayTypeSetting {
+  code: string;
+  name: string;
+  weekdays: number[];
+  holidays: boolean;
+  clientUpliftId?: string;
+  supplierUpliftId?: string;
+}
+
+export interface DayRates {
+  dayTypes: DayTypeSetting[];
+  holidays: { date: string; name: string }[];
+  overnight: { clientUpliftId?: string; supplierUpliftId?: string };
+}
+
+export interface DayRatesView {
+  dayRates: DayRates;
+  version: number;
+  canEdit: boolean;
 }
 
 // ---- Snapshots ----
@@ -628,8 +662,8 @@ export interface ImportDetail extends ImportSummary {
   log?: LogEntry[];
   records?: { key: string; action: 'create' | 'update'; fields: Record<string, Cell>; changed: string[]; before: Record<string, Cell>; row: number }[];
   newItems?: { code: string; description: string; unit: string; discipline: string }[];
-  clientRates?: { code: string; rate: number; mode: 'active' | 'proposed'; from: number | null }[];
-  supplierRates?: { supplier: string; code: string; rate: number; status: string; replaces: number }[];
+  clientRates?: { code: string; rate: number; mode: 'active' | 'proposed'; from: number | null; dayPrices?: Record<string, number> }[];
+  supplierRates?: { supplier: string; code: string; rate: number; status: string; replaces: number; dayPrices?: Record<string, number> }[];
   newSuppliers?: string[];
 }
 

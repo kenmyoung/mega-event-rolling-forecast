@@ -13,7 +13,8 @@ A program is configured entirely through data (CLAUDE.md). Setting one up:
    - **Lists** (`reference.manage`): add and remove entries. A removal is a soft delete with an audit entry.
    - **Team** (`members.manage`): add people by name and work email, and give them one or more roles. People are matched by email when Microsoft sign-in arrives. Until then, the developer sign-in lists them in development.
    - **Tiers and phasing** (`program.manage`): the four ordered tier lists with low and high percentages, the tiers that venue plans move rows to, the phasing window, currency, and whether executive viewers see costs.
+   - **Day types** (`rates.manage`): the days that price labor differently, in order of precedence (each covers days of the week and/or the holiday list), the program's holiday list (typed or pasted as date and name), and the uplift assumptions used where a client card or supplier quote has no price for a day type or for the overnight shift. Days no type covers use each rate's base price. Day prices themselves are kept on Rate cards, per item and per supplier quote, or loaded by the importer. Saving day types retires the per-row labor uplift. See [CALCULATIONS.md](CALCULATIONS.md#day-type-labor-rates).
 3. **Program settings**: contingency budget, management reserve and drawdown approval limit.
 4. **Imports**: rate cards, then POs, invoices and commitments as they arrive.
 
-API: `POST /programs` (with optional `copyFrom: { programId, parts }`), `GET/POST /users`, the existing venue, reference and member routes, and `PATCH /programs/:id`.
+API: `POST /programs` (with optional `copyFrom: { programId, parts }`), `GET/POST /users`, the existing venue, reference and member routes, `PATCH /programs/:id`, and `GET/PUT /programs/:id/day-rates`.

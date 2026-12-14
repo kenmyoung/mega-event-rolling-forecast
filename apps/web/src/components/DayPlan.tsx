@@ -9,7 +9,8 @@ import { useMemo, useRef, useState, type ClipboardEvent, type KeyboardEvent, typ
 import { api, type PlanRow, type VenuePlan } from '../api';
 import { byWeek, calendar, copyScaled, fillWindow, isWeekend, onSite, pasteFrom, ramp, setDays, shiftDays, weekOf, type Pattern } from '../day-plan';
 import { date, number } from '../format';
-import { FORECAST_KEYS } from '../queries';
+import { FORECAST_KEYS, useDayRates } from '../queries';
+import { dayTypeResolver } from '../day-types-view';
 import { UnsavedNote } from './Unsaved';
 
 const COL = 30;
@@ -33,6 +34,18 @@ export function DayPlanCard({ plan, programId }: { plan: VenuePlan; programId: s
   const [sel, setSel] = useState<{ row: string; from: number; to: number } | null>(null);
   const dragging = useRef(false);
   const signedOff = plan.venue.planStatus === 'signed_off';
+  const dayRates = useDayRates(programId).data?.dayRates;
+  // With day types, moving a day can change a row's charge, so the server checks the charge; without, crew-days are the charge.
+  const dayTyped = (dayRates?.dayTypes.length ?? 0) > 0;
+  const holidays = useMemo(() => new Map((dayRates?.holidays ?? []).map((h) => [h.date, h.name])), [dayRates]);
+  const typeOf = useMemo(() => dayTypeResolver(dayRates), [dayRates]);
+  const typeName = useMemo(() => new Map((dayRates?.dayTypes ?? []).map((t) => [t.code, t.name])), [dayRates]);
+  /** Shading for a day, and its name and day type for the tooltip. */
+  const dayClass = (d: string) => `${isWeekend(d) ? ' we' : ''}${holidays.has(d) ? ' hol' : ''}`;
+  const dayTitle = (d: string) => {
+    const t = typeName.get(typeOf(d));
+    return [date(d), holidays.get(d), t && t !== holidays.get(d) ? `${t} rates` : t ? 'holiday rates' : ''].filter(Boolean).join(' · ');
+  };
 
   const saved = (r: PlanRow): Daily => r.byDay ?? {};
   const current = (r: PlanRow): Daily => drafts[r.id] ?? saved(r);
@@ -53,7 +66,7 @@ export function DayPlanCard({ plan, programId }: { plan: VenuePlan; programId: s
   });
 
   /** Totals drift is only checked here for labor; equipment charges are checked by the server, which knows minimum hires. */
-  const heldBySignOff = (r: PlanRow, d: Daily) => signedOff && r.discipline === 'labor' && Math.abs(dailyTotal(d) - dailyTotal(saved(r))) > 1e-6;
+  const heldBySignOff = (r: PlanRow, d: Daily) => signedOff && !dayTyped && r.discipline === 'labor' && Math.abs(dailyTotal(d) - dailyTotal(saved(r))) > 1e-6;
 
   const flush = (r: PlanRow, d = drafts[r.id]) => {
     if (!d || heldBySignOff(r, d)) return;
@@ -107,7 +120,7 @@ export function DayPlanCard({ plan, programId }: { plan: VenuePlan; programId: s
         ? days.map((d, i) => {
             const first = i === 0 || d.endsWith('-01');
             return (
-              <span key={d} className={`dp-day${isWeekend(d) ? ' we' : ''}`} title={date(d)}>
+              <span key={d} className={`dp-day${dayClass(d)}`} title={dayTitle(d)}>
                 <span className="dp-month">{first ? MONTHS.at(Number(d.slice(5, 7)) - 1) : ''}</span>
                 <span className="dp-wd">{WEEKDAY.at(new Date(`${d}T00:00:00Z`).getUTCDay())}</span>
                 <strong>{Number(d.slice(8))}</strong>
@@ -142,7 +155,7 @@ export function DayPlanCard({ plan, programId }: { plan: VenuePlan; programId: s
     const d = current(r);
     const total = dailyTotal(d);
     const peak = dailyPeak(d).qty || 1;
-    const drift = signedOff ? total - dailyTotal(saved(r)) : 0;
+    const drift = signedOff && !dayTyped ? total - dailyTotal(saved(r)) : 0;
     const noDays = !r.byDay && !drafts[r.id];
     const weekly = view === 'week' ? byWeek(d) : null;
     const weekPeak = weekly ? Math.max(1, ...Object.values(weekly)) : 1;
@@ -154,6 +167,7 @@ export function DayPlanCard({ plan, programId }: { plan: VenuePlan; programId: s
           {r.spreadAssumed && !drafts[r.id] ? ' · spread assumed' : ''}
           {noDays ? ' · days not set' : ''}
           {r.discipline === 'labor' && r.billable === false ? ' · not billable' : ''}
+          {r.discipline === 'labor' && r.shift === 'Overnight' ? ' · overnight' : ''}
         </span>
       </span>
     );
@@ -192,7 +206,7 @@ export function DayPlanCard({ plan, programId }: { plan: VenuePlan; programId: s
           {days.map((day) => {
             const v = d[day] ?? 0;
             return (
-              <span key={day} className={`dp-cell${isWeekend(day) ? ' we' : ''}`}>
+              <span key={day} className={`dp-cell${dayClass(day)}`}>
                 {v > 0 && (
                   <span className={`dp-tile ${cls}${r.spreadAssumed && !drafts[r.id] ? ' assumed' : ''}`} style={{ opacity: 0.35 + 0.65 * (v / peak) }} title={`${date(day)}: ${fmt(v)}`}>
                     {fmt(v)}
@@ -237,7 +251,7 @@ export function DayPlanCard({ plan, programId }: { plan: VenuePlan; programId: s
             change(r, pasteFrom(current(r), day, text).daily);
           };
           return (
-            <span key={day} className={`dp-cell${isWeekend(day) ? ' we' : ''}${chosen.has(day) ? ' sel' : ''}`}>
+            <span key={day} className={`dp-cell${dayClass(day)}${chosen.has(day) ? ' sel' : ''}`}>
               <input
                 className={`dp-input ${cls}`}
                 inputMode="decimal"
@@ -309,7 +323,13 @@ export function DayPlanCard({ plan, programId }: { plan: VenuePlan; programId: s
       <div className="card-head">
         <h2>Plan by day</h2>
         <span className="hint">
-          {signedOff ? 'Signed off: days can move, each row’s total stays as approved.' : view === 'week' ? 'Each week shows crew-days and unit-days; bars show the busiest day.' : 'Labor in people per day, equipment in units per day. Weekends shaded.'}
+          {signedOff
+            ? dayTyped
+              ? 'Signed off: days can move as long as each row’s charge stays as approved.'
+              : 'Signed off: days can move, each row’s total stays as approved.'
+            : view === 'week'
+              ? 'Each week shows crew-days and unit-days; bars show the busiest day.'
+              : `Labor in people per day, equipment in units per day. Weekends shaded${holidays.size ? ', holidays marked' : ''}.`}
         </span>
         <div className="actions">
           <div className="seg" role="group" aria-label="Scale">

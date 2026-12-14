@@ -165,7 +165,7 @@ describe('venue plan', () => {
     expect(moved.statusCode).toBe(200);
     const changed = await put(moved.json(), { '2030-05-04': 6, '2030-05-07': 8 });
     expect(changed.statusCode).toBe(409);
-    expect(changed.json().error).toMatch(/signed off 12 crew-days.*make 14/);
+    expect(changed.json().error).toMatch(/signed off 7,440.00 for this row; these days charge 8,680.00/);
     // Machine-day equipment is charged with its minimum hire, so squeezing it into fewer days than that changes the charge.
     const eq = plan.rows.find((r: any) => r.id === equipment.id);
     expect(eq.chargedOnPeak).toBe(false);

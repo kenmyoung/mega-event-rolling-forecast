@@ -13,6 +13,7 @@ import {
   clientRateAdoptSchema,
   clientRateAgreementSchema,
   clientRateProposalSchema,
+  dayRatesUpdateSchema,
   deleteSchema,
   mixCreateSchema,
   recipeCreateSchema,
@@ -25,9 +26,10 @@ import { SUPPLIER_TIERS, type ResolvedItem, type ResolvedMix } from '@rolling-fo
 import { audit, businessFields } from '../audit.js';
 import { principalFor } from '../auth.js';
 import type { Db } from '../db/client.js';
-import { catalogItems, clientRates, mixComponents, mixProfiles, quantityRows, rateChanges, recipes, supplierRates, suppliers, teamPositions } from '../db/schema.js';
+import { assumptions, catalogItems, clientRates, mixComponents, mixProfiles, programs, quantityRows, rateChanges, recipes, supplierRates, suppliers, teamPositions } from '../db/schema.js';
 import { conflict, forbidden, HttpError, notFound } from '../http.js';
 import { resolveProgramRates } from '../rates/book.js';
+import { parseDayRates } from '../rates/day-rates.js';
 
 type ItemRow = typeof catalogItems.$inferSelect;
 type ClientRateRow = typeof clientRates.$inferSelect;
@@ -39,7 +41,8 @@ function requireCap(who: Principal, cap: Parameters<typeof can>[1]) {
   if (!can(who, cap)) throw forbidden();
 }
 
-const rateVersion = (r: ClientRateRow | undefined) => (r ? { id: r.id, version: r.versionNo, agreement: r.agreement, rate: Number(r.rate) } : null);
+const rateVersion = (r: ClientRateRow | undefined) =>
+  r ? { id: r.id, version: r.versionNo, agreement: r.agreement, rate: Number(r.rate), dayPrices: (r.dayPrices ?? {}) as Record<string, number> } : null;
 
 /** Catalog row at client rates: the only shape venue roles ever receive. */
 function clientView(item: ItemRow, resolved: ResolvedItem | undefined, active?: ClientRateRow, proposed?: ClientRateRow) {
@@ -57,6 +60,8 @@ function clientView(item: ItemRow, resolved: ResolvedItem | undefined, active?: 
     /** The client rate in force for the requested set (Active, or Proposed in preview). */
     clientRate: resolved?.clientRate ?? 0,
     clientAgreement: resolved?.clientAgreement ?? 'None',
+    /** Client prices by day type or overnight, where they differ from the base (card price or program uplift). */
+    clientDay: resolved?.clientDay ?? {},
     active: rateVersion(active),
     proposed: rateVersion(proposed),
   };
@@ -74,6 +79,7 @@ function costView(item: ItemRow, resolved: ResolvedItem | undefined, active?: Cl
     recipeRows: resolved?.recipeRows ?? 0,
     recipeCost: resolved?.recipeCost ?? 0,
     cost: resolved?.cost ?? 0,
+    costDay: resolved?.costDay ?? {},
     costBasis: resolved?.costBasis ?? 'Fallback',
     impliedMargin: resolved?.impliedMargin ?? null,
     check: resolved?.check ?? 'OK',
@@ -95,6 +101,58 @@ function mixView(m: typeof mixProfiles.$inferSelect, comps: { itemId: string; co
 }
 
 export function rateRoutes(app: FastifyInstance, db: Db) {
+  // ---------------------------------------------------------------- day types and holidays
+
+  /** The program's labor day types (in order of precedence), holidays and uplift assumptions. Everyone can read them. */
+  app.get('/programs/:programId/day-rates', async (req) => {
+    const { programId } = req.params as { programId: string };
+    const who = await principalFor(db, req, programId);
+    const [p] = await db.select({ dayRates: programs.dayRates, version: programs.version }).from(programs).where(eq(programs.id, programId));
+    if (!p) throw notFound('Program not found');
+    return { dayRates: parseDayRates(p.dayRates), version: p.version, canEdit: can(who, 'rates.manage') };
+  });
+
+  app.put('/programs/:programId/day-rates', async (req) => {
+    const { programId } = req.params as { programId: string };
+    const who = await principalFor(db, req, programId);
+    requireCap(who, 'rates.manage');
+    const { dayRates, version } = dayRatesUpdateSchema.parse(req.body);
+    // Uplifts name assumptions; each one must exist in this program.
+    const keys = [...new Set([...dayRates.dayTypes.flatMap((d) => [d.clientUpliftId, d.supplierUpliftId]), dayRates.overnight.clientUpliftId, dayRates.overnight.supplierUpliftId].filter((k): k is string => !!k))];
+    if (keys.length) {
+      const found = await db.select({ key: assumptions.key }).from(assumptions).where(and(eq(assumptions.programId, programId), isNull(assumptions.deletedAt), inArray(assumptions.key, keys)));
+      const missing = keys.filter((k) => !found.some((f) => f.key === k));
+      if (missing.length) throw badRequest(`No assumption with key ${missing.join(', ')}`);
+    }
+    const tidy = { ...dayRates, holidays: [...dayRates.holidays].sort((a, b) => a.date.localeCompare(b.date)) };
+    return db.transaction(async (tx) => {
+      const [before] = await tx.select({ dayRates: programs.dayRates }).from(programs).where(eq(programs.id, programId));
+      const [after] = await tx
+        .update(programs)
+        .set({ dayRates: tidy, version: sql`${programs.version} + 1`, updatedAt: new Date(), updatedBy: who.userId })
+        .where(and(eq(programs.id, programId), eq(programs.version, version), isNull(programs.deletedAt)))
+        .returning();
+      if (!after) throw stale('program');
+      await audit(tx as Db, { programId, actorId: who.userId, entity: 'program', entityId: programId, action: 'update', before: { dayRates: before?.dayRates }, after: { dayRates: after.dayRates } });
+      // Day types replace the old per-row labor uplift: clear it, with each change in the audit trail.
+      if (tidy.dayTypes.length) {
+        const uplifted = await tx
+          .select()
+          .from(quantityRows)
+          .where(and(eq(quantityRows.programId, programId), eq(quantityRows.discipline, 'labor'), isNull(quantityRows.deletedAt), sql`${quantityRows.uplift} <> 0`));
+        for (const r of uplifted) {
+          const [cleared] = await tx
+            .update(quantityRows)
+            .set({ uplift: '0', note: [r.note, `Uplift ${+(Number(r.uplift) * 100).toFixed(2)}% retired: day types now price this row.`].filter(Boolean).join(' ').slice(0, 500), version: sql`${quantityRows.version} + 1`, updatedAt: new Date(), updatedBy: who.userId })
+            .where(eq(quantityRows.id, r.id))
+            .returning();
+          await audit(tx as Db, { programId, actorId: who.userId, entity: 'quantity_row', entityId: r.id, action: 'update', before: businessFields(r), after: businessFields(cleared!) });
+        }
+      }
+      return { dayRates: parseDayRates(after.dayRates), version: after.version, canEdit: true };
+    });
+  });
+
   // ---------------------------------------------------------------- catalog
 
   /** The resolved catalog. `?set=preview` shows Proposed client rates where they exist. */
@@ -164,7 +222,7 @@ export function rateRoutes(app: FastifyInstance, db: Db) {
     const item = await liveItem(db, programId, itemId);
     if (item.side === 'Cost' && !can(who, 'costs.view')) throw notFound('Item not found');
     const rows = await db.select().from(clientRates).where(and(eq(clientRates.itemId, itemId), isNull(clientRates.deletedAt))).orderBy(desc(clientRates.versionNo));
-    return rows.map((r) => ({ id: r.id, version: r.versionNo, lifecycle: r.lifecycle, agreement: r.agreement, rate: Number(r.rate), changeId: r.changeId, createdAt: r.createdAt, createdBy: r.createdBy }));
+    return rows.map((r) => ({ id: r.id, version: r.versionNo, lifecycle: r.lifecycle, agreement: r.agreement, rate: Number(r.rate), dayPrices: r.dayPrices ?? {}, changeId: r.changeId, createdAt: r.createdAt, createdBy: r.createdBy }));
   });
 
   /** Proposes new client rates. An open proposal for the same item is superseded by the new one. */
@@ -182,6 +240,12 @@ export function rateRoutes(app: FastifyInstance, db: Db) {
       if (costOnly.length) throw badRequest(`Cost-only items have no client rate: ${costOnly.map((i) => i.code).join(', ')}`);
       const code = new Map(catalog.map((i) => [i.id, i.code]));
       const next = await nextVersions(t, ids);
+      // A proposal without day prices keeps the item's current ones.
+      const current = await t
+        .select({ itemId: clientRates.itemId, dayPrices: clientRates.dayPrices })
+        .from(clientRates)
+        .where(and(inArray(clientRates.itemId, ids), eq(clientRates.lifecycle, 'Active'), isNull(clientRates.deletedAt)));
+      const currentDays = new Map(current.map((c) => [c.itemId, c.dayPrices ?? {}]));
       const replaced = await t
         .update(clientRates)
         .set({ lifecycle: 'Superseded', version: sql`${clientRates.version} + 1`, updatedAt: new Date(), updatedBy: who.userId })
@@ -190,12 +254,12 @@ export function rateRoutes(app: FastifyInstance, db: Db) {
       const change = await recordChange(t, who, programId, 'propose', note, items.length);
       const created = await t
         .insert(clientRates)
-        .values(items.map((i) => ({ programId, itemId: i.itemId, versionNo: next(i.itemId), lifecycle: 'Proposed', agreement: 'Proposed', rate: String(i.rate), changeId: change.id, createdBy: who.userId, updatedBy: who.userId })))
+        .values(items.map((i) => ({ programId, itemId: i.itemId, versionNo: next(i.itemId), lifecycle: 'Proposed', agreement: 'Proposed', rate: String(i.rate), dayPrices: i.dayPrices ?? currentDays.get(i.itemId) ?? {}, changeId: change.id, createdBy: who.userId, updatedBy: who.userId })))
         .returning();
       await audit(t, {
         programId, actorId: who.userId, entity: 'rate_change', entityId: change.id, action: 'create',
         before: { proposals: replaced.map((r) => ({ item: code.get(r.itemId), version: r.versionNo, rate: Number(r.rate) })) },
-        after: { kind: 'propose', note, proposals: created.map((r) => ({ item: code.get(r.itemId), version: r.versionNo, rate: Number(r.rate) })) },
+        after: { kind: 'propose', note, proposals: created.map((r) => ({ item: code.get(r.itemId), version: r.versionNo, rate: Number(r.rate), dayPrices: r.dayPrices })) },
       });
       return { changeId: change.id, proposed: created.length, replaced: replaced.length };
     });
@@ -317,7 +381,7 @@ export function rateRoutes(app: FastifyInstance, db: Db) {
       .orderBy(asc(catalogItems.code), asc(suppliers.name));
     return rows.map(({ r, supplier, itemCode }) => ({
       id: r.id, supplierId: r.supplierId, supplier, itemId: r.itemId, itemCode, status: r.status,
-      rate: Number(r.rate), share: Number(r.share), reference: r.reference, version: r.version,
+      rate: Number(r.rate), share: Number(r.share), dayPrices: (r.dayPrices ?? {}) as Record<string, number>, reference: r.reference, version: r.version,
     }));
   });
 

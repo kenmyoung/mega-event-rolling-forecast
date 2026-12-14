@@ -2,6 +2,7 @@
 // resolved item rates and applies the quantity / rate bands for ranges.
 
 import { CLIENT_TIERS, SUPPLIER_TIERS, type RateBook } from './rates.js';
+import { BASE_DAY, dayTypesActive, priceFor, splitByDayType, type DayRateSettings } from './daytypes.js';
 import type { Band, Bands, EquipmentRow, LaborRow, PrintRow } from './types.js';
 
 export type Discipline = 'print' | 'labor' | 'equipment' | 'team' | 'expense';
@@ -24,6 +25,16 @@ export interface PricedRow {
   upsideRevenue: number;
   upsideCost: number;
   check: string;
+  /** Labor priced by day type: crew-days and prices per day type ('' = base), when not all at the base price. */
+  dayMix?: DayMix[];
+}
+
+export interface DayMix {
+  /** Day type code, '' for the base day. */
+  dayType: string;
+  quantity: number;
+  clientRate: number;
+  costRate: number;
 }
 
 const ZERO: Band = { low: 0, high: 0 };
@@ -54,7 +65,7 @@ function rowCheck(lineIds: Set<string>, lineId: string, clientRate: number, tier
 }
 
 export function priceRows(
-  input: { printRows: PrintRow[]; laborRows: LaborRow[]; equipmentRows: EquipmentRow[] },
+  input: { printRows: PrintRow[]; laborRows: LaborRow[]; equipmentRows: EquipmentRow[]; dayRates?: DayRateSettings },
   book: RateBook,
   bands: Bands,
   lineIds: Set<string>,
@@ -86,11 +97,25 @@ export function priceRows(
     );
   }
 
+  // Once the program has day types, they replace the old per-row uplift.
+  const retireUplift = dayTypesActive(input.dayRates);
   for (const r of input.laborRows) {
     const item = book.items.get(r.roleCode);
     const manDays = r.crew * r.days;
-    const clientRate = item?.clientRate ?? 0;
-    const costRate = item?.cost ?? 0;
+    const baseClient = item?.clientRate ?? 0;
+    const baseCost = item?.cost ?? 0;
+    const uplift = retireUplift ? 1 : 1 + r.uplift;
+    let clientValue = 0;
+    let costValue = 0;
+    const mix: DayMix[] = [];
+    for (const [dayType, q] of splitByDayType(manDays, r.daily, input.dayRates)) {
+      const c = priceFor(baseClient, item?.clientDay, dayType, r.shift);
+      const k = priceFor(baseCost, item?.costDay, dayType, r.shift);
+      clientValue += q * c;
+      costValue += q * k;
+      mix.push({ dayType, quantity: q, clientRate: c, costRate: k });
+    }
+    const plain = mix.length === 1 && mix[0]!.dayType === BASE_DAY && mix[0]!.clientRate === baseClient && mix[0]!.costRate === baseCost;
     out.push(
       applyRanges(bands, {
         discipline: 'labor',
@@ -98,13 +123,15 @@ export function priceRows(
         code: r.roleCode,
         quantity: manDays,
         tier: r.tier,
-        clientRate,
-        costRate,
-        revenue: r.billable ? manDays * clientRate * (1 + r.uplift) : 0,
-        cost: manDays * costRate * (1 + r.uplift),
-        clientStatus: !r.roleCode ? '' : clientRate === 0 ? 'Missing' : CLIENT_TIERS[item?.clientRank ?? 0]!,
+        // The average price over the row's days, so quantity × rate still gives the amount.
+        clientRate: plain || manDays === 0 ? baseClient : clientValue / manDays,
+        costRate: plain || manDays === 0 ? baseCost : costValue / manDays,
+        revenue: r.billable ? (plain ? manDays * baseClient : clientValue) * uplift : 0,
+        cost: (plain ? manDays * baseCost : costValue) * uplift,
+        clientStatus: !r.roleCode ? '' : baseClient === 0 ? 'Missing' : CLIENT_TIERS[item?.clientRank ?? 0]!,
         supplierBasis: !r.roleCode ? '' : SUPPLIER_TIERS[item?.costRank ?? 0]!,
-        check: rowCheck(lineIds, r.lineId, clientRate, r.tier, 'role'),
+        check: rowCheck(lineIds, r.lineId, baseClient, r.tier, 'role'),
+        ...(plain ? {} : { dayMix: mix }),
       }),
     );
   }

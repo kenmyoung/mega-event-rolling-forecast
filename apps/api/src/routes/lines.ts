@@ -94,7 +94,7 @@ export function rowFields(q: QtyRow) {
   const base = { id: q.id, discipline: q.discipline, code: q.code, tier: q.tier, note: q.note, version: q.version };
   if (q.discipline === 'print') return { ...base, quantity: Number(q.quantity) };
   const daily = (q.daily as Daily | null) ?? null;
-  if (q.discipline === 'labor') return { ...base, crew: Number(q.count), days: Number(q.days), phase: q.phase, billable: q.billable, uplift: Number(q.uplift), daily };
+  if (q.discipline === 'labor') return { ...base, crew: Number(q.count), days: Number(q.days), phase: q.phase, billable: q.billable, uplift: Number(q.uplift), shift: q.shift, daily };
   return { ...base, units: Number(q.count), days: Number(q.days), daily };
 }
 
@@ -105,6 +105,8 @@ export const clientRow = (p: PricedRow | undefined) => ({
   revenue: p?.revenue ?? 0,
   downsideRevenue: p?.downsideRevenue ?? 0,
   upsideRevenue: p?.upsideRevenue ?? 0,
+  /** Labor priced by day type: crew-days and client price per day type. */
+  ...(p?.dayMix ? { dayMix: p.dayMix.map((m) => ({ dayType: m.dayType, quantity: m.quantity, clientRate: m.clientRate })) } : {}),
 });
 const costRow = (p: PricedRow | undefined) => ({
   ...clientRow(p),
@@ -114,6 +116,7 @@ const costRow = (p: PricedRow | undefined) => ({
   downsideCost: p?.downsideCost ?? 0,
   upsideCost: p?.upsideCost ?? 0,
   check: p?.check ?? 'OK',
+  ...(p?.dayMix ? { dayMix: p.dayMix } : {}),
 });
 
 /** Runs the engine and pairs each stored row with its priced result. */
@@ -333,7 +336,7 @@ export function lineRoutes(app: FastifyInstance, db: Db) {
       body.discipline === 'print'
         ? { quantity: String(body.quantity) }
         : body.discipline === 'labor'
-          ? { count: String(body.crew), days: String(body.days), phase: body.phase, billable: body.billable, uplift: String(body.uplift) }
+          ? { count: String(body.crew), days: String(body.days), phase: body.phase, billable: body.billable, uplift: String(body.uplift), shift: body.shift }
           : { count: String(body.units), days: String(body.days) };
     const created = await db.transaction(async (tx) => {
       const [{ next }] = (await tx

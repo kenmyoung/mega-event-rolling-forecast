@@ -10,10 +10,11 @@ import { useProgram } from '../components/Shell';
 import { ErrorBox, Kpi, Skeletons } from '../components/ui';
 import { AddRowForm, DeleteWithReason, LineForm } from '../components/LineEditing';
 import { ExpenseLineBody } from '../components/ExpenseRows';
-import { QtyInput } from '../components/QtyInput';
+import { QtyInput, ShiftSelect } from '../components/QtyInput';
+import { dayTypeName } from '../day-types-view';
 import { cellColors, cellFirmness } from '../firmness-grid';
 import { money, monthRange, number, pct, rateStatusLabel } from '../format';
-import { useLine } from '../queries';
+import { useDayRates, useLine } from '../queries';
 import { lineRoute } from '../router';
 
 const DISCIPLINE = { print: 'Print', labor: 'Labor', equipment: 'Equipment' } as const;
@@ -263,6 +264,7 @@ export function LineDetailPage() {
                             <span className="sub">
                               {r.code} · {DISCIPLINE[r.discipline]}
                               {r.phase ? ` · ${r.phase}` : ''}
+                              {r.shift === 'Overnight' ? ' · Overnight' : ''}
                             </span>
                           </button>
                         </td>
@@ -283,6 +285,7 @@ export function LineDetailPage() {
                               ))}
                             </div>
                             )}
+                            {r.discipline === 'labor' && <ShiftSelect row={{ ...r, lineId: line.id }} programId={programId} disabled={line.planStatus === 'signed_off'} />}
                           </td>
                         )}
                         <td className="r">{number(r.billableQuantity, 2)}</td>
@@ -321,7 +324,7 @@ export function LineDetailPage() {
             </div>
           </div>
 
-          {selected && <Trace r={selected} currency={cur} seesCosts={seesCosts} bands={program!.bands} />}
+          {selected && <Trace r={selected} currency={cur} seesCosts={seesCosts} bands={program!.bands} programId={programId} />}
         </section>
       )}
       </>
@@ -334,7 +337,8 @@ function Row({ children }: { children: React.ReactNode }) {
   return <>{children}</>;
 }
 
-function Trace({ r, currency, seesCosts, bands }: { r: LineRow; currency: string; seesCosts: boolean; bands: NonNullable<ReturnType<typeof useProgram>['program']>['bands'] }) {
+function Trace({ r, currency, seesCosts, bands, programId }: { r: LineRow; currency: string; seesCosts: boolean; bands: NonNullable<ReturnType<typeof useProgram>['program']>['bands']; programId: string }) {
+  const days = useDayRates(programId);
   const qBand = bands.quantity.find((b) => b.tier === r.tier);
   const rBand = bands.clientRate.find((b) => b.tier === r.clientStatus);
   const band = (b?: { low: number; high: number }) => (b ? `${pct(b.low, 0, { sign: true })} / ${pct(b.high, 0, { sign: true })}` : 'no band');
@@ -369,11 +373,27 @@ function Trace({ r, currency, seesCosts, bands }: { r: LineRow; currency: string
           <div>
             <strong style={{ fontWeight: 600 }}>
               Client rate: {m(r.clientRate)} per {r.unit || 'unit'}
+              {r.dayMix ? ' on average' : ''}
             </strong>
             <br />
             <span className="muted">
               {r.code} on the client rate card · {rateStatusLabel(r.clientStatus, 'no rate yet')} (band {band(rBand)})
+              {r.shift === 'Overnight' ? ' · overnight shift' : ''}
             </span>
+            {r.dayMix && (
+              <table className="data compact day-mix">
+                <tbody>
+                  {r.dayMix.map((d) => (
+                    <tr key={d.dayType}>
+                      <td>{dayTypeName(days.data?.dayRates, d.dayType)}</td>
+                      <td className="r">{number(d.quantity, 2)} crew-days</td>
+                      <td className="r">× {m(d.clientRate)}</td>
+                      {seesCosts && d.costRate !== undefined && <td className="r muted">cost {m(d.costRate)}</td>}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
           </div>
         </li>
         <li>

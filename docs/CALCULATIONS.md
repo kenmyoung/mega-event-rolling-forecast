@@ -84,6 +84,20 @@ In the GP bridge, expense lines move under their own step, **Expenses**, and tea
 - **Items on a fallback margin.** The engine still reports v3's count of every rate-card item costed on a fallback margin (`health.itemsOnFallback`), used or not. The cockpit shows `health.fallbackItemsInUse` instead: the distinct items that forecast quantity rows use whose cost rests on a fallback margin, with a mix row counting its fallback components. Team positions are left out, because their cost comes from pay; positions with no pay have their own check.
 - **EAC outside the phasing period.** `health.unphasedEac` (revenue plus cost not inside the program's phasing window, including lines with no months) is unchanged. The cockpit now names the window (`health.phasingPeriod`) so the figure can be traced, and links to the setting.
 
+## Day-type labor rates
+
+Labor can price differently on some days (for example weekends and public holidays) and on night shifts. This is not in the v3 workbook, which prices every crew-day at one rate.
+
+- **Day types** are program data (`ProgramInput.dayRates`): an ordered list of types, each covering days of the week and/or the program's holiday list. A date takes the first type that covers it; dates no type covers are the base day.
+- **Prices.** A client or supplier rate can carry prices by day type code and `overnight` (`dayPrices`). Where it has none for a day type, the program's uplift assumption for that type and side applies to the rate's base price; with no uplift, the base price applies. Supplier prices are blended by volume share per day type, as the base is. Items costed on a fallback margin use the client day price less the margin. Recipe costs have no day types.
+- **Labor rows** split their crew-days across day types in proportion to their days (entered, or the assumed spread from the venue's windows). Revenue and cost are the sum of crew-days × the day type's price. The row's client and cost rate are the averages, so quantity × rate still gives the amount, and `dayMix` lists each day type.
+- **Overnight.** A row with shift Overnight takes, on each day, the higher of that day's price and the overnight price.
+- **Per-row uplift** is retired once a program has day types: the engine ignores it, and saving day types clears it on existing rows with a note.
+- **Confidence.** A day price carries the status of the rate it belongs to (client agreement, supplier basis).
+- **Sign-off.** After client sign-off a labor row's days can move only while its client charge (money) stays as approved, since moving a day to a premium day changes the charge with the same crew-days.
+
+With no day types and no day prices, every crew-day prices at the base rate, so the reference cases are unchanged.
+
 ## Precision
 
 The engine computes in double precision, like Excel. Reference tests compare amounts to within half a cent, and ratios to within 1e-7. Rounding to 2 decimals for amounts and 4 for rates (NFR-08) happens at storage and display, never mid-calculation.

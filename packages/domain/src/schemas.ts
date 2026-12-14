@@ -151,6 +151,51 @@ const money = z.number().finite().min(0);
 const share = z.number().min(0).max(1);
 const note = z.string().trim().max(1000).default('');
 
+// ---- Day types, holidays and labor day prices ----
+
+/** The price key for the overnight shift on a rate. */
+export const OVERNIGHT_KEY = 'overnight';
+export const SHIFTS = ['Day', 'Overnight'] as const;
+const assumptionKey = z.string().trim().max(64).optional();
+const dayTypeCode = z
+  .string()
+  .trim()
+  .min(1)
+  .max(20)
+  .regex(/^[a-z0-9][a-z0-9-]*$/, 'Use lower-case letters, digits and dashes')
+  .refine((c) => c !== OVERNIGHT_KEY, 'That code is kept for the overnight shift');
+
+/**
+ * Labor day types (in order of precedence), the program's holiday list and the
+ * uplift assumptions used where a rate has no price for a day type or shift.
+ */
+export const dayRatesSchema = z
+  .object({
+    dayTypes: z
+      .array(
+        z.object({
+          code: dayTypeCode,
+          name: z.string().trim().min(1).max(60),
+          weekdays: z.array(z.number().int().min(0).max(6)).max(7).default([]),
+          holidays: z.boolean().default(false),
+          clientUpliftId: assumptionKey,
+          supplierUpliftId: assumptionKey,
+        }),
+      )
+      .max(10)
+      .default([]),
+    holidays: z.array(z.object({ date: isoDate, name: z.string().trim().max(100).default('') })).max(500).default([]),
+    overnight: z.object({ clientUpliftId: assumptionKey, supplierUpliftId: assumptionKey }).default({}),
+  })
+  .refine((s) => new Set(s.dayTypes.map((d) => d.code)).size === s.dayTypes.length, { message: 'Each day type needs its own code', path: ['dayTypes'] })
+  .refine((s) => new Set(s.holidays.map((h) => h.date)).size === s.holidays.length, { message: 'A date is listed twice', path: ['holidays'] })
+  .refine((s) => s.dayTypes.every((d) => d.holidays || d.weekdays.length > 0), { message: 'Each day type needs days of the week or the holiday list', path: ['dayTypes'] });
+export type DayRatesInput = z.infer<typeof dayRatesSchema>;
+export const dayRatesUpdateSchema = z.object({ dayRates: dayRatesSchema, version: z.number().int() });
+
+/** Prices by day type code or 'overnight'. */
+export const dayPricesSchema = z.record(z.string().trim().min(1).max(20), money).refine((r) => Object.keys(r).length <= 20, 'Too many day prices');
+
 export const ITEM_SIDES = ['Sell', 'Cost', 'Both'] as const;
 export const CLIENT_AGREEMENTS = ['Proposed', 'Submitted', 'Agreed'] as const;
 export const SUPPLIER_RATE_STATUSES = ['Quoted', 'Signed', 'Expired'] as const;
@@ -173,7 +218,8 @@ export const catalogItemUpdateSchema = catalogItemCreateSchema.partial().extend(
 /** Propose new client rates. An item with an open proposal has it replaced. */
 export const clientRateProposalSchema = z.object({
   note,
-  items: z.array(z.object({ itemId: z.string().uuid(), rate: money })).min(1).max(5000),
+  /** dayPrices left out keeps the item's current day prices. */
+  items: z.array(z.object({ itemId: z.string().uuid(), rate: money, dayPrices: dayPricesSchema.optional() })).min(1).max(5000),
 });
 
 /** Adopt proposals: Proposed becomes Active and the old Active is superseded. Omit itemIds for every open proposal. */
@@ -198,6 +244,7 @@ export const supplierRateCreateSchema = z.object({
   rate: money,
   share: share.default(1),
   reference: z.string().trim().max(200).default(''),
+  dayPrices: dayPricesSchema.default({}),
 });
 export const supplierRateUpdateSchema = supplierRateCreateSchema.omit({ supplierId: true, itemId: true }).partial().extend({ version: z.number().int() });
 
@@ -307,11 +354,20 @@ export const rateCardSheetMappingSchema = z
           onlyIfDifferent: z.boolean().default(false),
           /** New items from this column use this fallback margin instead of the sheet default. */
           fallbackMarginKey: z.string().trim().max(64).optional(),
+          /**
+           * Load this column as the main item's price for these day types (codes from
+           * Program setup) or 'overnight', instead of as a variant item.
+           */
+          dayTypes: z.array(z.string().trim().min(1).max(20)).max(10).optional(),
         }),
       )
       .min(1)
       .max(20)
-      .refine((r) => new Set(r.map((x) => x.suffix)).size === r.length, 'Each price column needs its own code suffix'),
+      .refine((r) => {
+        const variants = r.filter((x) => !x.dayTypes?.length);
+        return new Set(variants.map((x) => x.suffix)).size === variants.length;
+      }, 'Each price column needs its own code suffix')
+      .refine((r) => r.every((x) => !x.dayTypes?.length || x.suffix === ''), 'A day-type price column loads onto the main item, so it takes no code suffix'),
   })
   .refine((s) => s.kind === 'client' || s.supplier.length > 0, { message: 'Supplier cards need a supplier name', path: ['supplier'] });
 
@@ -423,6 +479,7 @@ export const quantityRowSchema = z.discriminatedUnion('discipline', [
     phase: z.string().trim().max(60).default(''),
     billable: z.boolean().default(true),
     uplift: z.number().min(0).max(5).default(0),
+    shift: z.enum(SHIFTS).default('Day'),
     note: z.string().trim().max(500).default(''),
   }),
   z.object({ discipline: z.literal('equipment'), code, units: qty, days: qty, tier, note: z.string().trim().max(500).default('') }),
@@ -433,7 +490,7 @@ export type QuantityRowInput = z.infer<typeof quantityRowSchema>;
 export const quantityRowUpdateSchema = z
   .object({
     code, quantity: qty, crew: qty, days: qty, units: qty, tier,
-    phase: z.string().trim().max(60), billable: z.boolean(), uplift: z.number().min(0).max(5), note: z.string().trim().max(500),
+    phase: z.string().trim().max(60), billable: z.boolean(), uplift: z.number().min(0).max(5), shift: z.enum(SHIFTS), note: z.string().trim().max(500),
   })
   .partial()
   .extend({ version: z.number().int() });

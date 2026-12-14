@@ -15,6 +15,7 @@ import {
   type SupplierRate,
 } from '@rolling-forecast/engine';
 import type { Db } from '../db/client.js';
+import { readDayRates } from './day-rates.js';
 import { assumptions, catalogItems, clientRates, mixComponents, mixProfiles, rateChanges, recipes, supplierRates, suppliers } from '../db/schema.js';
 
 export interface RateData {
@@ -28,6 +29,11 @@ export interface RateData {
 }
 
 const num = (v: string) => Number(v);
+/** A rate's day-type prices for the engine, left out when it has none. */
+const dayPricesOf = (v: unknown) => {
+  const d = (v ?? {}) as Record<string, number>;
+  return Object.keys(d).length ? { dayPrices: d } : {};
+};
 /** Numbers go to Postgres as text so numeric columns keep every digit. */
 const dec = (v: number) => String(v);
 
@@ -65,10 +71,10 @@ export async function readRateData(db: Db, programId: string) {
     })),
     clientRates: crs
       .filter((r) => codeOf.has(r.itemId))
-      .map((r) => ({ itemCode: codeOf.get(r.itemId)!, version: r.versionNo, lifecycle: r.lifecycle as ClientRate['lifecycle'], agreement: r.agreement as ClientRate['agreement'], rate: num(r.rate) })),
+      .map((r) => ({ itemCode: codeOf.get(r.itemId)!, version: r.versionNo, lifecycle: r.lifecycle as ClientRate['lifecycle'], agreement: r.agreement as ClientRate['agreement'], rate: num(r.rate), ...dayPricesOf(r.dayPrices) })),
     supplierRates: srs
       .filter((r) => codeOf.has(r.itemId) && supplierName.has(r.supplierId))
-      .map((r) => ({ supplier: supplierName.get(r.supplierId)!, itemCode: codeOf.get(r.itemId)!, status: r.status as SupplierRate['status'], rate: num(r.rate), share: num(r.share) })),
+      .map((r) => ({ supplier: supplierName.get(r.supplierId)!, itemCode: codeOf.get(r.itemId)!, status: r.status as SupplierRate['status'], rate: num(r.rate), share: num(r.share), ...dayPricesOf(r.dayPrices) })),
     recipes: rcs
       .filter((r) => codeOf.has(r.clientItemId) && codeOf.has(r.componentItemId))
       .map((r) => ({ clientItem: codeOf.get(r.clientItemId)!, component: codeOf.get(r.componentItemId)!, factor: num(r.factor) })),
@@ -82,8 +88,8 @@ export async function readRateData(db: Db, programId: string) {
 
 /** Resolves every item and mix with the engine, in Active or preview mode. */
 export async function resolveProgramRates(db: Db, programId: string, set: AssumptionSet) {
-  const { data, rows } = await readRateData(db, programId);
-  const book = resolveRates({ ...data, assumptionSet: set });
+  const [{ data, rows }, dayRates] = await Promise.all([readRateData(db, programId), readDayRates(db, programId)]);
+  const book = resolveRates({ ...data, assumptionSet: set, ...(dayRates ? { dayRates } : {}) });
   return { book, data, rows };
 }
 
@@ -135,7 +141,7 @@ export async function loadRateData(tx: Db, programId: string, actorId: string | 
 
   await insertChunked(data.clientRates, (c) =>
     tx.insert(clientRates).values(
-      c.map((r) => ({ programId, itemId: idFor(r.itemCode), versionNo: r.version, lifecycle: r.lifecycle, agreement: r.agreement, rate: dec(r.rate), changeId: change!.id, ...by })),
+      c.map((r) => ({ programId, itemId: idFor(r.itemCode), versionNo: r.version, lifecycle: r.lifecycle, agreement: r.agreement, rate: dec(r.rate), dayPrices: r.dayPrices ?? {}, changeId: change!.id, ...by })),
     ),
   );
 
@@ -146,7 +152,7 @@ export async function loadRateData(tx: Db, programId: string, actorId: string | 
   }
   await insertChunked(data.supplierRates, (c) =>
     tx.insert(supplierRates).values(
-      c.map((r) => ({ programId, supplierId: supplierId.get(r.supplier)!, itemId: idFor(r.itemCode), status: r.status, rate: dec(r.rate), share: dec(r.share), ...by })),
+      c.map((r) => ({ programId, supplierId: supplierId.get(r.supplier)!, itemId: idFor(r.itemCode), status: r.status, rate: dec(r.rate), share: dec(r.share), dayPrices: r.dayPrices ?? {}, ...by })),
     ),
   );
 

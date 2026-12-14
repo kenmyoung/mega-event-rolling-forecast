@@ -13,6 +13,9 @@ import { principalFor } from '../auth.js';
 import type { Db } from '../db/client.js';
 import { catalogItems, forecastLines, programs, quantityRows, users, venues } from '../db/schema.js';
 import { conflict, forbidden, HttpError, notFound } from '../http.js';
+import { priceFor, splitByDayType } from '@rolling-forecast/engine';
+import { resolveProgramRates } from '../rates/book.js';
+import { readDayRates } from '../rates/day-rates.js';
 import { clientRow, describeCodes, priced, rowFields, venueScope } from './lines.js';
 import { serializeVenue } from './venues.js';
 
@@ -71,7 +74,30 @@ export function venuePlanRoutes(app: FastifyInstance, db: Db) {
     const item = discipline === 'equipment' ? (await itemUnits(programId, [before.code])).get(before.code) : undefined;
     const daily = cleanDaily(body.daily);
     const next = engineCounts(discipline, daily, perUnit(item));
-    if (venue.planStatus === 'signed_off') {
+    let chargeChecked = false;
+    if (venue.planStatus === 'signed_off' && discipline === 'labor' && before.billable) {
+      // The client signed off the row's charge. With day-type prices, moving a day
+      // can change it even when the crew-days stay the same.
+      const timeline = timelineWindows(venue.windows as VenueWindow[]);
+      const wasDaily = (before.daily as Daily | null) ?? assumedDaily({ discipline: 'labor', count: Number(before.count), days: Number(before.days), phase: before.phase }, timeline);
+      const [{ book }, dayRates] = await Promise.all([resolveProgramRates(db, programId, 'active'), readDayRates(db, programId)]);
+      const item = book.items.get(before.code);
+      if (item && item.clientRate > 0) {
+        chargeChecked = true;
+        const charge = (crewDays: number, d: Daily | null) => {
+          let total = 0;
+          for (const [dayType, q] of splitByDayType(crewDays, d, dayRates)) total += q * priceFor(item.clientRate, item.clientDay, dayType, before.shift);
+          return total;
+        };
+        const was = charge(Number(before.count) * Number(before.days), wasDaily);
+        const now = charge(next.count * next.days, daily);
+        if (Math.abs(was - now) > 0.005) {
+          const money = (n: number) => n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+          throw conflict(`The client signed off ${money(was)} for this row; these days charge ${money(now)}. Keep the charge the same, or start a new plan version to change it.`);
+        }
+      }
+    }
+    if (venue.planStatus === 'signed_off' && !chargeChecked) {
       const was = chargedQuantity(discipline, Number(before.count), Number(before.days), item);
       const now = chargedQuantity(discipline, next.count, next.days, item);
       if (Math.abs(was - now) > 1e-6) {
