@@ -4,6 +4,31 @@ Client and supplier rate cards arrive as Excel workbooks laid out by whoever iss
 reads them through a **mapping** (which sheet, which row holds the headings, which column is what), shows a
 **preview with a load log**, and writes nothing until someone **commits**.
 
+## Templates
+
+Under **New import**, a rate-card manager can download a template for each pricing model:
+`GET /programs/:id/imports/rate-card-template?model=labor|rental|unit`. Each holds the template sheet
+(headings on row 5, **Supplier** and **Supplier status** on rows 2–3), an Instructions sheet and a hidden
+Lists sheet with the program's units and disciplines for the dropdowns.
+
+| Template | Headings |
+|---|---|
+| Labor | Code, Description, Unit, Discipline, Price, one column per program day type (its name), Overnight |
+| Rental | Code, Description, Unit, Discipline, Day (1 day), Week (7 days), 4 weeks (28 days), Drop-off charge, Pick-up charge |
+| Unit | Code, Description, Unit, Discipline, Price |
+
+A sheet is read as a template when a row in its first ten starts with `Code` and every heading on it is
+one of these (any period named `Name (N days)`). A blank Supplier means client prices. When the upload's
+only coded sheets are templates, the upload is planned at once and opens on the preview.
+
+## Column picker
+
+Other cards are mapped on screen: each heading gets a dropdown saying what the column holds, suggested from
+the heading words (`suggestColumns` in `packages/domain/src/rate-card-columns.ts`) and turned into the
+mapping below (`sheetMappingFromPicks`). A stored mapping opens as picks; settings the picker does not show
+(code pattern, exclusions, rules, defaults, `orColumn`, `onlyIfDifferent`) are kept as they are. The JSON
+mapping below is what the screen sends and what the preview endpoint takes.
+
 ## Flow
 
 | Step | Endpoint | What happens |

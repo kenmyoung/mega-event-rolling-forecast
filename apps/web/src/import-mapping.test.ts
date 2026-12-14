@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { RecordField, SheetInfo } from './api';
-import { guessColumns, missingFields, readable, recordPreviewBody, starterRateCardMapping, startingMapping } from './import-mapping';
+import { guessColumns, missingFields, recordPreviewBody, startingMapping } from './import-mapping';
 
 const sheet = (name: string, headings: string[], headerRow = 1): SheetInfo => ({
   file: 'export.xlsx',
@@ -53,16 +53,3 @@ describe('missingFields and recordPreviewBody', () => {
   });
 });
 
-describe('starterRateCardMapping', () => {
-  it('maps sheets that have a code column and skips the rest', () => {
-    const m = starterRateCardMapping([sheet('Card', ['Item code', 'Description', 'Unit', 'Unit price'], 4), sheet('Notes', ['Text'])]);
-    expect(m.sheets).toEqual([{ sheet: 'Card', headerRow: 4, kind: 'client', columns: { code: 'A', description: ['B'], unit: 'C' }, rates: [{ column: 'D' }] }]);
-  });
-});
-
-describe('readable', () => {
-  it('orders keys for reading, sheets last, recursively', () => {
-    expect(Object.keys(readable({ sheets: [{ rates: [], sheet: 'S', headerRow: 2 }], note: '', agreement: 'Submitted' }) as object)).toEqual(['agreement', 'note', 'sheets']);
-    expect(Object.keys((readable({ sheets: [{ rates: [], sheet: 'S', headerRow: 2 }] }) as { sheets: object[] }).sheets[0]!)).toEqual(['sheet', 'headerRow', 'rates']);
-  });
-});
