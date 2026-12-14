@@ -98,6 +98,18 @@ Labor can price differently on some days (for example weekends and public holida
 
 With no day types and no day prices, every crew-day prices at the base rate, so the reference cases are unchanged.
 
+## Pricing models and rental hires
+
+Each catalog item has a pricing model: **Labor** (day-type prices, above), **Rental** (hire periods and charges) or **Unit** (one price per unit). Volume-tier pricing is not built yet. This departs from the v3 workbook, which decides whether equipment is charged by the day from its unit: only the unit `machine-day` was.
+
+- **Which rows use it.** Labor rows price as labor and print rows per unit, whatever the item's model. Equipment rows on a Rental item are priced as hires; on any other item they are charged once per unit (the most units on site at once when planned by day). An item with no pricing model (as in the reference cases) is Rental when its unit is `machine-day`, else Unit, so the v3 behaviour and the reference cases are unchanged.
+- **Rental terms.** A client rate or supplier quote for a Rental item has its one-day price (the rate; it may be 0 where the card has no day price) and optional `rental` terms: any number of longer periods (name, length in days, price), a drop-off and a pick-up charge per unit, and a minimum hire that overrides the item's for that side. The headline rate shown for the item is the one-day price, or the lowest price per day among its periods where there is none.
+- **Hires.** A row is split into hires. With days by date, each unit is a layer: the first unit is on hire for every day with at least one unit, the second for every day with at least two, and so on (a part unit counts in proportion). Without days by date, each of the row's units is on hire for its days. Each hire is raised to the side's minimum hire.
+- **Cheapest mix.** Each hire is priced at the cheapest combination of the side's periods that covers its length, allowing a longer period to cover a shorter hire when that is cheaper (six days at a week's price). A part day is charged pro rata at the one-day price, or rounded up to a whole day when there is no one-day price. Drop-off and pick-up are added once per unit hired.
+- **Client and supplier separately.** Revenue is the client side. Cost is the supplier quotes' hire cost blended by volume share; items with no quote use the client hire price less the fallback margin; recipe items use the recipe cost per unit-day. The row's quantity is the unit-days charged after the minimum hire, and its client and cost rates are the averages per unit-day, so quantity × rate still gives the amount. The trace (`rental`) lists the periods used on each side.
+- **Sign-off.** After client sign-off a rental row's days can move only while its client charge (money) stays as approved, since the hire periods depend on how long each unit stays.
+- **Upgrading.** Existing items become Rental where the unit is `machine-day`, Labor where they are used on labor rows or team positions or have day prices, and Unit otherwise. A rental row's numbers change only where its days by date were entered and a minimum hire applies, because the minimum now applies to each unit's own hire rather than to the row's average days.
+
 ## Precision
 
 The engine computes in double precision, like Excel. Reference tests compare amounts to within half a cent, and ratios to within 1e-7. Rounding to 2 decimals for amounts and 4 for rates (NFR-08) happens at storage and display, never mid-calculation.

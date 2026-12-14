@@ -7,13 +7,13 @@
 import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { assumedDaily, can, canEditVenueDetails, chargedQuantity, cleanDaily, dailyTotal, engineCounts, type Daily, type PlanStatus, type Principal, promoteTier, resolvePlanTiers, rowDaysSchema, timelineWindows, type VenueWindow } from '@rolling-forecast/domain';
+import { assumedDaily, can, canEditVenueDetails, chargedQuantity, cleanDaily, dailyTotal, engineCounts, hiredByDay, type Daily, type PlanStatus, type Principal, promoteTier, resolvePlanTiers, rowDaysSchema, timelineWindows, type VenueWindow } from '@rolling-forecast/domain';
 import { audit, businessFields, type AuditAction } from '../audit.js';
 import { principalFor } from '../auth.js';
 import type { Db } from '../db/client.js';
 import { catalogItems, forecastLines, programs, quantityRows, users, venues } from '../db/schema.js';
 import { conflict, forbidden, HttpError, notFound } from '../http.js';
-import { priceFor, splitByDayType } from '@rolling-forecast/engine';
+import { hiresOf, priceFor, priceHires, splitByDayType } from '@rolling-forecast/engine';
 import { resolveProgramRates } from '../rates/book.js';
 import { readDayRates } from '../rates/day-rates.js';
 import { clientRow, describeCodes, priced, rowFields, venueScope } from './lines.js';
@@ -44,15 +44,15 @@ export function venuePlanRoutes(app: FastifyInstance, db: Db) {
   }
 
   async function itemUnits(programId: string, codes: string[]) {
-    if (!codes.length) return new Map<string, { unit: string; minHireDays: number }>();
+    if (!codes.length) return new Map<string, { unit: string; minHireDays: number; pricing: string }>();
     const items = await db
-      .select({ code: catalogItems.code, unit: catalogItems.unit, minHireDays: catalogItems.minHireDays })
+      .select({ code: catalogItems.code, unit: catalogItems.unit, minHireDays: catalogItems.minHireDays, pricing: catalogItems.pricing })
       .from(catalogItems)
       .where(and(eq(catalogItems.programId, programId), isNull(catalogItems.deletedAt), inArray(catalogItems.code, codes)));
-    return new Map(items.map((i) => [i.code, { unit: i.unit, minHireDays: i.minHireDays }]));
+    return new Map(items.map((i) => [i.code, { unit: i.unit, minHireDays: i.minHireDays, pricing: i.pricing }]));
   }
-  // Equipment hired per unit (not per machine-day) is charged on the most units on site at once.
-  const perUnit = (item: { unit: string } | undefined) => !!item && item.unit !== 'machine-day';
+  // Equipment priced per unit (not hired by the day) is charged on the most units on site at once.
+  const perUnit = (item: { unit: string; pricing: string } | undefined) => !!item && !hiredByDay(item);
 
   // A row's quantity on each day. After client sign-off the days can still move,
   // but the quantity the row is charged on must stay what the client approved.
@@ -91,6 +91,21 @@ export function venuePlanRoutes(app: FastifyInstance, db: Db) {
         };
         const was = charge(Number(before.count) * Number(before.days), wasDaily);
         const now = charge(next.count * next.days, daily);
+        if (Math.abs(was - now) > 0.005) {
+          const money = (n: number) => n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+          throw conflict(`The client signed off ${money(was)} for this row; these days charge ${money(now)}. Keep the charge the same, or start a new plan version to change it.`);
+        }
+      }
+    }
+    if (venue.planStatus === 'signed_off' && discipline === 'equipment' && item && hiredByDay(item)) {
+      // Rental: the hire periods depend on how long each unit stays, so check the client charge in money.
+      const { book } = await resolveProgramRates(db, programId, 'active');
+      const rental = book.items.get(before.code)?.rental;
+      if (rental && rental.client.periods.length) {
+        chargeChecked = true;
+        const charge = (units: number, days: number, d: Daily | null) => priceHires(rental.client, hiresOf({ units, days, ...(d ? { daily: d } : {}) })).total;
+        const was = charge(Number(before.count), Number(before.days), before.daily as Daily | null);
+        const now = charge(next.count, next.days, daily);
         if (Math.abs(was - now) > 0.005) {
           const money = (n: number) => n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
           throw conflict(`The client signed off ${money(was)} for this row; these days charge ${money(now)}. Keep the charge the same, or start a new plan version to change it.`);

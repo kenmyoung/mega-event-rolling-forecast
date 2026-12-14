@@ -7,12 +7,14 @@ export type CatalogFilter = 'all' | 'proposed' | 'attention' | 'unpriced';
 export interface CatalogQuery {
   q: string;
   discipline: string;
+  /** Pricing model, '' for all. */
+  pricing?: string;
   filter: CatalogFilter;
   /** When set, only these item codes. */
   only?: string[];
 }
 
-export function filterCatalog(items: CatalogItem[], { q, discipline, filter, only }: CatalogQuery): CatalogItem[] {
+export function filterCatalog(items: CatalogItem[], { q, discipline, pricing, filter, only }: CatalogQuery): CatalogItem[] {
   const needle = q.trim().toLowerCase();
   const codes = only ? new Set(only) : null;
   return items.filter(
@@ -20,6 +22,7 @@ export function filterCatalog(items: CatalogItem[], { q, discipline, filter, onl
       (!codes || codes.has(i.code)) &&
       (!needle || i.code.toLowerCase().includes(needle) || i.description.toLowerCase().includes(needle)) &&
       (!discipline || i.discipline === discipline) &&
+      (!pricing || i.pricing === pricing) &&
       (filter === 'all' ||
         (filter === 'proposed' && !!i.proposed) ||
         (filter === 'attention' && !!i.check && i.check !== 'OK') ||

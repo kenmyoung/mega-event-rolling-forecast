@@ -9,6 +9,11 @@ or behaviour and PATCH for fixes.
 
 ## Unreleased
 
+- Rate cards: each item now has a **Pricing** model: Labor, Rental or Unit. The item shows only the setup its model needs, so **Day prices** appear on Labor items only and no longer on vehicles or materials. Filter the catalog by pricing. Change it from Edit on the item.
+- **Rental rates** for vehicles, plant and equipment: a client rate or supplier quote can list any number of hire periods as the card has them (for example a day, a week and four weeks), plus drop-off and pick-up per unit and its own minimum hire. Each unit's hire is priced at the cheapest mix of periods, on the client and supplier side separately. The item shows the client card beside each supplier quote; enter a client rate in one form (**Save and use now** or **Save as proposal**) and edit a quote in place. The line trace shows the periods used and the charges.
+- Imports: a rate-card mapping can load a column as a rental period (`period`) or as the drop-off or pick-up charge (`charge`). See docs/RATE_CARD_IMPORT.md.
+- **Check after updating:** items with the unit `machine-day` become Rental, items used for labor or with day prices become Labor, and the rest Unit. Set vehicles and equipment that bill by the day to Rental (Edit item); until then they charge one price per unit, as before.
+
 - Fix: **Mark submitted** and **Mark agreed** on a client rate no longer drop its day prices. Updating repairs rates already affected: each Submitted or Agreed version gets back the day prices of the version before it.
 - Rate cards: a new client rate is entered in one form, with the base price and every day price together. **Save and use now** adopts it at once; **Save as proposal** keeps the current rate in the forecast until it is adopted. A waiting proposal now shows beside the rate in use (amber), with an Adopt button right there, so day prices no longer seem to revert. Each rate version in the history lists its day prices.
 - Rate cards: an item's **Code** can now be changed from Edit on the item. The new code carries over to every forecast line quantity row and Team plan position that uses the item, so nothing needs re-entering and totals don't change. Snapshots keep the old code. A code already used by another item or mix is refused.

@@ -3,7 +3,7 @@
 // load log. Pure: no database access, so the same plan can be previewed and
 // then re-checked at commit.
 
-import type { RateCardMapping } from '@rolling-forecast/domain';
+import type { PricingModel, RateCardMapping, RentalTermsInput } from '@rolling-forecast/domain';
 import { columnIndex, type Cell, type Sheet } from './workbook.js';
 
 export interface CurrentRates {
@@ -11,11 +11,14 @@ export interface CurrentRates {
   activeClient: Map<string, number>;
   proposedClient: Map<string, number>;
   /** Live, non-expired supplier rates keyed by "supplier|code". */
-  supplierRates: Map<string, { id: string; rate: number; status: string; share: number; dayPrices?: Record<string, number> }[]>;
+  supplierRates: Map<string, { id: string; rate: number; status: string; share: number; dayPrices?: Record<string, number>; rental?: RentalTermsInput }[]>;
   suppliers: Set<string>;
   /** Day prices on the Active and Proposed client rates, by code. */
   activeClientDays?: Map<string, Record<string, number>>;
   proposedClientDays?: Map<string, Record<string, number>>;
+  /** Rental periods and charges on the Active and Proposed client rates, by code. */
+  activeClientRental?: Map<string, RentalTermsInput>;
+  proposedClientRental?: Map<string, RentalTermsInput>;
   /** The program's day type codes; a mapping can load prices for these and 'overnight'. */
   dayTypeCodes?: Set<string>;
 }
@@ -52,6 +55,7 @@ export interface NewItem {
   description: string;
   unit: string;
   side: 'Sell' | 'Cost' | 'Both';
+  pricing: PricingModel;
   fallbackMarginKey: string;
   variant: string;
   parentCode: string;
@@ -67,6 +71,8 @@ export interface PlannedClientRate {
   replacesProposal: number | null;
   /** Prices by day type or overnight, from the mapping's day-type columns. */
   dayPrices?: Record<string, number>;
+  /** Rental periods and charges, from the mapping's period and charge columns. */
+  rental?: RentalTermsInput;
 }
 
 export interface PlannedSupplierRate {
@@ -78,6 +84,7 @@ export interface PlannedSupplierRate {
   /** Existing rows from the same supplier for the item, to mark Expired. */
   replaces: string[];
   dayPrices?: Record<string, number>;
+  rental?: RentalTermsInput;
 }
 
 export interface RateCardPlan {
@@ -95,6 +102,8 @@ export interface RateCardPlan {
     supplierRates: number;
     /** Rates loaded with day-type or overnight prices. */
     dayPriced: number;
+    /** Rates loaded with rental periods or charges. */
+    rentalPriced: number;
     noBids: number;
     duplicates: number;
     conflicts: number;
@@ -124,6 +133,20 @@ const sameDays = (a: Record<string, number> | undefined, b: Record<string, numbe
   return ka.length === kb.length && ka.every((k) => b?.[k] !== undefined && same(a![k]!, b[k]!));
 };
 const OVERNIGHT = 'overnight';
+/** Same periods (by length and price) and the same charges. */
+const sameRental = (a: RentalTermsInput | undefined, b: RentalTermsInput | undefined) => {
+  const pa = [...(a?.periods ?? [])].sort((x, y) => x.days - y.days);
+  const pb = [...(b?.periods ?? [])].sort((x, y) => x.days - y.days);
+  return (
+    pa.length === pb.length &&
+    pa.every((p, i) => p.days === pb[i]!.days && same(p.price, pb[i]!.price) && p.name === pb[i]!.name) &&
+    same(a?.dropOff ?? 0, b?.dropOff ?? 0) &&
+    same(a?.pickUp ?? 0, b?.pickUp ?? 0)
+  );
+};
+const hasRental = (r: RentalTermsInput | undefined) => !!r && ((r.periods?.length ?? 0) > 0 || r.dropOff !== undefined || r.pickUp !== undefined);
+/** A price column that loads onto the main item rather than as a variant. */
+const onMain = (spec: { dayTypes?: string[]; period?: unknown; charge?: unknown }) => !!spec.dayTypes?.length || !!spec.period || !!spec.charge;
 const fmt = (n: number) => String(Math.round(n * 1e6) / 1e6);
 
 export function planRateCard(sheets: Sheet[], mapping: RateCardMapping, current: CurrentRates): RateCardPlan {
@@ -220,7 +243,7 @@ export function planRateCard(sheets: Sheet[], mapping: RateCardMapping, current:
         }
         return p;
       });
-      const mainIndex = m.rates.findIndex((r) => r.suffix === '' && !r.dayTypes?.length);
+      const mainIndex = m.rates.findIndex((r) => r.suffix === '' && !onMain(r));
       const mainPrice = mainIndex >= 0 ? prices[mainIndex]!.price : ({ kind: 'empty' } as const);
       const round = (v: number) => (mapping.roundTo === undefined ? v : Math.round(v * 10 ** mapping.roundTo) / 10 ** mapping.roundTo);
 
@@ -238,6 +261,24 @@ export function planRateCard(sheets: Sheet[], mapping: RateCardMapping, current:
         for (const k of spec.dayTypes) if (!unknownDayTypes.has(k)) dayPrices[k] = round(price.value);
       }
       const hasDays = Object.keys(dayPrices).length > 0;
+
+      // Rental period and charge columns: the main item's hire periods and per-unit charges.
+      const rental: RentalTermsInput = { periods: [] };
+      for (const [i, spec] of m.rates.entries()) {
+        if (!(spec.period || spec.charge) || consumed.has(spec.column.toUpperCase())) continue;
+        const { price } = prices[i]!;
+        const what = spec.period ? spec.period.name : spec.charge === 'dropOff' ? 'drop-off' : 'pick-up';
+        if (price.kind === 'other') {
+          log.push({ level: 'warning', type: 'no_bid', sheet: label, row: rowNo, code, message: `No price: ${code} (${label}) ${what} – value '${price.raw}' – not loaded` });
+          continue;
+        }
+        if (price.kind !== 'number' || price.value < 0) continue;
+        if (spec.period) rental.periods.push({ name: spec.period.name, days: spec.period.days, price: round(price.value) });
+        else if (spec.charge === 'dropOff') rental.dropOff = round(price.value);
+        else rental.pickUp = round(price.value);
+      }
+      const mapsRental = m.rates.some((r) => r.period || r.charge);
+      const rentalLoaded = hasRental(rental) ? rental : undefined;
       // A mapping with no day-type columns leaves an item's day prices as they are.
       const mapsDays = m.rates.some((r) => r.dayTypes?.length);
       if (hasDays && mainPrice.kind !== 'number') {
@@ -246,11 +287,14 @@ export function planRateCard(sheets: Sheet[], mapping: RateCardMapping, current:
 
       for (const [i, spec] of m.rates.entries()) {
         let finalCode = code + spec.suffix;
-        if (spec.dayTypes?.length) continue;
+        if (onMain(spec)) continue;
         if (consumed.has(spec.column.toUpperCase())) continue;
         const days = i === mainIndex && hasDays ? dayPrices : undefined;
+        const hire = i === mainIndex ? rentalLoaded : undefined;
         const nonEmpty = (d: Record<string, number> | undefined) => (d && Object.keys(d).length ? d : undefined);
-        const { price, tiers } = prices[i]!;
+        const { tiers } = prices[i]!;
+        // A rental card may have no one-day price; its periods still load, with no day price.
+        const price = prices[i]!.price.kind === 'empty' && hire?.periods?.length ? ({ kind: 'number', value: 0 } as const) : prices[i]!.price;
         if (price.kind === 'empty') continue;
         if (price.kind === 'other') {
           log.push({ level: 'warning', type: 'no_bid', sheet: label, row: rowNo, code: finalCode, message: `No bid / no price: ${finalCode} (${label}) ${short} – value '${price.raw}' – not loaded` });
@@ -293,12 +337,12 @@ export function planRateCard(sheets: Sheet[], mapping: RateCardMapping, current:
           const share = cShare >= 0 ? readPrice(row[cShare]) : { kind: 'empty' as const };
           const shareValue = share.kind === 'number' ? (share.value > 1 ? share.value / 100 : share.value) : 1;
           const existing = current.supplierRates.get(`${m.supplier}|${finalCode}`) ?? [];
-          if (existing.length === 1 && same(existing[0]!.rate, rate) && existing[0]!.status === m.supplierStatus && same(existing[0]!.share, shareValue) && (!mapsDays || sameDays(existing[0]!.dayPrices, days))) {
+          if (existing.length === 1 && same(existing[0]!.rate, rate) && existing[0]!.status === m.supplierStatus && same(existing[0]!.share, shareValue) && (!mapsDays || sameDays(existing[0]!.dayPrices, days)) && (!mapsRental || sameRental(existing[0]!.rental, hire))) {
             unchanged++;
             continue;
           }
           if (!current.suppliers.has(m.supplier)) newSuppliers.add(m.supplier);
-          supplierRates.push({ supplier: m.supplier, code: finalCode, rate, status: m.supplierStatus, share: shareValue, replaces: existing.map((e) => e.id), ...(mapsDays ? (days ? { dayPrices: days } : {}) : nonEmpty(existing[0]?.dayPrices) ? { dayPrices: existing[0]!.dayPrices! } : {}) });
+          supplierRates.push({ supplier: m.supplier, code: finalCode, rate, status: m.supplierStatus, share: shareValue, replaces: existing.map((e) => e.id), ...(mapsDays ? (days ? { dayPrices: days } : {}) : nonEmpty(existing[0]?.dayPrices) ? { dayPrices: existing[0]!.dayPrices! } : {}), ...(mapsRental ? (hire ? { rental: hire } : {}) : hasRental(existing[0]?.rental) ? { rental: existing[0]!.rental! } : {}) });
           continue;
         }
 
@@ -326,6 +370,7 @@ export function planRateCard(sheets: Sheet[], mapping: RateCardMapping, current:
             description,
             unit: spec.unit || rowUnit || 'each',
             side: m.defaults.side === 'Cost' ? 'Sell' : m.defaults.side,
+            pricing: m.defaults.pricing ?? (mapsRental ? 'Rental' : mapsDays ? 'Labor' : 'Unit'),
             fallbackMarginKey: spec.fallbackMarginKey ?? m.defaults.fallbackMarginKey,
             variant: spec.variant || (spec.suffix ? spec.suffix.replace(/^-/, '') : 'Standard'),
             parentCode: code,
@@ -336,16 +381,22 @@ export function planRateCard(sheets: Sheet[], mapping: RateCardMapping, current:
             if (rule.unit !== undefined) item.unit = rule.unit;
             if (rule.side !== undefined && rule.side !== 'Cost') item.side = rule.side;
             if (rule.fallbackMarginKey !== undefined) item.fallbackMarginKey = rule.fallbackMarginKey;
+            if (rule.pricing !== undefined) item.pricing = rule.pricing;
           }
           newItems.set(finalCode, item);
         }
         const active = current.activeClient.get(finalCode);
         const proposed = current.proposedClient.get(finalCode);
         const kept = nonEmpty(current.activeClientDays?.get(finalCode));
-        const withDays = mapsDays ? (days ? { dayPrices: days } : {}) : kept ? { dayPrices: kept } : {};
-        const matches = (price: number | undefined, days_?: Map<string, Record<string, number>>) => price !== undefined && same(price, rate) && (!mapsDays || sameDays(days_?.get(finalCode), days));
+        const keptHire = current.activeClientRental?.get(finalCode);
+        const withDays = {
+          ...(mapsDays ? (days ? { dayPrices: days } : {}) : kept ? { dayPrices: kept } : {}),
+          ...(mapsRental ? (hire ? { rental: hire } : {}) : hasRental(keptHire) ? { rental: keptHire! } : {}),
+        };
+        const matches = (price: number | undefined, days_?: Map<string, Record<string, number>>, hire_?: Map<string, RentalTermsInput>) =>
+          price !== undefined && same(price, rate) && (!mapsDays || sameDays(days_?.get(finalCode), days)) && (!mapsRental || sameRental(hire_?.get(finalCode), hire));
         if (active === undefined) clientRates.set(finalCode, { code: finalCode, rate, mode: 'active', from: null, replacesProposal: null, ...withDays });
-        else if (matches(active, current.activeClientDays) || matches(proposed, current.proposedClientDays)) unchanged++;
+        else if (matches(active, current.activeClientDays, current.activeClientRental) || matches(proposed, current.proposedClientDays, current.proposedClientRental)) unchanged++;
         else clientRates.set(finalCode, { code: finalCode, rate, mode: 'proposed', from: active, replacesProposal: proposed ?? null, ...withDays });
       }
     }
@@ -367,6 +418,7 @@ export function planRateCard(sheets: Sheet[], mapping: RateCardMapping, current:
       unchanged,
       supplierRates: supplierRates.length,
       dayPriced: rates.filter((r) => r.dayPrices).length + supplierRates.filter((r) => r.dayPrices).length,
+      rentalPriced: rates.filter((r) => r.rental).length + supplierRates.filter((r) => r.rental).length,
       noBids: count('no_bid'),
       duplicates: count('duplicate_code'),
       conflicts: count('conflict'),

@@ -2,12 +2,14 @@
 // agreed), what each item costs and on what basis, supplier rates, and the
 // history of rate changes. Editing needs rates.manage; costs need costs.view.
 
-import { SUPPLIER_RATE_STATUSES } from '@rolling-forecast/domain';
+import { PRICING_MODELS, SUPPLIER_RATE_STATUSES } from '@rolling-forecast/domain';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate } from '@tanstack/react-router';
 import { Fragment, useId, useState, type ReactNode } from 'react';
 import { api, type CatalogItem, type DayRates, type ClientRateVersion, type RateChange, type Supplier, type SupplierRate } from '../api';
 import { DeleteWithReason } from '../components/LineEditing';
+import { RentalSetup } from '../components/RentalSetup';
+import { rentalSummary } from '../rental-view';
 import { useProgram } from '../components/Shell';
 import { UnsavedNote, UnsavedScope, useDiscardGuard, useUnsavedChanges } from '../components/Unsaved';
 import { ErrorBox, Kpi, Skeletons } from '../components/ui';
@@ -17,6 +19,12 @@ import { priceColumns, readDayPrices } from '../day-types-view';
 import { disciplines, filterCatalog, proposedChange, type CatalogFilter } from '../rate-cards-view';
 import { ratesRoute, type RatesTab } from '../router';
 
+const PRICING_LABEL: Record<string, string> = { Labor: 'Labor (day-type prices)', Rental: 'Rental (hire periods)', Unit: 'Unit (one price per unit)' };
+const PRICING_HINT: Record<string, string> = {
+  Labor: 'Labor items can take prices for weekends, holidays and overnight, set up under Day types.',
+  Rental: 'Rental items are hired by the day: cards can add longer periods (a week, four weeks) and drop-off and pick-up per unit.',
+  Unit: 'Unit items charge one price per unit, however long they are used.',
+};
 const AGREEMENT_CHIP: Record<string, string> = { Agreed: 'good', Submitted: 'blue', Proposed: '', None: 'risk' };
 const STATUS_CHIP: Record<string, string> = { Signed: 'good', Quoted: 'blue', Expired: '' };
 const RATE_KEYS = ['catalog', 'supplier-rates', 'rate-changes', 'client-rate-history', 'team', 'team-staffing', ...FORECAST_KEYS];
@@ -84,19 +92,20 @@ function Catalog({ items, only, onShowAll }: { items: CatalogItem[]; /** Item co
   const refresh = useRefresh();
   const [q, setQ] = useState('');
   const [discipline, setDiscipline] = useState('');
+  const [pricing, setPricing] = useState('');
   const [filter, setFilter] = useState<CatalogFilter>('all');
   const [open, setOpen] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
   const openRow = useDiscardGuard();
   const newForm = useDiscardGuard();
   const [selected, setSelected] = useState<Set<string>>(new Set());
-  const shown = filterCatalog(items, { q, discipline, filter, only });
+  const shown = filterCatalog(items, { q, discipline, pricing, filter, only });
   const proposals = items.filter((i) => i.proposed);
   const attention = items.filter((i) => i.check && i.check !== 'OK').length;
   const unpriced = items.filter((i) => i.side !== 'Cost' && !i.active).length;
   const agreed = items.filter((i) => i.active?.agreement === 'Agreed').length;
   const priced = items.filter((i) => i.active).length;
-  const ids = { q: useId(), d: useId() };
+  const ids = { q: useId(), d: useId(), p: useId() };
 
   const adopt = useMutation({
     mutationFn: () => api(`/programs/${programId}/client-rates/adopt`, { method: 'POST', body: { note: 'Adopted on the rate cards screen' } }),
@@ -143,6 +152,15 @@ function Catalog({ items, only, onShowAll }: { items: CatalogItem[]; /** Item co
               <option value="">All</option>
               {disciplines(items).map((d) => (
                 <option key={d}>{d}</option>
+              ))}
+            </select>
+          </div>
+          <div className="form-field">
+            <label htmlFor={ids.p}>Pricing</label>
+            <select id={ids.p} value={pricing} onChange={(e) => setPricing(e.target.value)}>
+              <option value="">All</option>
+              {PRICING_MODELS.map((p) => (
+                <option key={p}>{p}</option>
               ))}
             </select>
           </div>
@@ -316,13 +334,14 @@ function ItemForm({ item, onDone }: { item?: CatalogItem; onDone: () => void }) 
     discipline: item?.discipline ?? '',
     unit: item?.unit ?? '',
     side: item?.side ?? 'Sell',
+    pricing: item?.pricing ?? 'Unit',
     minHireDays: String(item?.minHireDays ?? 0),
     fallbackMarginKey: item?.fallbackMarginKey ?? '',
     rate: '',
   });
   const save = useMutation({
     mutationFn: async () => {
-      const body = { description: f.description.trim(), discipline: f.discipline.trim(), unit: f.unit.trim(), side: f.side, minHireDays: Number(f.minHireDays) || 0, ...(can('costs.view') ? { fallbackMarginKey: f.fallbackMarginKey.trim() } : {}) };
+      const body = { description: f.description.trim(), discipline: f.discipline.trim(), unit: f.unit.trim(), side: f.side, pricing: f.pricing, minHireDays: Number(f.minHireDays) || 0, ...(can('costs.view') ? { fallbackMarginKey: f.fallbackMarginKey.trim() } : {}) };
       if (item) return api(`/programs/${programId}/catalog/${item.id}`, { method: 'PATCH', body: { ...body, ...(recoding ? { code: f.code.trim() } : {}), version: item.version } });
       const created = await api<{ id: string }>(`/programs/${programId}/catalog`, { method: 'POST', body: { ...body, code: f.code.trim() } });
       // A first rate for a new item is a proposal, adopted like any other.
@@ -363,10 +382,25 @@ function ItemForm({ item, onDone }: { item?: CatalogItem; onDone: () => void }) 
             </select>
           )}
         </F>
-        <F label="Minimum hire days">{(id) => <input id={id} type="number" min={0} max={365} value={f.minHireDays} onChange={set('minHireDays')} />}</F>
+        <F label="Pricing">
+          {(id) => (
+            <select id={id} value={f.pricing} onChange={set('pricing')} aria-describedby={`${id}-hint`}>
+              {PRICING_MODELS.map((p) => (
+                <option key={p} value={p}>
+                  {PRICING_LABEL[p]}
+                </option>
+              ))}
+            </select>
+          )}
+        </F>
+        {f.pricing === 'Rental' && <F label="Minimum hire days">{(id) => <input id={id} type="number" min={0} max={365} value={f.minHireDays} onChange={set('minHireDays')} />}</F>}
         {can('costs.view') && <F label="Fallback margin key">{(id) => <input id={id} value={f.fallbackMarginKey} onChange={set('fallbackMarginKey')} maxLength={64} placeholder="Assumption key" />}</F>}
         {!item && f.side !== 'Cost' && <F label="Client rate (proposed)">{(id) => <input id={id} inputMode="decimal" value={f.rate} onChange={set('rate')} placeholder="Optional" />}</F>}
       </div>
+      <p className="hint" role="note">
+        {PRICING_HINT[f.pricing as keyof typeof PRICING_HINT]}
+        {item && f.pricing !== item.pricing ? ' Prices entered under the old pricing stay in the rate history but stop pricing the forecast.' : ''}
+      </p>
       {recoding && (
         <p className="muted" role="note">
           Changing the code from {item.code} to {f.code.trim()} also changes it on every forecast line quantity and Team plan position that uses this item. Snapshots keep the old code.
@@ -427,8 +461,8 @@ function ItemDetail({ item, onClose }: { item: CatalogItem; onClose: () => void 
             <thead>
               <tr>
                 <th>Version</th>
-                <th className="num">Rate</th>
-                <th>Day prices</th>
+                <th className="num">{item.pricing === 'Rental' ? 'Day price' : 'Rate'}</th>
+                {item.pricing !== 'Unit' && <th>{item.pricing === 'Rental' ? 'Periods and charges' : 'Day prices'}</th>}
                 <th>State</th>
                 <th>Since</th>
               </tr>
@@ -438,7 +472,8 @@ function ItemDetail({ item, onClose }: { item: CatalogItem; onClose: () => void 
                 <tr key={h.id}>
                   <td>v{h.version}</td>
                   <td className="num">{money(h.rate, cur)}</td>
-                  <td className="hint">{dayPricesSummary(h.dayPrices, days.data?.dayRates, cur)}</td>
+                  {item.pricing === 'Labor' && <td className="hint">{dayPricesSummary(h.dayPrices, days.data?.dayRates, cur)}</td>}
+                  {item.pricing === 'Rental' && <td className="hint">{rentalSummary(0, h.rental, cur)}</td>}
                   <td>
                     {h.lifecycle === 'Proposed' ? <strong>Proposed, not in use yet</strong> : h.lifecycle}
                     {h.lifecycle === 'Active' && ` · ${rateStatusLabel(h.agreement)}`}
@@ -451,7 +486,7 @@ function ItemDetail({ item, onClose }: { item: CatalogItem; onClose: () => void 
         ) : (
           <p className="hint">{history.isLoading ? 'Loading…' : 'No client rate yet.'}</p>
         )}
-        {manage && item.side !== 'Cost' && <ClientRateEditor item={item} onAdopt={() => adoptOne.mutate()} adopting={adoptOne.isPending} />}
+        {manage && item.side !== 'Cost' && item.pricing !== 'Rental' && <ClientRateEditor item={item} onAdopt={() => adoptOne.mutate()} adopting={adoptOne.isPending} />}
         {manage && item.active && item.active.agreement !== 'Agreed' && (
           <div className="action-bar" style={{ marginTop: 10 }}>
             <span className="hint">Active rate is {rateStatusLabel(item.active.agreement).toLowerCase()}.</span>
@@ -495,12 +530,13 @@ function ItemDetail({ item, onClose }: { item: CatalogItem; onClose: () => void 
                 </dd>
               </>
             )}
-            <dt>Minimum hire</dt>
-            <dd>{item.minHireDays ? `${item.minHireDays} days` : 'None'}</dd>
+            <dt>Pricing</dt>
+            <dd>{item.pricing}</dd>
           </dl>
         </div>
       )}
-      <DayPrices item={item} supplierRates={mine} />
+      {item.pricing === 'Labor' && <DayPrices item={item} supplierRates={mine} />}
+      {item.pricing === 'Rental' && <RentalSetup item={item} supplierRates={mine} onAdopt={() => adoptOne.mutate()} adopting={adoptOne.isPending} onSaved={refresh} />}
       {manage && (
         <div className="action-bar" style={{ gridColumn: '1 / -1' }}>
           <button type="button" className="btn small" onClick={() => setMode('edit')}>

@@ -21,6 +21,7 @@ import {
   supplierRateCreateSchema,
   supplierRateUpdateSchema,
   type Principal,
+  type RentalTermsInput,
 } from '@rolling-forecast/domain';
 import { SUPPLIER_TIERS, type ResolvedItem, type ResolvedMix } from '@rolling-forecast/engine';
 import { audit, businessFields } from '../audit.js';
@@ -42,7 +43,7 @@ function requireCap(who: Principal, cap: Parameters<typeof can>[1]) {
 }
 
 const rateVersion = (r: ClientRateRow | undefined) =>
-  r ? { id: r.id, version: r.versionNo, agreement: r.agreement, rate: Number(r.rate), dayPrices: (r.dayPrices ?? {}) as Record<string, number> } : null;
+  r ? { id: r.id, version: r.versionNo, agreement: r.agreement, rate: Number(r.rate), dayPrices: (r.dayPrices ?? {}) as Record<string, number>, rental: (r.rental ?? {}) as RentalTermsInput } : null;
 
 /** Catalog row at client rates: the only shape venue roles ever receive. */
 function clientView(item: ItemRow, resolved: ResolvedItem | undefined, active?: ClientRateRow, proposed?: ClientRateRow) {
@@ -53,6 +54,7 @@ function clientView(item: ItemRow, resolved: ResolvedItem | undefined, active?: 
     description: item.description,
     unit: item.unit,
     side: item.side,
+    pricing: item.pricing,
     minHireDays: item.minHireDays,
     variant: item.variant,
     parentCode: item.parentCode,
@@ -222,7 +224,7 @@ export function rateRoutes(app: FastifyInstance, db: Db) {
     const item = await liveItem(db, programId, itemId);
     if (item.side === 'Cost' && !can(who, 'costs.view')) throw notFound('Item not found');
     const rows = await db.select().from(clientRates).where(and(eq(clientRates.itemId, itemId), isNull(clientRates.deletedAt))).orderBy(desc(clientRates.versionNo));
-    return rows.map((r) => ({ id: r.id, version: r.versionNo, lifecycle: r.lifecycle, agreement: r.agreement, rate: Number(r.rate), dayPrices: r.dayPrices ?? {}, changeId: r.changeId, createdAt: r.createdAt, createdBy: r.createdBy }));
+    return rows.map((r) => ({ id: r.id, version: r.versionNo, lifecycle: r.lifecycle, agreement: r.agreement, rate: Number(r.rate), dayPrices: r.dayPrices ?? {}, rental: r.rental ?? {}, changeId: r.changeId, createdAt: r.createdAt, createdBy: r.createdBy }));
   });
 
   /** Proposes new client rates. An open proposal for the same item is superseded by the new one. */
@@ -242,10 +244,11 @@ export function rateRoutes(app: FastifyInstance, db: Db) {
       const next = await nextVersions(t, ids);
       // A proposal without day prices keeps the item's current ones.
       const current = await t
-        .select({ itemId: clientRates.itemId, dayPrices: clientRates.dayPrices })
+        .select({ itemId: clientRates.itemId, dayPrices: clientRates.dayPrices, rental: clientRates.rental })
         .from(clientRates)
         .where(and(inArray(clientRates.itemId, ids), eq(clientRates.lifecycle, 'Active'), isNull(clientRates.deletedAt)));
       const currentDays = new Map(current.map((c) => [c.itemId, c.dayPrices ?? {}]));
+      const currentRental = new Map(current.map((c) => [c.itemId, c.rental ?? {}]));
       const replaced = await t
         .update(clientRates)
         .set({ lifecycle: 'Superseded', version: sql`${clientRates.version} + 1`, updatedAt: new Date(), updatedBy: who.userId })
@@ -254,12 +257,12 @@ export function rateRoutes(app: FastifyInstance, db: Db) {
       const change = await recordChange(t, who, programId, 'propose', note, items.length);
       const created = await t
         .insert(clientRates)
-        .values(items.map((i) => ({ programId, itemId: i.itemId, versionNo: next(i.itemId), lifecycle: 'Proposed', agreement: 'Proposed', rate: String(i.rate), dayPrices: i.dayPrices ?? currentDays.get(i.itemId) ?? {}, changeId: change.id, createdBy: who.userId, updatedBy: who.userId })))
+        .values(items.map((i) => ({ programId, itemId: i.itemId, versionNo: next(i.itemId), lifecycle: 'Proposed', agreement: 'Proposed', rate: String(i.rate), dayPrices: i.dayPrices ?? currentDays.get(i.itemId) ?? {}, rental: i.rental ?? currentRental.get(i.itemId) ?? {}, changeId: change.id, createdBy: who.userId, updatedBy: who.userId })))
         .returning();
       await audit(t, {
         programId, actorId: who.userId, entity: 'rate_change', entityId: change.id, action: 'create',
         before: { proposals: replaced.map((r) => ({ item: code.get(r.itemId), version: r.versionNo, rate: Number(r.rate) })) },
-        after: { kind: 'propose', note, proposals: created.map((r) => ({ item: code.get(r.itemId), version: r.versionNo, rate: Number(r.rate), dayPrices: r.dayPrices })) },
+        after: { kind: 'propose', note, proposals: created.map((r) => ({ item: code.get(r.itemId), version: r.versionNo, rate: Number(r.rate), dayPrices: r.dayPrices, rental: r.rental })) },
       });
       return { changeId: change.id, proposed: created.length, replaced: replaced.length };
     });
@@ -331,7 +334,7 @@ export function rateRoutes(app: FastifyInstance, db: Db) {
         .where(inArray(clientRates.id, toChange.map((r) => r.id)));
       const created = await t
         .insert(clientRates)
-        .values(toChange.map((r) => ({ programId, itemId: r.itemId, versionNo: next(r.itemId), lifecycle: 'Active', agreement, rate: r.rate, dayPrices: r.dayPrices ?? {}, changeId: change.id, createdBy: who.userId, updatedBy: who.userId })))
+        .values(toChange.map((r) => ({ programId, itemId: r.itemId, versionNo: next(r.itemId), lifecycle: 'Active', agreement, rate: r.rate, dayPrices: r.dayPrices ?? {}, rental: r.rental ?? {}, changeId: change.id, createdBy: who.userId, updatedBy: who.userId })))
         .returning();
       await audit(t, {
         programId, actorId: who.userId, entity: 'rate_change', entityId: change.id, action: 'create',
@@ -381,7 +384,7 @@ export function rateRoutes(app: FastifyInstance, db: Db) {
       .orderBy(asc(catalogItems.code), asc(suppliers.name));
     return rows.map(({ r, supplier, itemCode }) => ({
       id: r.id, supplierId: r.supplierId, supplier, itemId: r.itemId, itemCode, status: r.status,
-      rate: Number(r.rate), share: Number(r.share), dayPrices: (r.dayPrices ?? {}) as Record<string, number>, reference: r.reference, version: r.version,
+      rate: Number(r.rate), share: Number(r.share), dayPrices: (r.dayPrices ?? {}) as Record<string, number>, rental: (r.rental ?? {}) as RentalTermsInput, reference: r.reference, version: r.version,
     }));
   });
 

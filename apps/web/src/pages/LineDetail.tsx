@@ -12,6 +12,7 @@ import { AddRowForm, DeleteWithReason, LineForm } from '../components/LineEditin
 import { ExpenseLineBody } from '../components/ExpenseRows';
 import { QtyInput, ShiftSelect } from '../components/QtyInput';
 import { dayTypeName } from '../day-types-view';
+import { mixWords } from '../rental-view';
 import { cellColors, cellFirmness } from '../firmness-grid';
 import { money, monthRange, number, pct, rateStatusLabel } from '../format';
 import { useDayRates, useLine } from '../queries';
@@ -21,7 +22,8 @@ const DISCIPLINE = { print: 'Print', labor: 'Labor', equipment: 'Equipment' } as
 
 function quantityText(r: LineRow): string {
   if (r.discipline === 'labor') return `${number(r.crew ?? 0, 2)} crew × ${number(r.days ?? 0, 2)} days`;
-  if (r.discipline === 'equipment') return `${number(r.units ?? 0, 2)} units × ${number(r.days ?? 0, 2)} days`;
+  if (r.discipline === 'equipment' && r.rental) return `${number(r.units ?? 0, 2)} units × ${number(r.days ?? 0, 2)} days on hire, after the minimum hire`;
+  if (r.discipline === 'equipment') return `${number(r.units ?? 0, 2)} units`;
   return `${number(r.quantity ?? 0, 2)} ${r.unit}`;
 }
 
@@ -372,8 +374,8 @@ function Trace({ r, currency, seesCosts, bands, programId }: { r: LineRow; curre
           </span>
           <div>
             <strong style={{ fontWeight: 600 }}>
-              Client rate: {m(r.clientRate)} per {r.unit || 'unit'}
-              {r.dayMix ? ' on average' : ''}
+              Client rate: {m(r.clientRate)} per {r.rental ? 'unit-day' : r.unit || 'unit'}
+              {r.dayMix || r.rental ? ' on average' : ''}
             </strong>
             <br />
             <span className="muted">
@@ -393,6 +395,20 @@ function Trace({ r, currency, seesCosts, bands, programId }: { r: LineRow; curre
                   ))}
                 </tbody>
               </table>
+            )}
+            {r.rental && (
+              <ul className="plain-list rental-trace" aria-label="Hire periods">
+                <li>
+                  Client: {mixWords(r.rental.client.mix) || 'no periods'} = {m(r.rental.client.hire)}
+                  {r.rental.client.charges ? `, plus ${m(r.rental.client.charges)} drop-off and pick-up` : ''}
+                </li>
+                {seesCosts && r.rental.cost && (
+                  <li className="muted">
+                    Supplier: {mixWords(r.rental.cost.mix) || 'no periods'} = {m(r.rental.cost.hire)}
+                    {r.rental.cost.charges ? `, plus ${m(r.rental.cost.charges)} drop-off and pick-up` : ''}
+                  </li>
+                )}
+              </ul>
             )}
           </div>
         </li>

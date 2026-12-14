@@ -208,6 +208,8 @@ export const catalogItems = pgTable(
     description: text('description').notNull().default(''),
     unit: text('unit').notNull(),
     side: text('side').notNull().default('Sell'), // Sell | Cost | Both
+    /** How the item is priced: Labor | Rental | Unit. */
+    pricing: text('pricing').notNull().default('Unit'),
     minHireDays: integer('min_hire_days').notNull().default(0),
     fallbackMarginKey: text('fallback_margin_key').notNull().default(''),
     variant: text('variant').notNull().default(''),
@@ -230,6 +232,8 @@ export const clientRates = pgTable(
     rate: numeric('rate').notNull(),
     /** Prices by day type code or 'overnight', where the card gives them. */
     dayPrices: jsonb('day_prices').notNull().default({}),
+    /** Rental items: hire periods and drop-off / pick-up charges (the rate is the one-day price). */
+    rental: jsonb('rental').notNull().default({}),
     changeId: uuid('change_id').references(() => rateChanges.id),
     ...audited(),
   },
@@ -265,6 +269,8 @@ export const supplierRates = pgTable(
     share: numeric('share').notNull(),
     /** Prices by day type code or 'overnight', where the quote gives them. */
     dayPrices: jsonb('day_prices').notNull().default({}),
+    /** Rental items: hire periods and drop-off / pick-up charges (the rate is the one-day price). */
+    rental: jsonb('rental').notNull().default({}),
     reference: text('reference').notNull().default(''),
     ...audited(),
   },

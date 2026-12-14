@@ -3,7 +3,7 @@ import type { CatalogItem } from './api';
 import { disciplines, filterCatalog, proposedChange } from './rate-cards-view';
 
 const item = (p: Partial<CatalogItem>): CatalogItem => ({
-  id: p.code ?? 'x', code: 'X', discipline: '', description: '', unit: 'each', side: 'Sell', minHireDays: 0, variant: '', parentCode: '', version: 1,
+  id: p.code ?? 'x', code: 'X', discipline: '', description: '', unit: 'each', side: 'Sell', pricing: 'Unit', minHireDays: 0, variant: '', parentCode: '', version: 1,
   clientRate: 0, clientAgreement: 'None', active: null, proposed: null, ...p,
 });
 const ref = (rate: number) => ({ id: 'r', version: 1, agreement: 'Submitted', rate });
@@ -41,3 +41,11 @@ describe('proposedChange', () => {
 });
 
 it('lists disciplines once, sorted', () => expect(disciplines(items)).toEqual(['Labor', 'Print']));
+
+describe('pricing filter', () => {
+  it('shows only items with that pricing model', () => {
+    const list = [item({ code: 'VAN', pricing: 'Rental' }), item({ code: 'CREW', pricing: 'Labor' })];
+    expect(filterCatalog(list, { q: '', discipline: '', pricing: 'Rental', filter: 'all' }).map((i) => i.code)).toEqual(['VAN']);
+    expect(filterCatalog(list, { q: '', discipline: '', pricing: '', filter: 'all' })).toHaveLength(2);
+  });
+});

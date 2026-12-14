@@ -210,6 +210,8 @@ export interface LineRow {
   shift?: 'Day' | 'Overnight';
   /** Labor priced by day type ('' = base day): crew-days and prices. Present only when some days price differently. */
   dayMix?: { dayType: string; quantity: number; clientRate: number; costRate?: number }[];
+  /** Rental rows: unit-days charged and the hire periods and charges on each side (cost side only for roles that see costs). */
+  rental?: { unitDays: number; client: RentalHire; cost?: RentalHire };
   /** Labor and equipment planned by day: ISO date → people or units. Null until days are entered. */
   daily?: Record<string, number> | null;
   billableQuantity: number;
@@ -274,6 +276,25 @@ export interface Person {
   displayName: string;
 }
 
+/** How an item is priced: Labor (day-type prices), Rental (hire periods and charges) or Unit. */
+export type PricingModel = 'Labor' | 'Rental' | 'Unit';
+
+/** Rental items: periods longer than a day, and drop-off / pick-up per unit. The rate is the one-day price. */
+export interface RentalTerms {
+  periods?: { name: string; days: number; price: number }[];
+  dropOff?: number;
+  pickUp?: number;
+  /** Shortest hire this side charges for; absent = the item's minimum hire. */
+  minHireDays?: number;
+}
+
+export interface RentalHire {
+  hire: number;
+  charges: number;
+  /** Periods used, summed over the row's hires: count × name (days, price). */
+  mix: { name: string; days: number; price: number; count: number }[];
+}
+
 export interface RateVersionRef {
   id: string;
   version: number;
@@ -281,6 +302,7 @@ export interface RateVersionRef {
   rate: number;
   /** Prices by day type code or 'overnight', as entered on the card. */
   dayPrices?: Record<string, number>;
+  rental?: RentalTerms;
 }
 
 export interface CatalogItem {
@@ -290,6 +312,7 @@ export interface CatalogItem {
   description: string;
   unit: string;
   side: string;
+  pricing: PricingModel;
   minHireDays: number;
   variant: string;
   parentCode: string;
@@ -322,6 +345,7 @@ export interface ClientRateVersion {
   agreement: string;
   rate: number;
   dayPrices: Record<string, number>;
+  rental?: RentalTerms;
   changeId: string | null;
   createdAt: string;
 }
@@ -342,6 +366,7 @@ export interface SupplierRate {
   rate: number;
   share: number;
   dayPrices: Record<string, number>;
+  rental?: RentalTerms;
   reference: string;
   version: number;
 }
@@ -661,9 +686,9 @@ export interface ImportDetail extends ImportSummary {
   mapping: unknown;
   log?: LogEntry[];
   records?: { key: string; action: 'create' | 'update'; fields: Record<string, Cell>; changed: string[]; before: Record<string, Cell>; row: number }[];
-  newItems?: { code: string; description: string; unit: string; discipline: string }[];
-  clientRates?: { code: string; rate: number; mode: 'active' | 'proposed'; from: number | null; dayPrices?: Record<string, number> }[];
-  supplierRates?: { supplier: string; code: string; rate: number; status: string; replaces: number; dayPrices?: Record<string, number> }[];
+  newItems?: { code: string; description: string; unit: string; discipline: string; pricing?: PricingModel }[];
+  clientRates?: { code: string; rate: number; mode: 'active' | 'proposed'; from: number | null; dayPrices?: Record<string, number>; rental?: RentalTerms }[];
+  supplierRates?: { supplier: string; code: string; rate: number; status: string; replaces: number; dayPrices?: Record<string, number>; rental?: RentalTerms }[];
   newSuppliers?: string[];
 }
 

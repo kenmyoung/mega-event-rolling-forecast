@@ -58,9 +58,15 @@ export function engineCounts(discipline: 'labor' | 'equipment', d: Daily, perUni
 }
 
 /** The quantity a row is charged on, as the engine works it out. */
-export function chargedQuantity(discipline: 'labor' | 'equipment', count: number, days: number, item: { unit?: string; minHireDays?: number } = {}): number {
+export function chargedQuantity(discipline: 'labor' | 'equipment', count: number, days: number, item: { unit?: string; minHireDays?: number; pricing?: string } = {}): number {
   if (discipline === 'labor') return round(count * days);
-  return round(item.unit === 'machine-day' ? count * Math.max(days, item.minHireDays ?? 0) : count);
+  return round(hiredByDay(item) ? count * Math.max(days, item.minHireDays ?? 0) : count);
+}
+
+/** Rental items are charged by the unit-day; others once per unit. Items with no pricing model fall back to the legacy 'machine-day' unit. */
+export function hiredByDay(item: { unit?: string; pricing?: string } | undefined): boolean {
+  if (!item) return false;
+  return item.pricing ? item.pricing === 'Rental' : item.unit === 'machine-day';
 }
 
 /**

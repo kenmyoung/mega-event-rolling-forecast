@@ -47,6 +47,31 @@ A day type with no column keeps the base price (or the program's uplift). Suppli
 same way. A mapping with no day-type columns leaves items' day prices as they are. The preview counts
 rates loaded with day prices and lists them beside each rate.
 
+### Rental period and charge columns
+
+For Rental items (vehicles, plant, equipment), a price column with `period` loads as one of the main
+item's hire periods, and one with `charge` as its drop-off or pick-up charge per unit, instead of as a
+variant item. For example, a card with daily, weekly and four-week prices and delivery and collection
+charges:
+
+```json
+"rates": [
+  { "column": "C" },
+  { "column": "D", "period": { "name": "Week", "days": 7 } },
+  { "column": "E", "period": { "name": "4 weeks", "days": 28 } },
+  { "column": "F", "charge": "dropOff" },
+  { "column": "G", "charge": "pickUp" }
+]
+```
+
+The main column is the one-day price. Where a card has no one-day price for a row, its periods still
+load with no day price. Name and size the periods as each card does; two period columns on one sheet
+cannot have the same length. Such columns take no `suffix`. Supplier quotes work the same way. A
+mapping with no period or charge columns leaves items' rental terms as they are. New items are priced
+as Rental when the sheet maps periods or charges, as Labor when it maps day types, else as Unit; set
+`defaults.pricing` or a rule's `pricing` to choose. The preview counts rates loaded with rental
+periods and lists them beside each rate.
+
 ## Reading rules
 
 - Formulas give their cached values; merged cells count once (top-left).

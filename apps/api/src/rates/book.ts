@@ -4,6 +4,7 @@
 
 import { and, eq, inArray, isNull } from 'drizzle-orm';
 import {
+  pricingOf,
   resolveRates,
   type Assumption,
   type AssumptionSet,
@@ -12,6 +13,8 @@ import {
   type MixComponent,
   type MixProfile,
   type Recipe,
+  type PricingModel,
+  type RentalTerms,
   type SupplierRate,
 } from '@rolling-forecast/engine';
 import type { Db } from '../db/client.js';
@@ -33,6 +36,11 @@ const num = (v: string) => Number(v);
 const dayPricesOf = (v: unknown) => {
   const d = (v ?? {}) as Record<string, number>;
   return Object.keys(d).length ? { dayPrices: d } : {};
+};
+/** A rate's rental terms for the engine, left out when it has none. */
+const rentalOf = (v: unknown) => {
+  const r = (v ?? {}) as RentalTerms;
+  return r.periods?.length || r.dropOff || r.pickUp || r.minHireDays !== undefined ? { rental: r } : {};
 };
 /** Numbers go to Postgres as text so numeric columns keep every digit. */
 const dec = (v: number) => String(v);
@@ -64,6 +72,7 @@ export async function readRateData(db: Db, programId: string) {
       description: i.description,
       unit: i.unit,
       side: i.side as CatalogItem['side'],
+      pricing: i.pricing as PricingModel,
       minHireDays: i.minHireDays,
       fallbackMarginId: i.fallbackMarginKey,
       variant: i.variant,
@@ -71,10 +80,10 @@ export async function readRateData(db: Db, programId: string) {
     })),
     clientRates: crs
       .filter((r) => codeOf.has(r.itemId))
-      .map((r) => ({ itemCode: codeOf.get(r.itemId)!, version: r.versionNo, lifecycle: r.lifecycle as ClientRate['lifecycle'], agreement: r.agreement as ClientRate['agreement'], rate: num(r.rate), ...dayPricesOf(r.dayPrices) })),
+      .map((r) => ({ itemCode: codeOf.get(r.itemId)!, version: r.versionNo, lifecycle: r.lifecycle as ClientRate['lifecycle'], agreement: r.agreement as ClientRate['agreement'], rate: num(r.rate), ...dayPricesOf(r.dayPrices), ...rentalOf(r.rental) })),
     supplierRates: srs
       .filter((r) => codeOf.has(r.itemId) && supplierName.has(r.supplierId))
-      .map((r) => ({ supplier: supplierName.get(r.supplierId)!, itemCode: codeOf.get(r.itemId)!, status: r.status as SupplierRate['status'], rate: num(r.rate), share: num(r.share), ...dayPricesOf(r.dayPrices) })),
+      .map((r) => ({ supplier: supplierName.get(r.supplierId)!, itemCode: codeOf.get(r.itemId)!, status: r.status as SupplierRate['status'], rate: num(r.rate), share: num(r.share), ...dayPricesOf(r.dayPrices), ...rentalOf(r.rental) })),
     recipes: rcs
       .filter((r) => codeOf.has(r.clientItemId) && codeOf.has(r.componentItemId))
       .map((r) => ({ clientItem: codeOf.get(r.clientItemId)!, component: codeOf.get(r.componentItemId)!, factor: num(r.factor) })),
@@ -126,7 +135,7 @@ export async function loadRateData(tx: Db, programId: string, actorId: string | 
       .insert(catalogItems)
       .values(
         c.map((i) => ({
-          programId, code: i.code, discipline: i.discipline, description: i.description ?? '', unit: i.unit, side: i.side,
+          programId, code: i.code, discipline: i.discipline, description: i.description ?? '', unit: i.unit, side: i.side, pricing: pricingOf(i),
           minHireDays: i.minHireDays, fallbackMarginKey: i.fallbackMarginId, variant: i.variant ?? '', parentCode: i.parentCode ?? '', ...by,
         })),
       )
@@ -141,7 +150,7 @@ export async function loadRateData(tx: Db, programId: string, actorId: string | 
 
   await insertChunked(data.clientRates, (c) =>
     tx.insert(clientRates).values(
-      c.map((r) => ({ programId, itemId: idFor(r.itemCode), versionNo: r.version, lifecycle: r.lifecycle, agreement: r.agreement, rate: dec(r.rate), dayPrices: r.dayPrices ?? {}, changeId: change!.id, ...by })),
+      c.map((r) => ({ programId, itemId: idFor(r.itemCode), versionNo: r.version, lifecycle: r.lifecycle, agreement: r.agreement, rate: dec(r.rate), dayPrices: r.dayPrices ?? {}, rental: r.rental ?? {}, changeId: change!.id, ...by })),
     ),
   );
 
@@ -152,7 +161,7 @@ export async function loadRateData(tx: Db, programId: string, actorId: string | 
   }
   await insertChunked(data.supplierRates, (c) =>
     tx.insert(supplierRates).values(
-      c.map((r) => ({ programId, supplierId: supplierId.get(r.supplier)!, itemId: idFor(r.itemCode), status: r.status, rate: dec(r.rate), share: dec(r.share), dayPrices: r.dayPrices ?? {}, ...by })),
+      c.map((r) => ({ programId, supplierId: supplierId.get(r.supplier)!, itemId: idFor(r.itemCode), status: r.status, rate: dec(r.rate), share: dec(r.share), dayPrices: r.dayPrices ?? {}, rental: r.rental ?? {}, ...by })),
     ),
   );
 

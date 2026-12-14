@@ -127,6 +127,13 @@
       "when": 1797359413797,
       "tag": "0017_restore_day_prices",
       "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
+      "when": 1797278996754,
+      "tag": "0018_pricing_models",
+      "breakpoints": true
     }
   ]
 }
