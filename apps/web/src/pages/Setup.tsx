@@ -1,8 +1,9 @@
-// Program setup: venues and their phase dates, the program's lists, the team
-// and their roles, and the tiers that drive confidence bands. Each tab shows
-// only to roles that can change it. The tab lives in the URL (?tab=…).
+// Program setup: venues and their phase dates, the program's lists, the team,
+// roles and rights, and the tier percentages that drive confidence bands. Each
+// tab shows only to people with the right to change it. The tab lives in the
+// URL (?tab=…).
 
-import { ROLE_LABELS, ROLES, REFERENCE_LISTS, windowsSpan, type Role } from '@rolling-forecast/domain';
+import { COST_TIER_LISTS, PLAN_TIERS, REFERENCE_LISTS, windowsSpan, type TierList } from '@rolling-forecast/domain';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate } from '@tanstack/react-router';
 import { useId, useState, type ReactNode } from 'react';
@@ -12,18 +13,20 @@ import { useProgram } from '../components/Shell';
 import { UnsavedNote, UnsavedScope, useDiscardGuard, useUnsavedChanges } from '../components/Unsaved';
 import { ErrorBox, Skeletons } from '../components/ui';
 import { date } from '../format';
-import { FORECAST_KEYS, useMembers, useReference, useVenues } from '../queries';
+import { FORECAST_KEYS, useMembers, useReference, useRoles, useVenues } from '../queries';
 import { setupRoute, type SetupTab } from '../router';
 import { rowsToBands, toRows, type BandRow } from '../setup-rules';
 import { PersonPicker } from '../components/PersonPicker';
 import { DayTypesTab } from '../components/DayTypesSetup';
+import { RolesTab } from './RolesRights';
 
 const TABS: { key: SetupTab; label: string; cap: string }[] = [
   { key: 'venues', label: 'Venues', cap: 'venues.manage' },
   { key: 'lists', label: 'Lists', cap: 'reference.manage' },
   { key: 'team', label: 'Team', cap: 'members.manage' },
+  { key: 'roles', label: 'Roles & Rights', cap: 'roles.manage' },
   { key: 'tiers', label: 'Tiers and phasing', cap: 'program.manage' },
-  { key: 'days', label: 'Day types', cap: 'rates.manage' },
+  { key: 'days', label: 'Day types', cap: 'catalog.manage' },
 ];
 
 export function SetupPage() {
@@ -38,16 +41,16 @@ export function SetupPage() {
       <header className="page-head">
         <div>
           <h1>Program setup</h1>
-          <p className="sub">Venues, lists, the team, tiers and day types. Every change is recorded in the audit log.</p>
+          <p className="sub">Venues, lists, the team, roles and rights, tiers and day types. Every change is recorded in the audit log.</p>
         </div>
       </header>
       {!current ? (
         <div className="error" role="alert">
-          Your role does not include program setup.
+          Your roles do not include program setup.
         </div>
       ) : (
         <>
-          <div className="tabs" role="tablist" aria-label="Setup" style={{ maxWidth: 680 }}>
+          <div className="tabs" role="tablist" aria-label="Setup" style={{ maxWidth: 820 }}>
             {tabs.map((t) => (
               <button key={t.key} type="button" role="tab" aria-selected={t.key === current.key} onClick={() => navigate({ to: '.', search: (s: Record<string, unknown>) => ({ ...s, tab: t.key }) })}>
                 {t.label}
@@ -57,6 +60,7 @@ export function SetupPage() {
           {current.key === 'venues' && <VenuesTab />}
           {current.key === 'lists' && <ListsTab />}
           {current.key === 'team' && <TeamTab />}
+          {current.key === 'roles' && <RolesTab />}
           {current.key === 'tiers' && <TiersTab />}
           {current.key === 'days' && <DayTypesTab />}
         </>
@@ -223,7 +227,7 @@ function VenueForm({ venue, members, onDone }: { venue?: Venue; members: Member[
         </Field>
         {!f.isShared && (
           <Field label="Venue Owner" hint="Anyone on the team. They keep this venue’s details and windows.">
-            {(id) => <PersonPicker id={id} value={f.ownerId} onChange={(ownerId) => setF({ ...f, ownerId })} members={members} preferRole="venue_cluster_manager" />}
+            {(id) => <PersonPicker id={id} value={f.ownerId} onChange={(ownerId) => setF({ ...f, ownerId })} members={members} />}
           </Field>
         )}
         <label className="form-check">
@@ -334,7 +338,7 @@ function TeamTab() {
   const members = useMembers(programId);
   const qc = useQueryClient();
   const remove = useMutation({
-    mutationFn: (m: Member) => api(`/programs/${programId}/members/${m.userId}/${m.role}`, { method: 'DELETE' }),
+    mutationFn: (m: Member) => api(`/programs/${programId}/members/${m.userId}/${m.roleId}`, { method: 'DELETE' }),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['members', programId] }),
   });
   if (members.error) return <ErrorBox error={members.error} />;
@@ -369,9 +373,9 @@ function TeamTab() {
                       {members.data
                         .filter((m) => m.userId === p.userId)
                         .map((m) => (
-                          <li key={m.role} className="chip blue">
-                            {ROLE_LABELS[m.role as Role] ?? m.role}
-                            <button type="button" className="chip-x" onClick={() => remove.mutate(m)} aria-label={`Remove ${ROLE_LABELS[m.role as Role]} role from ${p.displayName}`} disabled={remove.isPending}>
+                          <li key={m.roleId} className="chip blue">
+                            {m.role}
+                            <button type="button" className="chip-x" onClick={() => remove.mutate(m)} aria-label={`Remove ${m.role} role from ${p.displayName}`} disabled={remove.isPending}>
                               ×
                             </button>
                           </li>
@@ -394,7 +398,10 @@ function AddMember({ members }: { members: Member[] }) {
   const qc = useQueryClient();
   const everyone = useQuery({ queryKey: ['users'], queryFn: () => api<Person[]>('/users') });
   const [who, setWho] = useState('');
-  const [role, setRole] = useState<Role>('area_manager');
+  const roles = useRoles(programId);
+  const [picked, setRole] = useState('');
+  // Nothing is assumed about which role fits: the person adding picks one.
+  const role = roles.data?.roles.some((r) => r.id === picked) ? picked : '';
   const [person, setPerson] = useState({ displayName: '', email: '' });
   useUnsavedChanges({ who, person }, { baseline: { who: '', person: { displayName: '', email: '' } } });
   const isNew = who === 'new';
@@ -403,16 +410,16 @@ function AddMember({ members }: { members: Member[] }) {
       // Someone "new" who is already set up (same email) is simply added.
       const known = everyone.data?.find((u) => u.email.toLowerCase() === person.email.trim().toLowerCase());
       const userId = !isNew ? who : known ? known.id : (await api<Person>('/users', { method: 'POST', body: person })).id;
-      return api(`/programs/${programId}/members`, { method: 'POST', body: { userId, role } });
+      return api(`/programs/${programId}/members`, { method: 'POST', body: { userId, roleId: role } });
     },
     onSuccess: async () => {
       setWho('');
       setPerson({ displayName: '', email: '' });
-      await Promise.all(['members', 'users'].map((k) => qc.invalidateQueries({ queryKey: [k] })));
+      await Promise.all(['members', 'users', 'roles'].map((k) => qc.invalidateQueries({ queryKey: [k] })));
     },
   });
-  const already = !isNew && members.some((m) => m.userId === who && m.role === role);
-  const ready = isNew ? person.displayName.trim() && /\S+@\S+\.\S+/.test(person.email) : !!who && !already;
+  const already = !isNew && !!role && members.some((m) => m.userId === who && m.roleId === role);
+  const ready = !!role && (isNew ? person.displayName.trim() && /\S+@\S+\.\S+/.test(person.email) : !!who && !already);
   return (
     <section className="card" aria-label="Add to the team">
       <div className="card-head">
@@ -447,10 +454,11 @@ function AddMember({ members }: { members: Member[] }) {
         )}
         <Field label="Role">
           {(id) => (
-            <select id={id} value={role} onChange={(e) => setRole(e.target.value as Role)}>
-              {ROLES.map((r) => (
-                <option key={r} value={r}>
-                  {ROLE_LABELS[r]}
+            <select id={id} value={role} onChange={(e) => setRole(e.target.value)}>
+              <option value="">Choose…</option>
+              {roles.data?.roles.map((r) => (
+                <option key={r.id} value={r.id}>
+                  {r.name}
                 </option>
               ))}
             </select>
@@ -463,19 +471,20 @@ function AddMember({ members }: { members: Member[] }) {
         </div>
       </form>
       {already && <p className="hint">They already have this role.</p>}
-      {(add.error || everyone.error) && <ErrorBox error={add.error ?? everyone.error} />}
+      {(add.error || everyone.error || roles.error) && <ErrorBox error={add.error ?? everyone.error ?? roles.error} />}
     </section>
   );
 }
 
 // --------------------------------------------------------------------- tiers
 
-type BandKey = 'quantity' | 'clientRate' | 'supplierRate' | 'lumpSum';
+type BandKey = TierList;
 const BAND_LISTS: { key: BandKey; name: string; hint: string }[] = [
-  { key: 'quantity', name: 'Quantity tiers', hint: 'How firm a quantity is, weakest first' },
-  { key: 'clientRate', name: 'Client rate tiers', hint: 'Agreement status of client rates' },
-  { key: 'supplierRate', name: 'Supplier rate tiers', hint: 'Status of supplier rates' },
-  { key: 'lumpSum', name: 'Lump-sum tiers', hint: 'Firmness of lump-sum amounts' },
+  { key: 'quantity', name: 'Quantity tiers', hint: 'How firm a quantity is' },
+  { key: 'clientRate', name: 'Client rate tiers', hint: 'How firm a client rate is' },
+  { key: 'supplierRate', name: 'Supplier rate tiers', hint: 'How firm a supplier cost is' },
+  { key: 'costCommitment', name: 'Cost commitment tiers', hint: 'How firm a cost outside the rate cards is' },
+  { key: 'revenueCommitment', name: 'Revenue commitment tiers', hint: 'Lump-sum revenue, until every line uses the quantity tiers' },
 ];
 
 function TiersTab() {
@@ -489,15 +498,15 @@ function TiersTab() {
 function TiersForm({ program, saved, setSaved }: { program: Program; saved: boolean; setSaved: (v: boolean) => void }) {
   const qc = useQueryClient();
   const b = program.bands;
-  const [rows, setRows] = useState<Record<BandKey, BandRow[]>>({ quantity: toRows(b.quantity), clientRate: toRows(b.clientRate), supplierRate: toRows(b.supplierRate), lumpSum: toRows(b.lumpSum) });
-  const [planTiers, setPlanTiers] = useState({ submitted: program.venuePlanTiers?.submitted ?? '', signedOff: program.venuePlanTiers?.signedOff ?? '' });
-  const [phasing, setPhasing] = useState({ start: program.phasingStart, months: String(program.phasingMonths), currency: program.currency, execs: !!program.executivesSeeCosts });
-  const { dirty } = useUnsavedChanges({ rows, planTiers, phasing });
-  const checked = Object.fromEntries(BAND_LISTS.map((l) => [l.key, rowsToBands(rows[l.key])])) as Record<BandKey, ReturnType<typeof rowsToBands>>;
-  const firstError = BAND_LISTS.map((l) => ('error' in checked[l.key] ? `${l.name}: ${(checked[l.key] as { error: string }).error}` : null)).find(Boolean);
+  // Cost-side lists are sent only to people who see costs, so only the lists received are shown and saved.
+  const lists = BAND_LISTS.filter((l) => b[l.key] && (b.supplierRate || !COST_TIER_LISTS.includes(l.key)));
+  const [rows, setRows] = useState<Partial<Record<BandKey, BandRow[]>>>(() => Object.fromEntries(lists.map((l) => [l.key, toRows(b[l.key])])));
+  const [phasing, setPhasing] = useState({ start: program.phasingStart, months: String(program.phasingMonths), currency: program.currency });
+  const { dirty } = useUnsavedChanges({ rows, phasing });
+  const checked = Object.fromEntries(lists.map((l) => [l.key, rowsToBands(rows[l.key] ?? [])])) as Record<BandKey, ReturnType<typeof rowsToBands>>;
+  const firstError = lists.map((l) => ('error' in checked[l.key] ? `${l.name}: ${(checked[l.key] as { error: string }).error}` : null)).find(Boolean);
   const months = Number(phasing.months);
   const phasingError = !/^\d{4}-\d{2}$/.test(phasing.start) ? 'Choose the month phasing starts' : !(months >= 1 && months <= 120) ? 'Months must be 1 to 120' : !/^[A-Za-z]{3}$/.test(phasing.currency) ? 'Currency is a 3-letter code' : null;
-  const qtyTiers = rows.quantity.map((r) => r.tier.trim()).filter(Boolean);
 
   const save = useMutation({
     mutationFn: () =>
@@ -505,12 +514,10 @@ function TiersForm({ program, saved, setSaved }: { program: Program; saved: bool
         method: 'PATCH',
         body: {
           version: program.version,
-          bands: Object.fromEntries(BAND_LISTS.map((l) => [l.key, (checked[l.key] as { bands: Band[] }).bands])),
-          venuePlanTiers: { ...(planTiers.submitted ? { submitted: planTiers.submitted } : {}), ...(planTiers.signedOff ? { signedOff: planTiers.signedOff } : {}) },
+          bands: Object.fromEntries(lists.map((l) => [l.key, (checked[l.key] as { bands: Band[] }).bands])),
           phasingStart: phasing.start,
           phasingMonths: months,
           currency: phasing.currency.toUpperCase(),
-          executivesSeeCosts: phasing.execs,
         },
       }),
     onSuccess: async () => {
@@ -533,40 +540,22 @@ function TiersForm({ program, saved, setSaved }: { program: Program; saved: bool
       }}
     >
       <p className="hint">
-        Each tier's low and high percentages set the downside and upside bands. Rows keep the tier name they were entered with, so renaming or removing a tier that rows already use leaves those rows with no band until they are moved to another tier.
+        Tiers say how firm a figure is, least firm first. Their names and order are the same in every program and cannot be changed, so nothing that uses a tier can be left without one. Set the low and high percentages each tier puts around a figure.
       </p>
       <div className="lists-grid tiers-grid">
-        {BAND_LISTS.map((l) => (
-          <BandEditor key={l.key} name={l.name} hint={l.hint} rows={rows[l.key]} onChange={(r) => edit(l.key, r)} />
+        {lists.map((l) => (
+          <BandEditor key={l.key} name={l.name} hint={l.hint} rows={rows[l.key] ?? []} onChange={(r) => edit(l.key, r)} />
         ))}
       </div>
 
       <section className="card" aria-label="Venue plans">
         <div className="card-head">
           <h2>Venue plans</h2>
-          <span className="hint">The quantity tier rows move to as a venue plan firms up</span>
+          <span className="hint">How a venue plan firms up its quantities</span>
         </div>
-        <div className="form-grid">
-          {(['submitted', 'signedOff'] as const).map((k) => (
-            <Field key={k} label={k === 'submitted' ? 'When submitted' : 'When signed off'} hint={planTiers[k] ? undefined : `Default: the ${k === 'submitted' ? '2nd' : '3rd'} quantity tier`}>
-              {(id) => (
-                <select
-                  id={id}
-                  value={planTiers[k]}
-                  onChange={(e) => {
-                    setSaved(false);
-                    setPlanTiers({ ...planTiers, [k]: e.target.value });
-                  }}
-                >
-                  <option value="">Default</option>
-                  {qtyTiers.map((t) => (
-                    <option key={t}>{t}</option>
-                  ))}
-                </select>
-              )}
-            </Field>
-          ))}
-        </div>
+        <p className="hint">
+          Submitting a venue plan to the client moves its rows up to {PLAN_TIERS.submitted}. Recording the client's sign-off moves them up to {PLAN_TIERS.signedOff}. These moves are the same in every program.
+        </p>
       </section>
 
       <section className="card" aria-label="Phasing and currency">
@@ -616,17 +605,6 @@ function TiersForm({ program, saved, setSaved }: { program: Program; saved: bool
               />
             )}
           </Field>
-          <label className="form-check">
-            <input
-              type="checkbox"
-              checked={phasing.execs}
-              onChange={(e) => {
-                setSaved(false);
-                setPhasing({ ...phasing, execs: e.target.checked });
-              }}
-            />
-            Executive viewers see costs
-          </label>
         </div>
       </section>
 
@@ -649,60 +627,36 @@ function TiersForm({ program, saved, setSaved }: { program: Program; saved: bool
 
 function BandEditor({ name, hint, rows, onChange }: { name: string; hint: string; rows: BandRow[]; onChange: (r: BandRow[]) => void }) {
   const set = (i: number, patch: Partial<BandRow>) => onChange(rows.map((r, j) => (j === i ? { ...r, ...patch } : r)));
-  const move = (i: number, d: -1 | 1) => {
-    const next = [...rows];
-    [next[i], next[i + d]] = [next[i + d]!, next[i]!];
-    onChange(next);
-  };
   return (
     <section className="card" aria-label={name}>
       <div className="card-head">
         <h2>{name}</h2>
         <span className="hint">{hint}</span>
       </div>
-      {rows.length ? (
-        <table className="data compact band-table">
-          <thead>
-            <tr>
-              <th>Tier</th>
-              <th className="num">Low %</th>
-              <th className="num">High %</th>
-              <th />
+      <table className="data compact band-table">
+        <thead>
+          <tr>
+            <th>Tier</th>
+            <th className="num">Low %</th>
+            <th className="num">High %</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((r, i) => (
+            <tr key={r.tier}>
+              <th scope="row" style={{ fontWeight: 500, color: 'var(--ink)' }}>
+                {r.tier}
+              </th>
+              <td className="num">
+                <input className="field num" inputMode="decimal" value={r.low} onChange={(e) => set(i, { low: e.target.value })} aria-label={`${r.tier} low %`} />
+              </td>
+              <td className="num">
+                <input className="field num" inputMode="decimal" value={r.high} onChange={(e) => set(i, { high: e.target.value })} aria-label={`${r.tier} high %`} />
+              </td>
             </tr>
-          </thead>
-          <tbody>
-            {rows.map((r, i) => (
-              <tr key={i}>
-                <td>
-                  <input className="field" value={r.tier} onChange={(e) => set(i, { tier: e.target.value })} aria-label={`${name} ${i + 1} name`} maxLength={60} />
-                </td>
-                <td className="num">
-                  <input className="field num" inputMode="decimal" value={r.low} onChange={(e) => set(i, { low: e.target.value })} aria-label={`${r.tier || `Tier ${i + 1}`} low %`} />
-                </td>
-                <td className="num">
-                  <input className="field num" inputMode="decimal" value={r.high} onChange={(e) => set(i, { high: e.target.value })} aria-label={`${r.tier || `Tier ${i + 1}`} high %`} />
-                </td>
-                <td style={{ whiteSpace: 'nowrap' }}>
-                  <button type="button" className="icon-btn" onClick={() => move(i, -1)} disabled={i === 0} aria-label={`Move ${r.tier} up`}>
-                    ↑
-                  </button>
-                  <button type="button" className="icon-btn" onClick={() => move(i, 1)} disabled={i === rows.length - 1} aria-label={`Move ${r.tier} down`}>
-                    ↓
-                  </button>
-                  <button type="button" className="icon-btn" onClick={() => onChange(rows.filter((_, j) => j !== i))} aria-label={`Remove ${r.tier}`}>
-                    ×
-                  </button>
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      ) : (
-        <p className="hint">No tiers yet.</p>
-      )}
-      <button type="button" className="btn small" style={{ marginTop: 8 }} onClick={() => onChange([...rows, { tier: '', low: '0', high: '0' }])}>
-        Add tier
-      </button>
+          ))}
+        </tbody>
+      </table>
     </section>
   );
 }

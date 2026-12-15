@@ -47,7 +47,7 @@ const isRecordKind = (k: string): k is RecordImportMapping['kind'] => (RECORD_IM
 /** Who may run each kind of import. Record imports also need to see costs. */
 const capabilityFor = (kind: string): Capability[] =>
   kind === 'rate_card'
-    ? ['rates.manage']
+    ? ['catalog.manage', 'client_rates.manage']
     : kind === 'expense_rows'
       ? ['lines.manage', 'costs.view']
       : kind === 'one_time_costs'

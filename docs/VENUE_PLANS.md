@@ -6,15 +6,14 @@ A venue plan is one venue's quantity rows, shown at client rates to every role.
 
 | Status | Action | Effect on the venue's quantity rows |
 | --- | --- | --- |
-| Draft | Submit to client | Rows below the *submitted* tier move up to it |
-| Submitted to client | Record client sign-off | Rows below the *signed-off* tier move up to it |
+| Draft | Submit to client | Rows below **Submitted** move up to it |
+| Submitted to client | Record client sign-off | Rows below **Approved** move up to it |
 | Client signed off | Start a new plan version | Plan version +1, back to Draft; tiers are kept |
 
 - Rows only ever move to a firmer tier; nothing is moved down.
 - While a plan is signed off, rows at that venue cannot be added, changed or deleted (409).
-- The tiers are program data: `programs.venue_plan_tiers` (`{ submitted, signedOff }`).
-  When unset, the 2nd and 3rd entries of the program's quantity band list are used.
-- Any role with `quantities.edit` can change the status; venue roles only for their own venues.
+- The two moves are fixed and the same in every program (`PLAN_TIERS` in `packages/domain/src/tiers.ts`); there is no setting.
+- Submitting, and starting a new plan version, need the right **Submit to client** (`plan.submit`). Recording the sign-off needs **Record client approval** (`plan.approve`). A role limited to assigned venues can do this only on its own venues.
 - Each step writes an audit event (`plan_submit`, `plan_sign_off`, `plan_reopen`).
 
 ## Venue details and windows

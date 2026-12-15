@@ -24,7 +24,7 @@ export const PRICING_HINT: Record<string, string> = {
   Unit: 'Unit items charge one price per unit, however long they are used.',
 };
 const CLIENT_STATUSES: { value: ClientStatus; label: string }[] = [
-  { value: 'Proposed', label: 'Not submitted' },
+  { value: 'Draft', label: 'Draft, not yet submitted' },
   { value: 'Submitted', label: 'Submitted to the client' },
   { value: 'Agreed', label: 'Agreed with the client' },
 ];

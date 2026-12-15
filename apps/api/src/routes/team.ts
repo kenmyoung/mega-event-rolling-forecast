@@ -7,7 +7,7 @@
 
 import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
-import { bandsToEngine, can, deleteSchema, teamActualSchema, teamOneTimeEntrySchema, teamOneTimeRuleCreateSchema, teamOneTimeRuleUpdateSchema, teamDepartureSchema, teamPersonCreateSchema, teamPersonUpdateSchema, teamPositionBulkSchema, teamPositionCreateSchema, teamPositionUpdateSchema, teamSettingsSchema, type BandLists } from '@rolling-forecast/domain';
+import { can, deleteSchema, teamActualSchema, teamOneTimeEntrySchema, teamOneTimeRuleCreateSchema, teamOneTimeRuleUpdateSchema, teamDepartureSchema, teamPersonCreateSchema, teamPersonUpdateSchema, teamPositionBulkSchema, teamPositionCreateSchema, teamPositionUpdateSchema, teamSettingsSchema } from '@rolling-forecast/domain';
 import { addMissingWeeks, calculateProgram, matchPlanToPeople, type TeamOneTimeCost, type TeamPersonResult, type TeamPositionResult, type TeamResult } from '@rolling-forecast/engine';
 import { z } from 'zod';
 import { audit, businessFields } from '../audit.js';
@@ -41,12 +41,10 @@ function toColumns(b: PositionInput): Partial<typeof teamPositions.$inferInsert>
 export function teamRoutes(app: FastifyInstance, db: Db) {
   /** Checks references a position makes: its tier, charge-out role and assumptions. */
   async function checkRefs(programId: string, b: PositionInput) {
-    const [[p], items, keys] = await Promise.all([
-      db.select({ bands: programs.bands }).from(programs).where(eq(programs.id, programId)),
+    const [items, keys] = await Promise.all([
       b.roleCode ? db.select({ code: catalogItems.code }).from(catalogItems).where(and(eq(catalogItems.programId, programId), eq(catalogItems.code, b.roleCode), isNull(catalogItems.deletedAt))) : Promise.resolve([{ code: '' }]),
       db.select({ key: assumptions.key }).from(assumptions).where(and(eq(assumptions.programId, programId), isNull(assumptions.deletedAt), inArray(assumptions.status, ['Active', 'Proposed']))),
     ]);
-    if (b.tier !== undefined && !(b.tier in bandsToEngine(p!.bands as BandLists).quantity)) throw badRequest(`Unknown quantity tier "${b.tier}"`);
     if (b.roleCode && !items.length) throw badRequest(`Unknown catalog item "${b.roleCode}"`);
     const known = new Set(keys.map((k) => k.key));
     for (const k of [b.benefitsAssumptionKey, b.bonusAssumptionKey]) if (k && !known.has(k)) throw badRequest(`Unknown assumption "${k}"`);

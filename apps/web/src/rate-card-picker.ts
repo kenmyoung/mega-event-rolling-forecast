@@ -17,7 +17,7 @@ import {
 import type { AssumptionRow, Cell, SheetInfo } from './api';
 
 export interface PickerState {
-  agreement: 'Proposed' | 'Submitted' | 'Agreed';
+  agreement: 'Draft' | 'Submitted' | 'Agreed';
   /** Mapping-wide settings kept from a stored mapping (duplicates, rounding, note). */
   keep: Record<string, unknown>;
   /** For new items on every loaded sheet: used where a row has no discipline of its own, and the margin used when there is no supplier cost. */

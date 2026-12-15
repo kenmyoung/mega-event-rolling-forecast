@@ -2,19 +2,68 @@
 
 A program is configured entirely through data (CLAUDE.md). Setting one up:
 
-1. **New program** (system admin, from the program list or the menu): name, short code, client, currency, as-of date and phasing window. It can start blank or copy parts of another program's setup:
-   - tiers and confidence bands, plus the venue-plan tiers;
+1. **New program** (system admin, from the program list or the menu): name, short code, client, currency, as-of date and phasing window. Currency and the phasing window must be given; the as-of date starts as today; stage starts as Pursuit; contingency budget, management reserve and the drawdown approval limit start at 0. Every new program has its tiers and roles in place from the first moment:
+   - the tier lists with the starter percentages (see [Tiers](#tiers));
+   - the starter roles with their rights (see [Roles & Rights](#roles--rights)).
+
+   It can instead copy parts of another program's setup:
+   - roles and their rights (never the people);
+   - tier percentages;
    - lists (workstreams, categories, subcategories, units, labor phases);
    - assumptions (margins and other drivers) at their current Active values.
 
-   Venues, team, rate cards, lines, commitments and risks are never copied. The creator becomes the program's Program Director.
-2. **Program setup** screen, tab by tab. Each tab shows only to roles that can change it:
+   Venues, team, rate cards, lines, commitments and risks are never copied. The creator is put in charge: they get the first role that can manage both roles and members.
+2. **Program setup** screen, tab by tab. Each tab shows only to people with the right to change it:
    - **Venues** (`venues.manage`): code, name, shared flag and the Venue Owner (anyone on the program team, or Nobody yet). The Venue Owner keeps the rest of the venue on its Venue plan page (see [VENUE_PLANS.md](VENUE_PLANS.md)). A venue that still has forecast lines can't be removed.
    - **Lists** (`reference.manage`): add and remove entries. A removal is a soft delete with an audit entry.
-   - **Team** (`members.manage`): add people by name and work email, and give them one or more roles. People are matched by email when Microsoft sign-in arrives. Until then, the developer sign-in lists them in development.
-   - **Tiers and phasing** (`program.manage`): the four ordered tier lists with low and high percentages, the tiers that venue plans move rows to, the phasing window, currency, and whether executive viewers see costs.
-   - **Day types** (`rates.manage`): the days that price labor differently, in order of precedence (each covers days of the week and/or the holiday list), the program's holiday list (typed or pasted as date and name), and the uplift assumptions used where a client card or supplier quote has no price for a day type or for the overnight shift. Days no type covers use each rate's base price. Day prices themselves are kept on Rate cards, per item and per supplier quote, or loaded by the importer. Saving day types retires the per-row labor uplift. See [CALCULATIONS.md](CALCULATIONS.md#day-type-labor-rates).
-3. **Program settings**: contingency budget, management reserve and drawdown approval limit.
+   - **Team** (`members.manage`): add people by name and work email, and give them one or more of the program's roles. People are matched by email when Microsoft sign-in arrives. Until then, the developer sign-in lists them in development.
+   - **Roles & Rights** (`roles.manage`): the program's roles and what each may do. See below.
+   - **Tiers and phasing** (`program.manage`): the low and high percentages of every tier, the phasing window and currency. Tier names and order cannot be changed.
+   - **Day types** (`catalog.manage`): the days that price labor differently, in order of precedence (each covers days of the week and/or the holiday list), the program's holiday list (typed or pasted as date and name), and the uplift assumptions used where a client card or supplier quote has no price for a day type or for the overnight shift. Days no type covers use each rate's base price. Day prices themselves are kept on Rate cards, per item and per supplier quote, or loaded by the importer. Saving day types retires the per-row labor uplift. See [CALCULATIONS.md](CALCULATIONS.md#day-type-labor-rates).
+3. **Program settings**: name, short code (can be changed; everything the program holds is linked by a hidden id, not the code), client, stage, as-of date, contingency budget, management reserve and drawdown approval limit.
 4. **Imports**: rate cards, then POs, invoices and commitments as they arrive.
 
-API: `POST /programs` (with optional `copyFrom: { programId, parts }`), `GET/POST /users`, the existing venue, reference and member routes, `PATCH /programs/:id`, and `GET/PUT /programs/:id/day-rates`.
+API: `POST /programs` (with optional `copyFrom: { programId, parts }`), `GET/POST /users`, the venue and reference routes, `PATCH /programs/:id` (settings, code, and `bands` for tier percentages), `GET/POST /programs/:id/roles`, `PATCH/DELETE /programs/:id/roles/:roleId`, `GET/POST /programs/:id/members`, `DELETE /programs/:id/members/:userId/:roleId`, and `GET/PUT /programs/:id/day-rates`.
+
+## Roles & Rights
+
+Access has two parts, and only one of them is fixed.
+
+- **Rights are a system list.** They are the things the application can allow, 25 in all (`RIGHTS` in `packages/domain/src/roles.ts`, with the wording shown on screen in `RIGHT_LABELS`). A right exists because code checks it, so rights are added by a release, never by a program.
+- **Roles are program data.** A role is a name the program chooses, the rights it holds, and which venues those rights reach (all venues, or only venues the person is assigned to as Venue Owner or Install Manager). Roles live in the `roles` and `role_rights` tables. A membership links a person to a role by id (`program_members.role_id`), and the database only accepts a role of the same program.
+
+Nothing in the application refers to a role by name. Renaming "Program Director" changes nothing about what its holders can do. The starter roles (`STARTER_ROLES`) are only what a new program is seeded with: Steering Committee, Program Director, Finance / Commercial lead, Production / Install / Logistics manager, Venue Owner, Install Manager, Executive viewer and HR. From then on they are the program's own rows and can be renamed, changed or deleted.
+
+Rules:
+
+- A person can hold several roles. Their rights add up. Their venue access is the widest among their roles that can see the forecast; a role that cannot see the forecast never widens it.
+- Without the right **See the forecast** a person gets no forecast lines or venue plans, whatever else they hold.
+- Role names are unique within a program, ignoring capitals. A role cannot be deleted while someone holds it.
+- A change to a role's rights applies on the holder's next request, and is recorded in the audit log with the rights before and after.
+- **Lock-out protection.** A program must always have at least one member whose roles let them both manage roles and rights and add and remove team members. Removing a membership, or taking a right off a role, is refused when it would break that.
+- The system admin sits outside roles: they can do everything in every program, and are the only ones who create programs.
+- On the Rate cards screen, editing an item together with its client rate needs both **Maintain the catalog…** and **Propose, adopt and agree client rates**. The API checks each right on its own.
+
+## Tiers
+
+Tiers say how firm a figure is. They are system lists: the names and their order are the same in every program and cannot be changed, because stored rows, rates and the calculation refer to them. A program sets only the low and high percentages, and the low can never be above the high.
+
+| List | Tiers, least firm first | Starter low / high % | Used by |
+| --- | --- | --- | --- |
+| Quantity | Allowance, Estimate, Submitted, Approved, Actual | −30/+25, −15/+15, −10/+10, −5/+5, 0/0 | Quantity rows, team positions |
+| Client rate | Draft, Submitted, Agreed | −10/0, −5/0, 0/0 | Client rates |
+| Supplier rate | Estimated, Quoted, Signed | −10/+25, −5/+10, 0/+2 | Supplier cost basis, expense rows |
+| Cost commitment | Margin assumption, PO issued, Invoiced | −15/+30, −2/+5, 0/0 | Cost outside the rate cards |
+| Revenue commitment | Assumption, Budget approved, Fixed contract | −30/+25, −15/+15, −5/+5 | Lump-sum revenue, until every line uses the quantity tiers (see [CALCULATIONS.md](CALCULATIONS.md#tier-names)) |
+
+Percentages are stored one row per tier in `tier_bands`. The database refuses a tier that is not in its list, and every field that holds a tier (`quantity_rows.tier`, `team_positions.tier`, `client_rates.agreement`, `expense_rows.basis`) refuses any other value, as does `programs.stage` (Pursuit, Awarded, Contracted). A supplier quote's own state (Quoted, Signed, Expired) is not a tier list: Expired quotes are simply ignored when the cost basis is worked out.
+
+## Starting from a blank database
+
+`pnpm db:reset` backs the database up, drops every table, rebuilds them empty with no demo data, and adds one system admin so someone can sign in and create the first program:
+
+```
+pnpm db:reset --email you@example.com --name "Your Name"
+```
+
+Without the options the admin is `admin@example.com`. `pnpm db:migrate` on its own never removes data: updating an existing database keeps every member's rights and every tier's percentages (see CHANGELOG).

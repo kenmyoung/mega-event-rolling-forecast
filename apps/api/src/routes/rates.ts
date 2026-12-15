@@ -82,7 +82,7 @@ function costView(item: ItemRow, resolved: ResolvedItem | undefined, active?: Cl
     recipeCost: resolved?.recipeCost ?? 0,
     cost: resolved?.cost ?? 0,
     costDay: resolved?.costDay ?? {},
-    costBasis: resolved?.costBasis ?? 'Fallback',
+    costBasis: resolved?.costBasis ?? 'Estimated',
     impliedMargin: resolved?.impliedMargin ?? null,
     check: resolved?.check ?? 'OK',
   };
@@ -111,13 +111,13 @@ export function rateRoutes(app: FastifyInstance, db: Db) {
     const who = await principalFor(db, req, programId);
     const [p] = await db.select({ dayRates: programs.dayRates, version: programs.version }).from(programs).where(eq(programs.id, programId));
     if (!p) throw notFound('Program not found');
-    return { dayRates: parseDayRates(p.dayRates), version: p.version, canEdit: can(who, 'rates.manage') };
+    return { dayRates: parseDayRates(p.dayRates), version: p.version, canEdit: can(who, 'catalog.manage') };
   });
 
   app.put('/programs/:programId/day-rates', async (req) => {
     const { programId } = req.params as { programId: string };
     const who = await principalFor(db, req, programId);
-    requireCap(who, 'rates.manage');
+    requireCap(who, 'catalog.manage');
     const { dayRates, version } = dayRatesUpdateSchema.parse(req.body);
     // Uplifts name assumptions; each one must exist in this program.
     const keys = [...new Set([...dayRates.dayTypes.flatMap((d) => [d.clientUpliftId, d.supplierUpliftId]), dayRates.overnight.clientUpliftId, dayRates.overnight.supplierUpliftId].filter((k): k is string => !!k))];
@@ -176,7 +176,7 @@ export function rateRoutes(app: FastifyInstance, db: Db) {
   app.post('/programs/:programId/catalog', async (req, reply) => {
     const { programId } = req.params as { programId: string };
     const who = await principalFor(db, req, programId);
-    requireCap(who, 'rates.manage');
+    requireCap(who, 'catalog.manage');
     const body = catalogItemCreateSchema.parse(req.body);
     const created = await db.transaction(async (tx) => {
       const [row] = await tx.insert(catalogItems).values({ ...body, programId, createdBy: who.userId, updatedBy: who.userId }).returning();
@@ -190,7 +190,7 @@ export function rateRoutes(app: FastifyInstance, db: Db) {
   app.patch('/programs/:programId/catalog/:itemId', async (req) => {
     const { programId, itemId } = req.params as { programId: string; itemId: string };
     const who = await principalFor(db, req, programId);
-    requireCap(who, 'rates.manage');
+    requireCap(who, 'catalog.manage');
     const { version, ...changes } = catalogItemUpdateSchema.parse(req.body);
     return db.transaction(async (tx) => {
       const before = await liveItem(tx as Db, programId, itemId);
@@ -209,7 +209,7 @@ export function rateRoutes(app: FastifyInstance, db: Db) {
   app.delete('/programs/:programId/catalog/:itemId', async (req) => {
     const { programId, itemId } = req.params as { programId: string; itemId: string };
     const who = await principalFor(db, req, programId);
-    requireCap(who, 'rates.manage');
+    requireCap(who, 'catalog.manage');
     const { reason, version } = deleteSchema.parse(req.body);
     await softDelete(db, who, { table: catalogItems, entity: 'catalog_item', programId, id: itemId, version, reason });
     return { ok: true };
@@ -231,7 +231,7 @@ export function rateRoutes(app: FastifyInstance, db: Db) {
   app.post('/programs/:programId/client-rates/proposals', async (req, reply) => {
     const { programId } = req.params as { programId: string };
     const who = await principalFor(db, req, programId);
-    requireCap(who, 'rates.manage');
+    requireCap(who, 'client_rates.manage');
     const { note, items } = clientRateProposalSchema.parse(req.body);
     const ids = items.map((i) => i.itemId);
     if (new Set(ids).size !== ids.length) throw badRequest('Each item can appear only once in a proposal');
@@ -257,7 +257,7 @@ export function rateRoutes(app: FastifyInstance, db: Db) {
       const change = await recordChange(t, who, programId, 'propose', note, items.length);
       const created = await t
         .insert(clientRates)
-        .values(items.map((i) => ({ programId, itemId: i.itemId, versionNo: next(i.itemId), lifecycle: 'Proposed', agreement: i.agreement ?? 'Proposed', rate: String(i.rate), dayPrices: i.dayPrices ?? currentDays.get(i.itemId) ?? {}, rental: i.rental ?? currentRental.get(i.itemId) ?? {}, changeId: change.id, createdBy: who.userId, updatedBy: who.userId })))
+        .values(items.map((i) => ({ programId, itemId: i.itemId, versionNo: next(i.itemId), lifecycle: 'Proposed', agreement: i.agreement ?? 'Draft', rate: String(i.rate), dayPrices: i.dayPrices ?? currentDays.get(i.itemId) ?? {}, rental: i.rental ?? currentRental.get(i.itemId) ?? {}, changeId: change.id, createdBy: who.userId, updatedBy: who.userId })))
         .returning();
       await audit(t, {
         programId, actorId: who.userId, entity: 'rate_change', entityId: change.id, action: 'create',
@@ -274,7 +274,7 @@ export function rateRoutes(app: FastifyInstance, db: Db) {
   app.post('/programs/:programId/client-rates/adopt', async (req) => {
     const { programId } = req.params as { programId: string };
     const who = await principalFor(db, req, programId);
-    requireCap(who, 'rates.manage');
+    requireCap(who, 'client_rates.manage');
     const { note, itemIds } = clientRateAdoptSchema.parse(req.body);
     return db.transaction(async (tx) => {
       const t = tx as Db;
@@ -313,7 +313,7 @@ export function rateRoutes(app: FastifyInstance, db: Db) {
   app.post('/programs/:programId/client-rates/agreement', async (req) => {
     const { programId } = req.params as { programId: string };
     const who = await principalFor(db, req, programId);
-    requireCap(who, 'rates.manage');
+    requireCap(who, 'client_rates.manage');
     const { note, agreement, itemIds } = clientRateAgreementSchema.parse(req.body);
     return db.transaction(async (tx) => {
       const t = tx as Db;
@@ -365,7 +365,7 @@ export function rateRoutes(app: FastifyInstance, db: Db) {
   app.post('/programs/:programId/suppliers', async (req, reply) => {
     const { programId } = req.params as { programId: string };
     const who = await principalFor(db, req, programId);
-    requireCap(who, 'rates.manage');
+    requireCap(who, 'catalog.manage');
     const body = supplierCreateSchema.parse(req.body);
     const row = await createAudited(db, who, programId, 'supplier', suppliers, body);
     reply.status(201);
@@ -391,7 +391,7 @@ export function rateRoutes(app: FastifyInstance, db: Db) {
   app.post('/programs/:programId/supplier-rates', async (req, reply) => {
     const { programId } = req.params as { programId: string };
     const who = await principalFor(db, req, programId);
-    requireCap(who, 'rates.manage');
+    requireCap(who, 'catalog.manage');
     const body = supplierRateCreateSchema.parse(req.body);
     await liveItem(db, programId, body.itemId);
     await liveRow(db, suppliers, programId, body.supplierId, 'Supplier');
@@ -403,7 +403,7 @@ export function rateRoutes(app: FastifyInstance, db: Db) {
   app.patch('/programs/:programId/supplier-rates/:rateId', async (req) => {
     const { programId, rateId } = req.params as { programId: string; rateId: string };
     const who = await principalFor(db, req, programId);
-    requireCap(who, 'rates.manage');
+    requireCap(who, 'catalog.manage');
     const { version, rate, share, ...rest } = supplierRateUpdateSchema.parse(req.body);
     const changes = { ...rest, ...(rate !== undefined && { rate: String(rate) }), ...(share !== undefined && { share: String(share) }) };
     return db.transaction(async (tx) => {
@@ -422,7 +422,7 @@ export function rateRoutes(app: FastifyInstance, db: Db) {
   app.delete('/programs/:programId/supplier-rates/:rateId', async (req) => {
     const { programId, rateId } = req.params as { programId: string; rateId: string };
     const who = await principalFor(db, req, programId);
-    requireCap(who, 'rates.manage');
+    requireCap(who, 'catalog.manage');
     const { reason, version } = deleteSchema.parse(req.body);
     await softDelete(db, who, { table: supplierRates, entity: 'supplier_rate', programId, id: rateId, version, reason });
     return { ok: true };
@@ -444,7 +444,7 @@ export function rateRoutes(app: FastifyInstance, db: Db) {
   app.post('/programs/:programId/recipes', async (req, reply) => {
     const { programId } = req.params as { programId: string };
     const who = await principalFor(db, req, programId);
-    requireCap(who, 'rates.manage');
+    requireCap(who, 'catalog.manage');
     const body = recipeCreateSchema.parse(req.body);
     if (body.clientItemId === body.componentItemId) throw badRequest('An item cannot be its own component');
     await liveItems(db, programId, [body.clientItemId, body.componentItemId]);
@@ -456,7 +456,7 @@ export function rateRoutes(app: FastifyInstance, db: Db) {
   app.delete('/programs/:programId/recipes/:recipeId', async (req) => {
     const { programId, recipeId } = req.params as { programId: string; recipeId: string };
     const who = await principalFor(db, req, programId);
-    requireCap(who, 'rates.manage');
+    requireCap(who, 'catalog.manage');
     const { reason, version } = deleteSchema.parse(req.body);
     await softDelete(db, who, { table: recipes, entity: 'recipe', programId, id: recipeId, version, reason });
     return { ok: true };
@@ -485,7 +485,7 @@ export function rateRoutes(app: FastifyInstance, db: Db) {
   app.post('/programs/:programId/mixes', async (req, reply) => {
     const { programId } = req.params as { programId: string };
     const who = await principalFor(db, req, programId);
-    requireCap(who, 'rates.manage');
+    requireCap(who, 'catalog.manage');
     const { components, ...body } = mixCreateSchema.parse(req.body);
     const created = await db.transaction(async (tx) => {
       const t = tx as Db;
@@ -503,7 +503,7 @@ export function rateRoutes(app: FastifyInstance, db: Db) {
   app.delete('/programs/:programId/mixes/:mixId', async (req) => {
     const { programId, mixId } = req.params as { programId: string; mixId: string };
     const who = await principalFor(db, req, programId);
-    requireCap(who, 'rates.manage');
+    requireCap(who, 'catalog.manage');
     const { reason, version } = deleteSchema.parse(req.body);
     await softDelete(db, who, { table: mixProfiles, entity: 'mix_profile', programId, id: mixId, version, reason });
     return { ok: true };

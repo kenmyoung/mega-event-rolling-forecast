@@ -50,6 +50,7 @@ Settings live in `apps/api/.env` (copy `.env.example`). The defaults match `dock
 | `pnpm db:up` / `pnpm db:down` | Start / stop the local database |
 | `pnpm db:migrate` | Apply database migrations |
 | `pnpm db:seed` | Load the demo data (safe to repeat) |
+| `pnpm db:reset` | Back up, then start again from a blank database with one system admin and no demo data (`--email`, `--name`) |
 | `pnpm backup` / `pnpm restore` | Back up the database, or list and restore backups ([docs/RELEASES.md](docs/RELEASES.md)) |
 
 `pnpm dev` brings the database up to date before it starts, and backs it up first when there are database changes, so updates keep your data. Never run `docker compose down -v` on a database with real work in it. Updating, backups and releases are covered in [docs/RELEASES.md](docs/RELEASES.md); what changed in each release is in [CHANGELOG.md](CHANGELOG.md).

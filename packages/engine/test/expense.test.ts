@@ -15,7 +15,7 @@ function input(rows: ExpenseRow[], extra: Partial<ProgramInput> = {}): ProgramIn
     bands: {
       quantity: { Approved: band },
       clientRate: { Agreed: band },
-      supplierRate: { Signed: band, Quoted: { low: -0.05, high: 0.05 }, Fallback: { low: -0.1, high: 0.25 } },
+      supplierRate: { Signed: band, Quoted: { low: -0.05, high: 0.05 }, Estimated: { low: -0.1, high: 0.25 } },
       lumpSum: { 'PO issued': { low: -0.02, high: 0.05 } },
     },
     assumptions: [{ id: 'TRIP', version: 1, status: 'Active', value: 1800 }],
@@ -26,7 +26,7 @@ function input(rows: ExpenseRow[], extra: Partial<ProgramInput> = {}): ProgramIn
   };
 }
 
-const trips: ExpenseRow = { id: 'r1', lineId: 'EXP-1', description: 'Site visits', quantity: 12, unit: 'trip', unitCost: 0, unitCostAssumptionId: 'TRIP', basis: 'Fallback', month: null };
+const trips: ExpenseRow = { id: 'r1', lineId: 'EXP-1', description: 'Site visits', quantity: 12, unit: 'trip', unitCost: 0, unitCostAssumptionId: 'TRIP', basis: 'Estimated', month: null };
 const licences: ExpenseRow = { id: 'r2', lineId: 'EXP-1', description: 'Licences', quantity: 20, unit: 'user', unitCost: 600, basis: 'Signed', month: '2030-01' };
 const po = (amount: number, invoiced = 0): PurchaseOrder => ({ poNumber: 'PO1', lineId: 'EXP-1', status: 'Open', amount, sellValueCovered: 0, supplierInvoiced: invoiced });
 

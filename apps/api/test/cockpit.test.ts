@@ -69,6 +69,6 @@ describe('cockpit', () => {
   it('tells the web app what the user may do', async () => {
     const cluster = await ctx.as('cluster@example.com');
     const [p] = (await cluster('GET', '/programs')).json();
-    expect(p.access).toEqual({ roles: ['venue_cluster_manager'], capabilities: ['program.read', 'quantities.edit'], venueScoped: true });
+    expect(p.access).toEqual({ roles: [{ id: await ctx.roleId('Venue Owner'), name: 'Venue Owner' }], capabilities: ['program.read', 'forecast.view', 'quantities.edit', 'plan.submit', 'plan.approve'], venueScoped: true });
   });
 });

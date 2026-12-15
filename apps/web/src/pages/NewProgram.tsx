@@ -1,6 +1,7 @@
-// New program (system admins). Starts blank, or takes its tiers, lists and
-// assumptions from a program already set up. Venues, team, rate cards and
-// lines are added afterwards on the program's own screens.
+// New program (system admins). Every program starts with the standard tiers
+// and starter roles in place; it can instead take its roles, tier percentages,
+// lists and assumptions from a program already set up. Venues, team, rate
+// cards and lines are added afterwards on the program's own screens.
 
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { Link, Navigate, useNavigate } from '@tanstack/react-router';
@@ -11,12 +12,11 @@ import { useUnsavedChanges } from '../components/Unsaved';
 import { useMe, usePrograms } from '../queries';
 
 const PARTS = [
-  { key: 'bands', label: 'Tiers and confidence bands', hint: 'Quantity, client-rate, supplier-rate and lump-sum tiers, and the tiers venue plans move rows to' },
+  { key: 'roles', label: 'Roles & Rights', hint: 'Its roles and the rights each one holds, without its people' },
+  { key: 'bands', label: 'Tier percentages', hint: 'The low and high percentages on every tier' },
   { key: 'lists', label: 'Lists', hint: 'Workstreams, categories, subcategories, units and labor phases' },
   { key: 'assumptions', label: 'Assumptions', hint: 'Margins and other drivers, at their current values' },
 ] as const;
-
-const EMPTY_BANDS = { quantity: [], clientRate: [], supplierRate: [], lumpSum: [] };
 
 export function NewProgramPage() {
   const me = useMe();
@@ -24,7 +24,7 @@ export function NewProgramPage() {
   const qc = useQueryClient();
   const navigate = useNavigate();
   const today = new Date().toISOString().slice(0, 10);
-  const [f, setF] = useState({ code: '', name: '', client: '', currency: 'USD', asOfDate: today, phasingStart: today.slice(0, 7), phasingMonths: '12' });
+  const [f, setF] = useState({ code: '', name: '', client: '', currency: '', asOfDate: today, phasingStart: '', phasingMonths: '' });
   const [from, setFrom] = useState('');
   const [parts, setParts] = useState<string[]>(PARTS.map((p) => p.key));
   const ids = { code: useId(), name: useId(), client: useId(), currency: useId(), asOf: useId(), start: useId(), months: useId(), from: useId() };
@@ -42,9 +42,6 @@ export function NewProgramPage() {
           asOfDate: f.asOfDate,
           phasingStart: f.phasingStart,
           phasingMonths: Number(f.phasingMonths),
-          contingencyBudget: 0,
-          managementReservePct: 0,
-          bands: EMPTY_BANDS,
           ...(from && parts.length ? { copyFrom: { programId: from, parts } } : {}),
         },
       }),
@@ -86,7 +83,7 @@ export function NewProgramPage() {
             <span>New program</span>
           </nav>
           <h1 style={{ fontSize: 22, margin: '4px 0 0' }}>New program</h1>
-          <p className="sub">You'll be its Program Director. Venues, the team and rate cards come next, on the program's setup screen.</p>
+          <p className="sub">You'll be put in charge of it, with the role that manages roles and the team. Venues, the team and rate cards come next, on the program's setup screen.</p>
         </div>
         <div className="form-grid">
           <div className="form-field wide">
@@ -97,7 +94,7 @@ export function NewProgramPage() {
             <label htmlFor={ids.code}>Short code</label>
             <input id={ids.code} value={f.code} onChange={set('code')} placeholder="Letters, digits, - or _" aria-describedby={`${ids.code}-h`} required />
             <span className="hint" id={`${ids.code}-h`}>
-              Can't be changed later
+Can be changed later in Program settings
             </span>
           </div>
           <div className="form-field">
@@ -106,7 +103,7 @@ export function NewProgramPage() {
           </div>
           <div className="form-field">
             <label htmlFor={ids.currency}>Currency</label>
-            <input id={ids.currency} value={f.currency} onChange={set('currency')} maxLength={3} style={{ textTransform: 'uppercase' }} />
+            <input id={ids.currency} value={f.currency} onChange={set('currency')} maxLength={3} placeholder="3-letter code" style={{ textTransform: 'uppercase' }} required />
           </div>
           <div className="form-field">
             <label htmlFor={ids.asOf}>As-of date</label>
@@ -114,11 +111,11 @@ export function NewProgramPage() {
           </div>
           <div className="form-field">
             <label htmlFor={ids.start}>Phasing starts</label>
-            <input id={ids.start} type="month" value={f.phasingStart} onChange={set('phasingStart')} />
+            <input id={ids.start} type="month" value={f.phasingStart} onChange={set('phasingStart')} required />
           </div>
           <div className="form-field">
             <label htmlFor={ids.months}>Months to phase over</label>
-            <input id={ids.months} type="number" min={1} max={120} value={f.phasingMonths} onChange={set('phasingMonths')} />
+            <input id={ids.months} type="number" min={1} max={120} value={f.phasingMonths} onChange={set('phasingMonths')} required />
           </div>
         </div>
 
@@ -149,7 +146,7 @@ export function NewProgramPage() {
               <p className="hint">Venues, team, rate cards, lines and commitments are never copied.</p>
             </div>
           ) : (
-            <p className="hint">A blank program has no tiers, lists or assumptions yet. You'll set them up on the setup screen.</p>
+            <p className="hint">A new program starts with the standard tiers and the starter roles, and no lists or assumptions yet. You can change the roles, their rights and the tier percentages on the setup screen.</p>
           )}
         </fieldset>
 

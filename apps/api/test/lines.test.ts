@@ -5,7 +5,7 @@ import type { ProgramInput } from '@rolling-forecast/engine';
 import type { Db } from '../src/db/client.js';
 import { loadForecastData } from '../src/forecast/lines-data.js';
 import { loadRateData } from '../src/rates/book.js';
-import { setup } from './helpers.js';
+import { createReferenceProgram, setup, storable } from './helpers.js';
 
 let ctx: Awaited<ReturnType<typeof setup>>;
 beforeAll(async () => { ctx = await setup(); });
@@ -47,7 +47,7 @@ describe('venue roles', () => {
     const install = await ctx.as('install@example.com');
     const nar = byCode((await install('GET', url('/lines'))).json()).get('L-001');
     const before = nar.rateCardRevenue;
-    const res = await install('POST', url(`/lines/${nar.id}/rows`), { discipline: 'print', code: 'PRN-003', quantity: 100, tier: 'Design estimate' });
+    const res = await install('POST', url(`/lines/${nar.id}/rows`), { discipline: 'print', code: 'PRN-003', quantity: 100, tier: 'Estimate' });
     expect(res.statusCode).toBe(201);
     const after = byCode((await install('GET', url('/lines'))).json()).get('L-001');
     expect(after.rateCardRevenue - before).toBeCloseTo(100 * 28, 6);
@@ -124,16 +124,10 @@ describe.each(cases)('reference lines through the API: %s', (name) => {
     const expected = JSON.parse(readFileSync(join(ROOT, name, 'expected.json'), 'utf8'));
     const admin = await ctx.as('admin@example.com');
     const template = (await admin('GET', url(''))).json();
-    const toList = (r: Record<string, { low: number; high: number }>) => Object.entries(r).map(([tier, b]) => ({ tier, ...b }));
-    const program = (
-      await admin('POST', '/programs', {
-        ...template, code: `LN-${name}`.slice(0, 32), name,
-        bands: { quantity: toList(input.bands.quantity), clientRate: toList(input.bands.clientRate), supplierRate: toList(input.bands.supplierRate), lumpSum: toList(input.bands.lumpSum) },
-      })
-    ).json();
+    const program = await createReferenceProgram(admin, { ...template, code: `LN-${name}`.slice(0, 32), name }, input);
     await ctx.db.transaction(async (tx) => {
       await loadRateData(tx as Db, program.id, null, input, name);
-      await loadForecastData(tx as Db, program.id, null, input);
+      await loadForecastData(tx as Db, program.id, null, storable(input));
     });
     const set = input.settings.assumptionSet === 'preview' ? '?set=preview' : '';
     const lines = byCode((await admin('GET', `/programs/${program.id}/lines${set}`)).json());

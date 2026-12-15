@@ -5,7 +5,7 @@ import { calculateProgram, type ProgramInput } from '@rolling-forecast/engine';
 import type { Db } from '../src/db/client.js';
 import { loadProgramInput } from '../src/forecast/input.js';
 import { loadRateData } from '../src/rates/book.js';
-import { setup } from './helpers.js';
+import { createReferenceProgram, setup } from './helpers.js';
 
 let ctx: Awaited<ReturnType<typeof setup>>;
 beforeAll(async () => { ctx = await setup(); });
@@ -197,15 +197,16 @@ describe.each(cases)('stored program reaches the engine unchanged: %s', (name) =
     const input = JSON.parse(readFileSync(join(ROOT, name, 'input.json'), 'utf8')) as ProgramInput;
     const expected = JSON.parse(readFileSync(join(ROOT, name, 'expected.json'), 'utf8'));
     const admin = await ctx.as('admin@example.com');
-    const toList = (r: Record<string, { low: number; high: number }>) => Object.entries(r).map(([tier, b]) => ({ tier, ...b }));
     const s = input.settings;
-    const created = await admin('POST', '/programs', {
-      code: `ENG-${name}`.slice(0, 32), name: s.name, client: s.client ?? '', currency: s.currency, asOfDate: s.asOfDate,
-      phasingStart: s.phasingStart, phasingMonths: s.phasingMonths, contingencyBudget: s.contingencyBudget, managementReservePct: s.managementReservePct,
-      bands: { quantity: toList(input.bands.quantity), clientRate: toList(input.bands.clientRate), supplierRate: toList(input.bands.supplierRate), lumpSum: toList(input.bands.lumpSum) },
-    });
-    expect(created.statusCode).toBe(201);
-    const programId = created.json().id;
+    const created = await createReferenceProgram(
+      admin,
+      {
+        code: `ENG-${name}`.slice(0, 32), name: s.name, client: s.client ?? '', currency: s.currency, asOfDate: s.asOfDate,
+        phasingStart: s.phasingStart, phasingMonths: s.phasingMonths, contingencyBudget: s.contingencyBudget, managementReservePct: s.managementReservePct,
+      },
+      input,
+    );
+    const programId = created.id;
     await ctx.db.transaction((tx) => loadRateData(tx as Db, programId, null, input, name));
 
     const stored = await loadProgramInput(ctx.db, programId, s.assumptionSet);

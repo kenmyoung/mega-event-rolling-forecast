@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { calculateProgram, type ProgramInput } from '../src/index.js';
 
 function syntheticProgram(): ProgramInput {
-  const tiers = ['Allowance', 'Design estimate', 'Approved', 'Actual'];
+  const tiers = ['Allowance', 'Estimate', 'Approved', 'Actual'];
   const lines = Array.from({ length: 150 }, (_, i) => ({
     id: `L-${i}`, venue: `Venue ${i % 12}`, workstream: `WS ${i % 5}`, category: 'Cat', subcategory: `Sub ${i}`,
     startMonth: '2027-01', endMonth: '2027-12', model: 'Rate card' as const, revenueAssumptionId: '', marginAssumptionId: 'M',
@@ -17,8 +17,8 @@ function syntheticProgram(): ProgramInput {
     settings: { name: 'Synthetic', currency: 'USD', asOfDate: '2027-01-01', assumptionSet: 'active', contingencyBudget: 0, managementReservePct: 0.03, phasingStart: '2027-01', phasingMonths: 24 },
     bands: {
       quantity: Object.fromEntries(tiers.map((t) => [t, { low: -0.1, high: 0.1 }])),
-      clientRate: { Proposed: { low: -0.1, high: 0 }, Submitted: { low: -0.05, high: 0 }, Agreed: { low: 0, high: 0 } },
-      supplierRate: { Fallback: { low: -0.1, high: 0.25 }, Quoted: { low: -0.05, high: 0.1 }, Signed: { low: 0, high: 0.02 } },
+      clientRate: { Draft: { low: -0.1, high: 0 }, Submitted: { low: -0.05, high: 0 }, Agreed: { low: 0, high: 0 } },
+      supplierRate: { Estimated: { low: -0.1, high: 0.25 }, Quoted: { low: -0.05, high: 0.1 }, Signed: { low: 0, high: 0.02 } },
       lumpSum: {},
     },
     assumptions: [{ id: 'M', version: 1, status: 'Active', value: 0.4 }],

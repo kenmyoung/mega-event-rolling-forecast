@@ -1,26 +1,11 @@
 // Venue plan rules shared by the API and the web app. Pure: no I/O.
 //
 // A venue plan moves through draft → submitted (to the client) → signed off.
-// Each step lifts the venue's quantity rows to a firmer quantity tier. Which
-// tiers those are is program data; when a program has not set them, the
-// second and third tiers of its quantity band list are used.
+// Each step lifts the venue's quantity rows to a firmer quantity tier. The
+// tiers are fixed (PLAN_TIERS in tiers.ts): Submitted, then Approved.
 
 export const PLAN_STATUSES = ['draft', 'submitted', 'signed_off'] as const;
 export type PlanStatus = (typeof PLAN_STATUSES)[number];
-
-export interface PlanTiers {
-  submitted: string;
-  signedOff: string;
-}
-
-export function resolvePlanTiers(quantityTiers: readonly string[], configured: Partial<PlanTiers> = {}): PlanTiers | null {
-  const submitted = configured.submitted ?? quantityTiers[1];
-  const signedOff = configured.signedOff ?? quantityTiers[2];
-  if (!submitted || !signedOff) return null;
-  if (!quantityTiers.includes(submitted) || !quantityTiers.includes(signedOff)) return null;
-  if (quantityTiers.indexOf(submitted) > quantityTiers.indexOf(signedOff)) return null;
-  return { submitted, signedOff };
-}
 
 /** The tier a row moves to: the target if the row is less firm, otherwise unchanged. */
 export function promoteTier(current: string, target: string, order: readonly string[]): string {

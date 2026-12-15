@@ -52,136 +52,143 @@
     "code": "DEMO",
     "name": "Demo Games 2030",
     "client": "Demo Organising Committee",
+    "stage": "Contracted",
     "currency": "USD",
     "asOfDate": "2029-03-31",
     "phasingStart": "2029-01",
     "phasingMonths": 24,
     "contingencyBudget": 500000,
-    "managementReservePct": 0.03,
-    "executivesSeeCosts": false,
-    "bands": {
-      "quantity": [
-        {
-          "tier": "Allowance",
-          "low": -0.3,
-          "high": 0.25
-        },
-        {
-          "tier": "Design estimate",
-          "low": -0.15,
-          "high": 0.15
-        },
-        {
-          "tier": "Approved",
-          "low": -0.05,
-          "high": 0.05
-        },
-        {
-          "tier": "Actual",
-          "low": 0,
-          "high": 0
-        }
-      ],
-      "clientRate": [
-        {
-          "tier": "Proposed",
-          "low": -0.1,
-          "high": 0
-        },
-        {
-          "tier": "Submitted",
-          "low": -0.05,
-          "high": 0
-        },
-        {
-          "tier": "Agreed",
-          "low": 0,
-          "high": 0
-        }
-      ],
-      "supplierRate": [
-        {
-          "tier": "Fallback",
-          "low": -0.1,
-          "high": 0.25
-        },
-        {
-          "tier": "Quoted",
-          "low": -0.05,
-          "high": 0.1
-        },
-        {
-          "tier": "Signed",
-          "low": 0,
-          "high": 0.02
-        }
-      ],
-      "lumpSum": [
-        {
-          "tier": "Invoiced",
-          "low": 0,
-          "high": 0
-        },
-        {
-          "tier": "Fixed contract",
-          "low": -0.02,
-          "high": 0.02
-        },
-        {
-          "tier": "Budget approved",
-          "low": -0.1,
-          "high": 0.05
-        },
-        {
-          "tier": "Assumption",
-          "low": -0.25,
-          "high": 0.1
-        },
-        {
-          "tier": "PO issued",
-          "low": -0.02,
-          "high": 0.05
-        },
-        {
-          "tier": "Target margin",
-          "low": -0.15,
-          "high": 0.3
-        }
-      ]
-    }
+    "managementReservePct": 0.03
+  },
+  "bands": {
+    "quantity": [
+      {
+        "tier": "Allowance",
+        "low": -0.3,
+        "high": 0.25
+      },
+      {
+        "tier": "Estimate",
+        "low": -0.15,
+        "high": 0.15
+      },
+      {
+        "tier": "Submitted",
+        "low": -0.1,
+        "high": 0.1
+      },
+      {
+        "tier": "Approved",
+        "low": -0.05,
+        "high": 0.05
+      },
+      {
+        "tier": "Actual",
+        "low": 0,
+        "high": 0
+      }
+    ],
+    "clientRate": [
+      {
+        "tier": "Draft",
+        "low": -0.1,
+        "high": 0
+      },
+      {
+        "tier": "Submitted",
+        "low": -0.05,
+        "high": 0
+      },
+      {
+        "tier": "Agreed",
+        "low": 0,
+        "high": 0
+      }
+    ],
+    "supplierRate": [
+      {
+        "tier": "Estimated",
+        "low": -0.1,
+        "high": 0.25
+      },
+      {
+        "tier": "Quoted",
+        "low": -0.05,
+        "high": 0.1
+      },
+      {
+        "tier": "Signed",
+        "low": 0,
+        "high": 0.02
+      }
+    ],
+    "costCommitment": [
+      {
+        "tier": "Margin assumption",
+        "low": -0.15,
+        "high": 0.3
+      },
+      {
+        "tier": "PO issued",
+        "low": -0.02,
+        "high": 0.05
+      },
+      {
+        "tier": "Invoiced",
+        "low": 0,
+        "high": 0
+      }
+    ],
+    "revenueCommitment": [
+      {
+        "tier": "Assumption",
+        "low": -0.25,
+        "high": 0.1
+      },
+      {
+        "tier": "Budget approved",
+        "low": -0.1,
+        "high": 0.05
+      },
+      {
+        "tier": "Fixed contract",
+        "low": -0.02,
+        "high": 0.02
+      }
+    ]
   },
   "members": [
     {
       "user": "director",
-      "role": "program_director"
+      "role": "Program Director"
     },
     {
       "user": "steering",
-      "role": "steering_committee"
+      "role": "Steering Committee"
     },
     {
       "user": "finance",
-      "role": "finance_lead"
+      "role": "Finance / Commercial lead"
     },
     {
       "user": "production",
-      "role": "area_manager"
+      "role": "Production / Install / Logistics manager"
     },
     {
       "user": "cluster",
-      "role": "venue_cluster_manager"
+      "role": "Venue Owner"
     },
     {
       "user": "install",
-      "role": "installation_manager"
+      "role": "Install Manager"
     },
     {
       "user": "exec",
-      "role": "executive_viewer"
+      "role": "Executive viewer"
     },
     {
       "user": "hr",
-      "role": "hr"
+      "role": "HR"
     }
   ],
   "venues": [
@@ -453,7 +460,7 @@
         "itemCode": "PRN-004",
         "version": 1,
         "lifecycle": "Active",
-        "agreement": "Proposed",
+        "agreement": "Draft",
         "rate": 24
       },
       {
@@ -614,7 +621,7 @@
         "lineId": "L-001",
         "code": "PRN-001",
         "quantity": 800,
-        "tier": "Design estimate"
+        "tier": "Estimate"
       },
       {
         "lineId": "L-001",
@@ -638,7 +645,7 @@
         "days": 12,
         "billable": true,
         "uplift": 0,
-        "tier": "Design estimate"
+        "tier": "Estimate"
       },
       {
         "lineId": "L-002",
@@ -648,7 +655,7 @@
         "days": 12,
         "billable": true,
         "uplift": 0,
-        "tier": "Design estimate"
+        "tier": "Estimate"
       },
       {
         "lineId": "L-002",
@@ -658,7 +665,7 @@
         "days": 1,
         "billable": false,
         "uplift": 0,
-        "tier": "Design estimate"
+        "tier": "Estimate"
       }
     ],
     "equipmentRows": [
@@ -667,7 +674,7 @@
         "code": "EQP-LIFT",
         "units": 2,
         "days": 3,
-        "tier": "Design estimate"
+        "tier": "Estimate"
       }
     ],
     "risks": [

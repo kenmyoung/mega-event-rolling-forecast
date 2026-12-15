@@ -13,6 +13,7 @@ import { money } from '../format';
 import { FORECAST_KEYS, RISK_KEYS } from '../queries';
 
 interface Form {
+  code: string;
   name: string;
   client: string;
   stage: ProgramStage;
@@ -31,6 +32,7 @@ const STAGE_HINTS: Record<ProgramStage, string> = {
 const grouped = (n: number) => n.toLocaleString('en-US', { maximumFractionDigits: 2 });
 
 const toForm = (p: Program): Form => ({
+  code: p.code,
   name: p.name,
   client: p.client,
   stage: p.stage ?? 'Contracted',
@@ -56,7 +58,7 @@ export function SettingsPage() {
       <header className="page-head">
         <div>
           <h1>Program settings</h1>
-          <p className="sub">{can('program.manage') ? 'Changes are recorded in the audit log.' : 'Your role can view these settings but not change them.'}</p>
+          <p className="sub">{can('program.manage') ? 'Changes are recorded in the audit log.' : 'You can view these settings but not change them.'}</p>
         </div>
       </header>
       <SettingsForm key={program.version} program={program} editable={can('program.manage')} saved={saved} setSaved={setSaved} />
@@ -78,6 +80,7 @@ function SettingsForm({ program, editable, saved, setSaved }: { program: Program
     drawdownApprovalThreshold: amount(f.drawdownApprovalThreshold),
   };
   const invalid = {
+    code: !/^[A-Za-z0-9_-]{2,32}$/.test(f.code.trim()),
     name: !f.name.trim(),
     asOfDate: !/^\d{4}-\d{2}-\d{2}$/.test(f.asOfDate),
     contingencyBudget: values.contingencyBudget === null,
@@ -92,6 +95,7 @@ function SettingsForm({ program, editable, saved, setSaved }: { program: Program
         method: 'PATCH',
         body: {
           version: program.version,
+          ...(f.code.trim() !== program.code ? { code: f.code.trim() } : {}),
           name: f.name.trim(),
           client: f.client.trim(),
           stage: f.stage,
@@ -124,13 +128,14 @@ function SettingsForm({ program, editable, saved, setSaved }: { program: Program
       <section className="card" aria-label="Program">
         <div className="card-head">
           <h2>Program</h2>
-          <span className="hint">
-            Code {program.code} · {cur}
-          </span>
+          <span className="hint">{cur}</span>
         </div>
         <div className="form-grid">
           <Field label="Name" wide invalid={invalid.name}>
             <input value={f.name} onChange={set('name')} disabled={!editable} />
+          </Field>
+          <Field label="Short code" hint="Letters, digits, - or _. Changing it does not affect anything the program holds." invalid={invalid.code}>
+            <input value={f.code} onChange={set('code')} maxLength={32} disabled={!editable} />
           </Field>
           <Field label="Client">
             <input value={f.client} onChange={set('client')} disabled={!editable} />

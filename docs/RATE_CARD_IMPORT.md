@@ -41,7 +41,7 @@ mapping below is what the screen sends and what the preview endpoint takes.
 | Commit | `POST /programs/:id/imports/:importId/commit` `{ version }` | Re-plans against current data. If anything changed since the preview it refuses (409); if the log has errors it refuses (422). Otherwise writes one recorded `import` change, audited. |
 | Discard | `POST /programs/:id/imports/:importId/discard` | |
 
-Needs `rates.manage`.
+Needs both `catalog.manage` and `client_rates.manage`.
 
 ## What a commit writes
 

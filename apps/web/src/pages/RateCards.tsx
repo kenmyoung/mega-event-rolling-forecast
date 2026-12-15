@@ -1,6 +1,8 @@
 // Rate cards: the catalog with client rates (versioned: propose, adopt, mark
 // agreed), what each item costs and on what basis, supplier rates, and the
-// history of rate changes. Editing needs rates.manage; costs need costs.view.
+// history of rate changes. Editing items and their rates here needs both
+// catalog.manage and client_rates.manage; supplier rates need catalog.manage;
+// costs need costs.view. The API checks each right on its own.
 
 import { PRICING_MODELS, SUPPLIER_RATE_STATUSES } from '@rolling-forecast/domain';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -82,7 +84,7 @@ export function RateCardsPage() {
 function Catalog({ items, only, onShowAll }: { items: CatalogItem[]; /** Item codes to show alone, from a cockpit link. */ only?: string[]; onShowAll: () => void }) {
   const { programId, program, can } = useProgram();
   const cur = program?.currency ?? 'USD';
-  const manage = can('rates.manage');
+  const manage = can('catalog.manage') && can('client_rates.manage');
   const costs = can('costs.view');
   const refresh = useRefresh();
   const [q, setQ] = useState('');
@@ -406,7 +408,7 @@ function ItemForm({ onDone }: { onDone: () => void }) {
 function ItemDetail({ item, onClose }: { item: CatalogItem; onClose: () => void }) {
   const { programId, program, can } = useProgram();
   const cur = program?.currency ?? 'USD';
-  const manage = can('rates.manage');
+  const manage = can('catalog.manage') && can('client_rates.manage');
   const costs = can('costs.view');
   const refresh = useRefresh();
   const [mode, setMode] = useState<'view' | 'edit' | 'remove'>('view');
@@ -651,7 +653,7 @@ function DayPrices({ item, supplierRates }: { item: CatalogItem; supplierRates: 
 function SupplierRates({ items }: { items: CatalogItem[] }) {
   const { programId, program, can } = useProgram();
   const cur = program?.currency ?? 'USD';
-  const manage = can('rates.manage');
+  const manage = can('catalog.manage');
   const refresh = useRefresh();
   const rates = useQuery({ queryKey: ['supplier-rates', programId], queryFn: () => api<SupplierRate[]>(`/programs/${programId}/supplier-rates`) });
   const [q, setQ] = useState('');

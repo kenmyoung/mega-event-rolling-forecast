@@ -81,7 +81,7 @@ describe('expense lines', () => {
     expect(p2.summary).toMatchObject({ created: 1, updated: 1, errors: 0 });
     expect((await production('POST', url(`/imports/${ok.json().id}/commit`), { version: p2.version })).json()).toMatchObject({ status: 'committed' });
     const line = (await production('GET', url(`/lines/${lineId}`))).json();
-    expect(line.expenseRows.map((r: any) => [r.description, r.cost, r.basis])).toEqual([['Site visits', 18_000, 'Fallback'], ['Licences', 13_000, 'Signed'], ['Hotels', 6_000, 'Fallback']]);
+    expect(line.expenseRows.map((r: any) => [r.description, r.cost, r.basis])).toEqual([['Site visits', 18_000, 'Estimated'], ['Licences', 13_000, 'Signed'], ['Hotels', 6_000, 'Estimated']]);
   });
 
   it("won't switch a line with cost rows to a rate-card line, and deletes rows with the line", async () => {

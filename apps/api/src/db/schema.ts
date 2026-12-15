@@ -3,10 +3,13 @@
 // columns with a reason (NFR-04). Every write is recorded in audit_events (NFR-03).
 
 import { sql } from 'drizzle-orm';
+import { CLIENT_RATE_TIERS, PROGRAM_STAGES, QUANTITY_TIERS, RIGHTS, SUPPLIER_RATE_TIERS, TIER_LISTS, VENUE_ACCESS } from '@rolling-forecast/domain';
 import {
   bigserial,
   boolean,
+  check,
   date,
+  foreignKey,
   index,
   integer,
   jsonb,
@@ -15,9 +18,13 @@ import {
   primaryKey,
   text,
   timestamp,
+  unique,
   uniqueIndex,
   uuid,
 } from 'drizzle-orm/pg-core';
+
+/** A quoted SQL list of fixed values, for check constraints on fields that hold a system list value. */
+const oneOf = (values: readonly string[]) => sql.raw(values.map((v) => `'${v.replace(/'/g, "''")}'`).join(', '));
 
 const audited = () => ({
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
@@ -47,8 +54,8 @@ export const programs = pgTable(
     code: text('code').notNull(),
     name: text('name').notNull(),
     client: text('client').notNull().default(''),
-    /** Pursuit, Awarded or Contracted. Existing programs count as Contracted. */
-    stage: text('stage').notNull().default('Contracted'),
+    /** Pursuit, Awarded or Contracted: a system list. */
+    stage: text('stage').notNull().default('Pursuit'),
     currency: text('currency').notNull(),
     asOfDate: date('as_of_date').notNull(),
     /** First day of the first phasing month. */
@@ -56,11 +63,6 @@ export const programs = pgTable(
     phasingMonths: integer('phasing_months').notNull(),
     contingencyBudget: numeric('contingency_budget', { precision: 18, scale: 2 }).notNull().default('0'),
     managementReservePct: numeric('management_reserve_pct', { precision: 9, scale: 6 }).notNull().default('0'),
-    executivesSeeCosts: boolean('executives_see_costs').notNull().default(false),
-    /** Confidence bands per tier (PRG-04): ordered lists of { tier, low, high }. */
-    bands: jsonb('bands').notNull(),
-    /** Quantity tiers a venue plan moves its rows to on submit and on client sign-off. */
-    venuePlanTiers: jsonb('venue_plan_tiers').notNull().default({}),
     /** Contingency drawdowns above this amount need approval by someone other than the requester (RSK-04). */
     drawdownApprovalThreshold: numeric('drawdown_approval_threshold', { precision: 18, scale: 2 }).notNull().default('0'),
     /** Team plan: working days in a headcount-week, and in a year (turns annual pay into a day cost). */
@@ -72,7 +74,66 @@ export const programs = pgTable(
     dayRates: jsonb('day_rates').notNull().default({}),
     ...audited(),
   },
-  (t) => [uniqueIndex('programs_code_live').on(t.code).where(sql`${t.deletedAt} is null`)],
+  (t) => [uniqueIndex('programs_code_live').on(t.code).where(sql`${t.deletedAt} is null`), check('programs_stage_listed', sql`${t.stage} in (${oneOf(PROGRAM_STAGES)})`)],
+);
+
+/**
+ * Tier percentages (PRG-04). The tier lists are system lists: the names and
+ * their order are fixed by the application, and a program holds one row per
+ * tier with the range placed around figures at that tier.
+ */
+export const tierBands = pgTable(
+  'tier_bands',
+  {
+    programId: uuid('program_id').notNull().references(() => programs.id),
+    list: text('list').notNull(),
+    tier: text('tier').notNull(),
+    low: numeric('low', { precision: 9, scale: 6 }).notNull(),
+    high: numeric('high', { precision: 9, scale: 6 }).notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedBy: uuid('updated_by').references(() => users.id),
+  },
+  (t) => [
+    primaryKey({ columns: [t.programId, t.list, t.tier] }),
+    check('tier_bands_low_not_above_high', sql`${t.low} <= ${t.high}`),
+    check(
+      'tier_bands_tier_listed',
+      sql.join(
+        (Object.keys(TIER_LISTS) as (keyof typeof TIER_LISTS)[]).map((list) => sql`(${t.list} = ${sql.raw(`'${list}'`)} and ${t.tier} in (${oneOf(TIER_LISTS[list])}))`),
+        sql` or `,
+      ),
+    ),
+  ],
+);
+
+/** A program's roles. Program data: named and changed by the program, never referred to by name in the application. */
+export const roles = pgTable(
+  'roles',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    programId: uuid('program_id').notNull().references(() => programs.id),
+    name: text('name').notNull(),
+    /** Which venues the role's forecast rights reach: all, or only venues the person is assigned to. */
+    venueAccess: text('venue_access').notNull().default('all'),
+    sortOrder: integer('sort_order').notNull().default(0),
+    ...audited(),
+  },
+  (t) => [
+    uniqueIndex('roles_name_live').on(t.programId, sql`lower(${t.name})`).where(sql`${t.deletedAt} is null`),
+    // Lets a membership point at (program, role) together, so a member can only hold a role of their own program.
+    unique('roles_program_id_id').on(t.programId, t.id),
+    check('roles_venue_access_listed', sql`${t.venueAccess} in (${oneOf(VENUE_ACCESS)})`),
+  ],
+);
+
+/** The rights a role holds. Rights are a system list. */
+export const roleRights = pgTable(
+  'role_rights',
+  {
+    roleId: uuid('role_id').notNull().references(() => roles.id, { onDelete: 'cascade' }),
+    rightKey: text('right_key').notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.roleId, t.rightKey] }), check('role_rights_right_listed', sql`${t.rightKey} in (${oneOf(RIGHTS)})`)],
 );
 
 export const programMembers = pgTable(
@@ -80,11 +141,14 @@ export const programMembers = pgTable(
   {
     programId: uuid('program_id').notNull().references(() => programs.id),
     userId: uuid('user_id').notNull().references(() => users.id),
-    role: text('role').notNull(),
+    roleId: uuid('role_id').notNull(),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     createdBy: uuid('created_by').references(() => users.id),
   },
-  (t) => [primaryKey({ columns: [t.programId, t.userId, t.role] })],
+  (t) => [
+    primaryKey({ columns: [t.programId, t.userId, t.roleId] }),
+    foreignKey({ name: 'program_members_role_fk', columns: [t.programId, t.roleId], foreignColumns: [roles.programId, roles.id] }),
+  ],
 );
 
 export const venues = pgTable(
@@ -228,7 +292,8 @@ export const clientRates = pgTable(
     itemId: uuid('item_id').notNull().references(() => catalogItems.id),
     versionNo: integer('version_no').notNull(),
     lifecycle: text('lifecycle').notNull(), // Active | Proposed | Superseded
-    agreement: text('agreement').notNull(), // Proposed | Submitted | Agreed
+    /** How firm the rate is: a client rate tier. */
+    agreement: text('agreement').notNull(),
     rate: numeric('rate').notNull(),
     /** Prices by day type code or 'overnight', where the card gives them. */
     dayPrices: jsonb('day_prices').notNull().default({}),
@@ -242,6 +307,7 @@ export const clientRates = pgTable(
     uniqueIndex('client_rates_one_active').on(t.itemId).where(sql`${t.lifecycle} = 'Active' and ${t.deletedAt} is null`),
     uniqueIndex('client_rates_one_proposed').on(t.itemId).where(sql`${t.lifecycle} = 'Proposed' and ${t.deletedAt} is null`),
     index('client_rates_program').on(t.programId),
+    check('client_rates_agreement_listed', sql`${t.agreement} in (${oneOf(CLIENT_RATE_TIERS)})`),
   ],
 );
 
@@ -396,7 +462,11 @@ export const quantityRows = pgTable(
     sortOrder: integer('sort_order').notNull().default(0),
     ...audited(),
   },
-  (t) => [index('quantity_rows_line').on(t.lineId), index('quantity_rows_program').on(t.programId)],
+  (t) => [
+    index('quantity_rows_line').on(t.lineId),
+    index('quantity_rows_program').on(t.programId),
+    check('quantity_rows_tier_listed', sql`${t.tier} in (${oneOf(QUANTITY_TIERS)})`),
+  ],
 );
 
 /** Cost rows on Expense lines: spending that doesn't come from a rate card. */
@@ -412,15 +482,19 @@ export const expenseRows = pgTable(
     unitCost: numeric('unit_cost', { precision: 18, scale: 2 }).notNull().default('0'),
     /** Assumption holding the unit cost; '' = the typed unit cost. */
     unitCostAssumptionKey: text('unit_cost_assumption_key').notNull().default(''),
-    /** Fallback (estimate) | Quoted | Signed */
-    basis: text('basis').notNull().default('Fallback'),
+    /** How firm the cost is: a supplier rate tier. */
+    basis: text('basis').notNull().default('Estimated'),
     /** 'YYYY-MM'; null = spread over the line's months. */
     month: text('month'),
     note: text('note').notNull().default(''),
     sortOrder: integer('sort_order').notNull().default(0),
     ...audited(),
   },
-  (t) => [index('expense_rows_line').on(t.lineId), index('expense_rows_program').on(t.programId)],
+  (t) => [
+    index('expense_rows_line').on(t.lineId),
+    index('expense_rows_program').on(t.programId),
+    check('expense_rows_basis_listed', sql`${t.basis} in (${oneOf(SUPPLIER_RATE_TIERS)})`),
+  ],
 );
 
 // ---- Commitments, purchase orders and invoices (CMT-01 to CMT-04) ----
@@ -596,7 +670,11 @@ export const teamPositions = pgTable(
     sortOrder: integer('sort_order').notNull().default(0),
     ...audited(),
   },
-  (t) => [uniqueIndex('team_positions_code_live').on(t.programId, t.code).where(sql`${t.deletedAt} is null`), index('team_positions_program').on(t.programId)],
+  (t) => [
+    uniqueIndex('team_positions_code_live').on(t.programId, t.code).where(sql`${t.deletedAt} is null`),
+    index('team_positions_program').on(t.programId),
+    check('team_positions_tier_listed', sql`${t.tier} in (${oneOf(QUANTITY_TIERS)})`),
+  ],
 );
 
 /**

@@ -19,8 +19,8 @@ export interface PricedRow {
   costRate: number;
   revenue: number;
   cost: number;
-  clientStatus: string; // Proposed | Submitted | Agreed | Missing | ''
-  supplierBasis: string; // Fallback | Quoted | Signed | ''
+  clientStatus: string; // Draft | Submitted | Agreed | Missing | ''
+  supplierBasis: string; // Estimated | Quoted | Signed | ''
   downsideRevenue: number;
   downsideCost: number;
   upsideRevenue: number;

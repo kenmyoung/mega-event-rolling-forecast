@@ -22,7 +22,7 @@ describe('sign-in', () => {
     const req = await ctx.as('director@example.com');
     const me = (await req('GET', '/me')).json();
     expect(me.displayName).toBe('Dana Director');
-    expect(me.memberships).toEqual([expect.objectContaining({ role: 'program_director' })]);
+    expect(me.memberships).toEqual([expect.objectContaining({ role: 'Program Director' })]);
   });
 
   it('ignores a tampered session cookie', async () => {
@@ -56,7 +56,7 @@ describe('program access', () => {
     expect(p.contingencyBudget).toBeUndefined();
     expect(p.managementReservePct).toBeUndefined();
     expect(p.bands.supplierRate).toBeUndefined();
-    expect(p.bands.lumpSum).toBeUndefined();
+    expect(p.bands.costCommitment).toBeUndefined();
     expect(p.canSeeCosts).toBe(false);
 
     const finance = await ctx.as('finance@example.com');

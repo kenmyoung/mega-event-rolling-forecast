@@ -1,18 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { crewByDay, peakCrew, promoteTier, resolvePlanTiers, scheduleLabor, sortWindowsByStart, timelineWindows, windowOverlaps, windowsSpan } from '../src/venue-plan.js';
+import { crewByDay, peakCrew, promoteTier, scheduleLabor, sortWindowsByStart, timelineWindows, windowOverlaps, windowsSpan } from '../src/venue-plan.js';
 
 const tiers = ['T0', 'T1', 'T2', 'T3'];
 
 describe('venue plan tiers', () => {
-  it('defaults to the 2nd and 3rd quantity tiers', () => {
-    expect(resolvePlanTiers(tiers)).toEqual({ submitted: 'T1', signedOff: 'T2' });
-  });
-  it('uses configured tiers and rejects unknown or reversed ones', () => {
-    expect(resolvePlanTiers(tiers, { submitted: 'T2', signedOff: 'T3' })).toEqual({ submitted: 'T2', signedOff: 'T3' });
-    expect(resolvePlanTiers(tiers, { submitted: 'X' })).toBeNull();
-    expect(resolvePlanTiers(tiers, { submitted: 'T3', signedOff: 'T1' })).toBeNull();
-    expect(resolvePlanTiers(['T0'])).toBeNull();
-  });
   it('only ever makes a row firmer', () => {
     expect(promoteTier('T0', 'T1', tiers)).toBe('T1');
     expect(promoteTier('T3', 'T1', tiers)).toBe('T3');

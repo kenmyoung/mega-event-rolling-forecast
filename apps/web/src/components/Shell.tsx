@@ -3,7 +3,6 @@
 
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, Navigate, Outlet, useNavigate, useRouterState } from '@tanstack/react-router';
-import { ROLE_LABELS, type Role } from '@rolling-forecast/domain';
 import { api, ApiError, type AssumptionRow } from '../api';
 import { useMe, usePrograms } from '../queries';
 import { programRoute } from '../router';
@@ -31,24 +30,24 @@ export function Shell() {
   if (programs.isSuccess && !program) return <Navigate to="/" />;
 
   const roleNames = program?.access.roles.length
-    ? program.access.roles.map((r) => ROLE_LABELS[r as Role] ?? r).join(', ')
+    ? program.access.roles.map((r) => r.name).join(', ')
     : me.data?.isSystemAdmin
       ? 'System admin'
       : '';
-  // HR staffs the team plan only: no forecast lines or venue plans (client rates).
-  const teamOnly = !!program?.access.roles.length && program.access.roles.every((r) => r === 'hr');
+  // Without the right to see the forecast there are no forecast lines or venue plans (client rates) to show.
+  const seesForecast = can('forecast.view');
   const nav = [
     { to: '/p/$programId/cockpit' as const, label: 'Cockpit', show: can('costs.view'), active: path.endsWith('/cockpit') },
-    { to: '/p/$programId/lines' as const, label: 'Forecast lines', show: !teamOnly, active: path.includes('/lines') },
+    { to: '/p/$programId/lines' as const, label: 'Forecast lines', show: seesForecast, active: path.includes('/lines') },
     { to: '/p/$programId/assumptions' as const, label: 'Assumptions', show: can('costs.view'), active: path.endsWith('/assumptions'), badge: proposals },
-    { to: '/p/$programId/venues' as const, label: 'Venue plans', show: !teamOnly, active: path.includes('/venues') },
+    { to: '/p/$programId/venues' as const, label: 'Venue plans', show: seesForecast, active: path.includes('/venues') },
     { to: '/p/$programId/team' as const, label: 'Team plan', show: can('costs.view') || can('team.people.view') || can('team.staff'), active: path.endsWith('/team') },
     { to: '/p/$programId/risks' as const, label: 'Risk & contingency', show: can('costs.view'), active: path.endsWith('/risks') },
     { to: '/p/$programId/snapshots' as const, label: 'Snapshots', show: can('costs.view'), active: path.endsWith('/snapshots') },
     { to: '/p/$programId/commitments' as const, label: 'Commitments & POs', show: can('costs.view'), active: path.endsWith('/commitments') },
-    { to: '/p/$programId/rates' as const, label: 'Rate cards', show: can('costs.view') || can('rates.manage'), active: path.endsWith('/rates') },
-    { to: '/p/$programId/imports' as const, label: 'Imports', show: can('rates.manage') || ((can('commitments.manage') || can('lines.manage')) && can('costs.view')) || (can('team.staff') && can('pay.view')), active: path.endsWith('/imports') },
-    { to: '/p/$programId/setup' as const, label: 'Program setup', show: ['venues.manage', 'reference.manage', 'members.manage', 'program.manage'].some(can), active: path.endsWith('/setup') },
+    { to: '/p/$programId/rates' as const, label: 'Rate cards', show: can('costs.view') || can('catalog.manage') || can('client_rates.manage'), active: path.endsWith('/rates') },
+    { to: '/p/$programId/imports' as const, label: 'Imports', show: (can('catalog.manage') && can('client_rates.manage')) || ((can('commitments.manage') || can('lines.manage')) && can('costs.view')) || (can('team.staff') && can('pay.view')), active: path.endsWith('/imports') },
+    { to: '/p/$programId/setup' as const, label: 'Program setup', show: ['venues.manage', 'reference.manage', 'members.manage', 'roles.manage', 'program.manage', 'catalog.manage'].some(can), active: path.endsWith('/setup') },
     { to: '/p/$programId/settings' as const, label: 'Program settings', show: can('costs.view'), active: path.endsWith('/settings') },
   ];
 

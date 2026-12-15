@@ -4,20 +4,19 @@
 
 import { asc, eq } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
-import { capabilitiesOf, userCreateSchema, type Role } from '@rolling-forecast/domain';
+import { userCreateSchema } from '@rolling-forecast/domain';
+import { managesMembersSomewhere } from '../access.js';
 import { audit } from '../audit.js';
 import { requireUser } from '../auth.js';
 import type { Db } from '../db/client.js';
-import { programMembers, users } from '../db/schema.js';
+import { users } from '../db/schema.js';
 import { conflict, forbidden } from '../http.js';
 
 export function userRoutes(app: FastifyInstance, db: Db) {
   async function mayManagePeople(req: Parameters<typeof requireUser>[0]) {
     const user = requireUser(req);
     if (user.isSystemAdmin) return user;
-    const roles = await db.select({ role: programMembers.role }).from(programMembers).where(eq(programMembers.userId, user.id));
-    const ok = roles.some((r) => capabilitiesOf({ userId: user.id, isSystemAdmin: false, roles: [r.role as Role], executivesSeeCosts: false }).includes('members.manage'));
-    if (!ok) throw forbidden();
+    if (!(await managesMembersSomewhere(db, user.id))) throw forbidden();
     return user;
   }
 

@@ -58,8 +58,8 @@ const programIndexRoute = createRoute({
     const { programId } = programIndexRoute.useParams();
     const { program, can } = useProgram();
     if (!program) return null;
-    // Without cost access (HR), the team plan's staffing is home.
-    if (!can('costs.view') && (can('team.staff') || can('team.people.view')) && program.access.roles.every((r) => r === 'hr'))
+    // Someone who works on the team plan but does not see the forecast starts on the team plan.
+    if (!can('forecast.view') && (can('team.staff') || can('team.people.view')))
       return <Navigate to="/p/$programId/team" params={{ programId }} search={(s: ProgramSearch) => s} replace />;
     return <Navigate to="/p/$programId/cockpit" params={{ programId }} search={(s: ProgramSearch) => s} replace />;
   },
@@ -132,8 +132,8 @@ export const ratesRoute = createRoute({
   component: RateCardsPage,
 });
 
-export type SetupTab = 'venues' | 'lists' | 'team' | 'tiers' | 'days';
-const SETUP_TABS: SetupTab[] = ['venues', 'lists', 'team', 'tiers', 'days'];
+export type SetupTab = 'venues' | 'lists' | 'team' | 'roles' | 'tiers' | 'days';
+const SETUP_TABS: SetupTab[] = ['venues', 'lists', 'team', 'roles', 'tiers', 'days'];
 
 export const setupRoute = createRoute({
   getParentRoute: () => programRoute,

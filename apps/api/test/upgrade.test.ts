@@ -9,6 +9,8 @@ import { PGlite } from '@electric-sql/pglite';
 import { drizzle } from 'drizzle-orm/pglite';
 import { migrate } from 'drizzle-orm/pglite/migrator';
 import { describe, expect, it } from 'vitest';
+import { QUANTITY_TIERS, STARTER_BANDS, STARTER_ROLES } from '@rolling-forecast/domain';
+import { readBands } from '../src/access.js';
 import { buildApp } from '../src/app.js';
 import type { Db } from '../src/db/client.js';
 import * as schema from '../src/db/schema.js';
@@ -70,6 +72,50 @@ describe.each(fixtures.map((f) => [f.version, f] as const))('upgrading a v%s dat
         expect(now!.windows[0]!.end < d.installStart).toBe(true);
         expect(now!.windows.at(-1)!.end).toBe(d.derigEnd);
       }
+    }
+
+    // Roles became the program's own rows, and every member kept the rights their role carried.
+    const ROLE_NAMES: Record<string, string> = {
+      steering_committee: 'Steering Committee', program_director: 'Program Director', finance_lead: 'Finance / Commercial lead', area_manager: 'Production / Install / Logistics manager',
+      venue_cluster_manager: 'Venue Owner', installation_manager: 'Install Manager', executive_viewer: 'Executive viewer', hr: 'HR',
+    };
+    for (const m of fixture.tables.program_members as { program_id: string; user_id: string; role: string }[]) {
+      const held = (await client.query<{ name: string; venue_access: string; rights: string[] }>(
+        `select r.name, r.venue_access, array(select right_key from role_rights x where x.role_id = r.id) as rights
+         from program_members pm join roles r on r.id = pm.role_id and r.program_id = pm.program_id where pm.program_id = $1 and pm.user_id = $2`,
+        [m.program_id, m.user_id],
+      )).rows;
+      const mine = held.find((h) => h.name === ROLE_NAMES[m.role]);
+      expect(mine, `${m.role} membership`).toBeDefined();
+      const starter = STARTER_ROLES.find((r) => r.name === mine!.name)!;
+      expect(mine!.venue_access).toBe(starter.venueAccess);
+      expect([...mine!.rights].sort(), `${m.role} rights`).toEqual([...starter.rights].sort());
+    }
+    // Tiers took the fixed names, and each kept the percentages it had under its old name.
+    for (const p of fixture.tables.programs as { id: string; bands: Record<string, { tier: string; low: number; high: number }[]> }[]) {
+      const now = await readBands(db, p.id);
+      const was = (list: string, tier: string) => p.bands[list]!.find((b) => b.tier === tier)!;
+      const pct = (b: { low: number; high: number }) => ({ low: b.low, high: b.high });
+      expect(now.quantity.map((b) => b.tier)).toEqual([...QUANTITY_TIERS]);
+      expect(pct(now.quantity[0]!)).toEqual(pct(was('quantity', 'Allowance')));
+      expect(pct(now.quantity[1]!)).toEqual(pct(p.bands.quantity![1]!)); // Estimate takes the old second tier's
+      expect(pct(now.quantity[2]!)).toEqual(pct(STARTER_BANDS.quantity[2]!)); // Submitted is new
+      expect(pct(now.quantity[3]!)).toEqual(pct(was('quantity', 'Approved')));
+      expect(pct(now.clientRate[0]!)).toEqual(pct(was('clientRate', 'Proposed')));
+      expect(pct(now.supplierRate[0]!)).toEqual(pct(was('supplierRate', 'Fallback')));
+      expect(pct(now.costCommitment[0]!)).toEqual(pct(was('lumpSum', 'Target margin')));
+      expect(pct(now.costCommitment[1]!)).toEqual(pct(was('lumpSum', 'PO issued')));
+      expect(now.revenueCommitment.map(pct)).toEqual(['Assumption', 'Budget approved', 'Fixed contract'].map((t) => pct(was('lumpSum', t))));
+    }
+    // Stored tier values were renamed, row for row.
+    const oldSecond = (fixture.tables.programs as { bands: { quantity: { tier: string }[] } }[])[0]!.bands.quantity[1]!.tier;
+    for (const r of fixture.tables.quantity_rows as { id: string; tier: string }[]) {
+      const [now] = (await client.query<{ tier: string }>('select tier from quantity_rows where id = $1', [r.id])).rows;
+      expect(now!.tier, `row ${r.id}`).toBe(r.tier === oldSecond ? 'Estimate' : r.tier);
+    }
+    for (const r of fixture.tables.client_rates as { id: string; agreement: string }[]) {
+      const [now] = (await client.query<{ agreement: string }>('select agreement from client_rates where id = $1', [r.id])).rows;
+      expect(now!.agreement, `client rate ${r.id}`).toBe(r.agreement === 'Proposed' ? 'Draft' : r.agreement);
     }
 
     // Seeding again leaves the existing program alone.

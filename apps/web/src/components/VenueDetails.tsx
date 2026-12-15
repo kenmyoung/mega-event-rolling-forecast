@@ -125,7 +125,7 @@ function DetailsForm({ plan, programId, onDone }: { plan: VenuePlan; programId: 
       <h3 className="mini-head">People</h3>
       <div className="form-grid">
         <Field label="Install Manager">
-          {(id) => <PersonPicker id={id} value={f.installManagerId} onChange={(installManagerId) => setF({ ...f, installManagerId })} members={members.data ?? []} preferRole="installation_manager" />}
+          {(id) => <PersonPicker id={id} value={f.installManagerId} onChange={(installManagerId) => setF({ ...f, installManagerId })} members={members.data ?? []} />}
         </Field>
         <Field label="Cluster">{input('cluster', 100)}</Field>
       </div>

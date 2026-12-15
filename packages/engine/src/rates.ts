@@ -16,13 +16,13 @@ import type {
 import { dayTypesActive, OVERNIGHT, priceKeys, type DayRateSettings } from './daytypes.js';
 import { headlineDayRate, pricingOf, rentalSide, type PricingModel, type RentalSide } from './rental.js';
 
-/** 0 = Proposed (or none), 1 = Submitted, 2 = Agreed. */
+/** 0 = Draft (or none), 1 = Submitted, 2 = Agreed. */
 export type ClientRank = 0 | 1 | 2;
-/** 0 = Fallback, 1 = Quoted, 2 = Signed. */
+/** 0 = Estimated, 1 = Quoted, 2 = Signed. */
 export type SupplierRank = 0 | 1 | 2;
 
-export const CLIENT_TIERS: ClientAgreement[] = ['Proposed', 'Submitted', 'Agreed'];
-export const SUPPLIER_TIERS: SupplierBasis[] = ['Fallback', 'Quoted', 'Signed'];
+export const CLIENT_TIERS: ClientAgreement[] = ['Draft', 'Submitted', 'Agreed'];
+export const SUPPLIER_TIERS: SupplierBasis[] = ['Estimated', 'Quoted', 'Signed'];
 
 export interface ResolvedItem {
   code: string;

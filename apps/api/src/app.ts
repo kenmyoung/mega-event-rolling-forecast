@@ -4,7 +4,7 @@ import Fastify from 'fastify';
 import { can } from '@rolling-forecast/domain';
 import { principalFor, registerAuth, requireUser } from './auth.js';
 import type { Db } from './db/client.js';
-import { auditEvents, programMembers, programs } from './db/schema.js';
+import { auditEvents, programMembers, programs, roles } from './db/schema.js';
 import { forbidden, registerErrorHandler } from './http.js';
 import { programRoutes } from './routes/programs.js';
 import { assumptionRoutes } from './routes/assumptions.js';
@@ -44,9 +44,10 @@ export async function buildApp(opts: AppOptions) {
   app.get('/me', async (req) => {
     const user = requireUser(req);
     const memberships = await db
-      .select({ programId: programs.id, programName: programs.name, role: programMembers.role })
+      .select({ programId: programs.id, programName: programs.name, roleId: roles.id, role: roles.name })
       .from(programMembers)
       .innerJoin(programs, eq(programs.id, programMembers.programId))
+      .innerJoin(roles, eq(roles.id, programMembers.roleId))
       .where(eq(programMembers.userId, user.id));
     return { ...user, memberships };
   });

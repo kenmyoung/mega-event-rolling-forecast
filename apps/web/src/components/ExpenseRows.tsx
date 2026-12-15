@@ -163,7 +163,7 @@ function ExpenseRowForm({ programId, lineId, currency, row, onDone }: { programI
     unit: row?.unit ?? '',
     unitCost: row && !row.unitCostAssumptionKey ? String(row.unitCost) : '',
     unitCostAssumptionKey: row?.unitCostAssumptionKey ?? '',
-    basis: row?.basis ?? 'Fallback',
+    basis: row?.basis ?? 'Estimated',
     month: row?.month ?? '',
     note: row?.note ?? '',
   });

@@ -73,7 +73,7 @@ describe('editing an item and its rates in one form', () => {
   });
 
   it('starts from a waiting proposal and can adopt it unchanged', () => {
-    const item = labor({ proposed: { id: 'r4', version: 4, agreement: 'Proposed', rate: 1200, dayPrices: {} } });
+    const item = labor({ proposed: { id: 'r4', version: 4, agreement: 'Draft', rate: 1200, dayPrices: {} } });
     expect(startDraft(item, [], KEYS).client.base).toBe('1200');
     expect(edit(item, () => {}, [])).toMatchObject({ steps: [{ kind: 'adopt' }], words: ['Adopt proposal v4 into the forecast'], asksWhen: true });
     expect(edit(item, (d) => (d.useNow = false), [])).toMatchObject({ steps: [], asksWhen: true });
@@ -108,14 +108,14 @@ describe('editing an item and its rates in one form', () => {
   it('says what is wrong instead of saving', () => {
     expect(edit(labor(), (d) => (d.client.base = 'abc'))).toEqual({ error: 'abc is not a price' });
     expect(edit(labor(), (d) => (d.client.base = ''))).toEqual({ error: 'Enter the base price as well as the day prices' });
-    expect(edit(labor({ active: { id: 'r', version: 1, agreement: 'Proposed', rate: 5 } }), (d) => (d.client.base = ''))).toMatchObject({ error: expect.stringContaining('Enter a client price') });
+    expect(edit(labor({ active: { id: 'r', version: 1, agreement: 'Draft', rate: 5 } }), (d) => (d.client.base = ''))).toMatchObject({ error: expect.stringContaining('Enter a client price') });
     expect(edit(labor(), (d) => (d.details.unit = ' '))).toEqual({ error: 'The item needs a unit' });
     expect(edit(labor(), (d) => (d.suppliers.s1!.base = '-1'))).toEqual({ error: 'Crewco: -1 is not a price' });
   });
 
   it('gives a new item its first client rate as a proposal', () => {
     const plan = edit(labor({ active: null, clientAgreement: 'None' }), (d) => (d.client.base = '80'), []);
-    expect(plan).toMatchObject({ steps: [{ kind: 'propose', body: { rate: 80, agreement: 'Proposed' } }, { kind: 'adopt' }] });
+    expect(plan).toMatchObject({ steps: [{ kind: 'propose', body: { rate: 80, agreement: 'Draft' } }, { kind: 'adopt' }] });
   });
 
   it('leaves the client rate alone on cost-only items', () => {

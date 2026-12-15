@@ -73,7 +73,7 @@ function costFigures(l: LineRow, r: LineResult | undefined) {
     rateCardCost: r?.rcCost ?? 0,
     downsideCost: r?.rcDownsideCost ?? 0,
     upsideCost: r?.rcUpsideCost ?? 0,
-    marginSource: r?.marginSource ?? 'Target margin',
+    marginSource: r?.marginSource ?? 'Margin assumption',
     budgetApproved: r?.budgetApproved ?? 0,
     fixedContract: r?.fixedContract ?? 0,
     clientInvoiced: r?.invoiced ?? 0,
