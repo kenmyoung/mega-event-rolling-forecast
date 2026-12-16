@@ -228,11 +228,18 @@ export function holidaysFirst<T extends { holidays: boolean }>(dayTypes: readonl
 /** Prices by the id of a day type or of a shift. */
 export const dayPricesSchema = z.record(z.string().uuid(), money).refine((r) => Object.keys(r).length <= DAY_TYPE_MAX + SHIFT_MAX, 'Too many day prices');
 
+/** Which side of the rate card an item is on: a system list. Cost reads "Cost only". */
 export const ITEM_SIDES = ['Sell', 'Cost', 'Both'] as const;
+export type ItemSide = (typeof ITEM_SIDES)[number];
+export const SIDE_LABELS: Record<ItemSide, string> = { Sell: 'Sell', Cost: 'Cost only', Both: 'Both' };
 
-/** How an item is priced: Labor (day-type prices), Rental (hire periods and charges) or Unit (one price per unit). */
+/** How an item is priced: Labor (day-type prices), Rental (hire periods and charges) or Unit, shown as "Per unit" (one price per unit). A system list. */
 export const PRICING_MODELS = ['Labor', 'Rental', 'Unit'] as const;
 export type PricingModel = (typeof PRICING_MODELS)[number];
+export const PRICING_LABELS: Record<PricingModel, string> = { Labor: 'Labor', Rental: 'Rental', Unit: 'Per unit' };
+
+/** The states of a client rate version: a system list. One Active and one Proposed per item at most. */
+export const RATE_LIFECYCLES = ['Active', 'Proposed', 'Superseded'] as const;
 
 /**
  * The rental part of a client rate or supplier quote. The rate's own price is
@@ -253,23 +260,31 @@ export const rentalTermsSchema = z.object({
 export type RentalTermsInput = z.infer<typeof rentalTermsSchema>;
 /** How firm a client rate is: the client rate tiers. */
 export const CLIENT_AGREEMENTS = CLIENT_RATE_TIERS;
+/** The states of a supplier quote: a system list. Quoted and Signed are live; Expired is kept for the record and prices nothing. */
 export const SUPPLIER_RATE_STATUSES = ['Quoted', 'Signed', 'Expired'] as const;
 
-export const catalogItemCreateSchema = z.object({
+const link = z.string().uuid();
+const itemFields = {
   code,
-  discipline: z.string().trim().max(100).default(''),
-  description: z.string().trim().max(500).default(''),
-  unit: z.string().trim().min(1).max(40),
+  description: z.string().trim().min(1, 'Give the item a description').max(500),
+  /** A value of the program's Units list. */
+  unitId: link,
+  /** A value of the program's Disciplines list, or none. */
+  disciplineId: link.nullable().default(null),
   side: z.enum(ITEM_SIDES).default('Sell'),
   pricing: z.enum(PRICING_MODELS).default('Unit'),
   minHireDays: z.number().int().min(0).max(365).default(0),
-  /** Key of the assumption holding this item's fallback margin. */
+  /** Key of the Margin assumption holding this item's estimated cost margin. Stored as a link to the assumption. */
   fallbackMarginKey: z.string().trim().max(64).default(''),
   variant: z.string().trim().max(100).default(''),
-  parentCode: z.string().trim().max(64).default(''),
-});
-/** A changed code is carried to every live quantity row, team position and variant that names the item. */
-export const catalogItemUpdateSchema = catalogItemCreateSchema.partial().extend({ version: z.number().int() });
+  /** The item this one is a variant of, or none. */
+  parentId: link.nullable().default(null),
+};
+export const catalogItemCreateSchema = z.object(itemFields);
+/** A changed code is carried to every live quantity row and team position that names the item. */
+export const catalogItemUpdateSchema = z.object(itemFields).partial().extend({ version: z.number().int() });
+/** Retire or restore an item, a mix or a supplier. */
+export const retireSchema = z.object({ retired: z.boolean(), version: z.number().int() });
 
 /** Propose new client rates. An item with an open proposal has it replaced. */
 export const clientRateProposalSchema = z.object({
@@ -296,7 +311,13 @@ export const clientRateAgreementSchema = z.object({
   itemIds: z.array(z.string().uuid()).min(1).max(5000).optional(),
 });
 
-export const supplierCreateSchema = z.object({ name: z.string().trim().min(1).max(200) });
+const supplierFields = {
+  name: z.string().trim().min(1).max(200),
+  description: z.string().trim().max(500).default(''),
+  address: z.string().trim().max(500).default(''),
+};
+export const supplierCreateSchema = z.object(supplierFields);
+export const supplierUpdateSchema = z.object(supplierFields).partial().extend({ version: z.number().int() });
 
 export const supplierRateCreateSchema = z.object({
   supplierId: z.string().uuid(),
@@ -307,8 +328,10 @@ export const supplierRateCreateSchema = z.object({
   reference: z.string().trim().max(200).default(''),
   dayPrices: dayPricesSchema.default({}),
   rental: rentalTermsSchema.default({}),
+  /** The supplier's live quote for this item, if it has one, becomes Expired. Without this a second live quote is refused. */
+  replace: z.boolean().default(false),
 });
-export const supplierRateUpdateSchema = supplierRateCreateSchema.omit({ supplierId: true, itemId: true }).partial().extend({ version: z.number().int() });
+export const supplierRateUpdateSchema = supplierRateCreateSchema.omit({ supplierId: true, itemId: true, replace: true }).partial().extend({ version: z.number().int() });
 
 export const recipeCreateSchema = z.object({
   clientItemId: z.string().uuid(),
@@ -317,16 +340,21 @@ export const recipeCreateSchema = z.object({
   factor: z.number().positive().max(10000),
 });
 
-export const mixCreateSchema = z.object({
+const mixComponents = z
+  .array(z.object({ itemId: z.string().uuid(), share }))
+  .min(1)
+  .max(50)
+  .refine((c) => new Set(c.map((x) => x.itemId)).size === c.length, 'An item can be in a mix once')
+  .refine((c) => Math.abs(c.reduce((s, x) => s + x.share, 0) - 1) <= 0.001, 'Shares must total 100%');
+const mixFields = {
   code,
   description: z.string().trim().max(500).default(''),
-  unit: z.string().trim().max(40).default(''),
-  components: z
-    .array(z.object({ itemId: z.string().uuid(), share }))
-    .min(1)
-    .max(50)
-    .refine((c) => Math.abs(c.reduce((s, x) => s + x.share, 0) - 1) <= 0.001, 'Shares must total 100%'),
-});
+  /** A value of the program's Units list, or none. */
+  unitId: link.nullable().default(null),
+  components: mixComponents,
+};
+export const mixCreateSchema = z.object(mixFields);
+export const mixUpdateSchema = z.object(mixFields).partial().extend({ version: z.number().int() });
 
 // ---- Rate-card import (RCT-04, INT-01) ----
 

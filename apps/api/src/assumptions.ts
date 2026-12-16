@@ -42,7 +42,8 @@ export async function upliftKeys(db: Db, programId: string): Promise<string[]> {
 export async function assumptionUsage(db: Db, programId: string): Promise<(key: string) => AssumptionUseCounts> {
   const [lineRefs, itemRefs, positionRefs, ruleRefs, costRefs, uplifts] = await Promise.all([
     db.select({ rev: forecastLines.revenueAssumptionKey, margin: forecastLines.marginAssumptionKey }).from(forecastLines).where(and(eq(forecastLines.programId, programId), isNull(forecastLines.deletedAt))),
-    db.select({ key: catalogItems.fallbackMarginKey }).from(catalogItems).where(and(eq(catalogItems.programId, programId), isNull(catalogItems.deletedAt))),
+    // An item links to its estimated cost margin: the key comes from the assumption it points at.
+    db.select({ key: assumptionDefs.key }).from(catalogItems).innerJoin(assumptionDefs, eq(assumptionDefs.id, catalogItems.estimatedMarginId)).where(and(eq(catalogItems.programId, programId), isNull(catalogItems.deletedAt))),
     db.select({ benefits: teamPositions.benefitsAssumptionKey, bonus: teamPositions.bonusAssumptionKey }).from(teamPositions).where(and(eq(teamPositions.programId, programId), isNull(teamPositions.deletedAt))),
     db.select({ key: teamOneTimeRules.assumptionKey, basis: teamOneTimeRules.basis }).from(teamOneTimeRules).where(and(eq(teamOneTimeRules.programId, programId), isNull(teamOneTimeRules.deletedAt))),
     db.select({ key: expenseRows.unitCostAssumptionKey }).from(expenseRows).where(and(eq(expenseRows.programId, programId), isNull(expenseRows.deletedAt))),

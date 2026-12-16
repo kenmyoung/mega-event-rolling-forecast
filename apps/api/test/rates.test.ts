@@ -123,7 +123,7 @@ describe('client rate versions', () => {
 
   it('carries a client status on a proposal through adoption, in one version', async () => {
     const finance = await ctx.as('finance@example.com');
-    const created = await finance('POST', url('/catalog'), { code: 'TST-AGR-1', unit: 'day' });
+    const created = await finance('POST', url('/catalog'), { code: 'TST-AGR-1', description: 'Agreement test item', unitId: await ctx.listId('unit', 'Day') });
     expect(created.statusCode).toBe(201);
     const id = created.json().id;
     const proposed = await finance('POST', url('/client-rates/proposals'), { items: [{ itemId: id, rate: 120, agreement: 'Agreed' }] });
@@ -167,7 +167,7 @@ describe('supplier rates, recipes and mixes', () => {
     expect(badMix.statusCode).toBe(400);
     const mix = await finance('POST', url('/mixes'), { code: 'MIX-NEW', components: [{ itemId: items.get('PRN-001').id, share: 0.5 }, { itemId: items.get('PRN-002').id, share: 0.5 }] });
     expect(mix.statusCode).toBe(201);
-    const dup = await finance('POST', url('/catalog'), { code: 'PRN-001', unit: 'm²' });
+    const dup = await finance('POST', url('/catalog'), { code: 'PRN-001', description: 'A second panel', unitId: await ctx.listId('unit', 'Each') });
     expect(dup.statusCode).toBe(409);
   });
 });

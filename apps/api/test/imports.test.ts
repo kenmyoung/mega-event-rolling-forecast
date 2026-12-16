@@ -173,6 +173,32 @@ describe('planning an import', () => {
     expect(plan.summary.unchanged).toBeGreaterThanOrEqual(1);
   });
 
+  it('matches codes and supplier names ignoring capitals, and leaves a mix its code', async () => {
+    const current = empty();
+    current.items.set('pnl-001', { side: 'Sell' });
+    current.itemCodes = new Map([['pnl-001', 'pnl-001']]);
+    current.activeClient.set('pnl-001', 50);
+    current.mixCodes = new Set(['fen-001']);
+    const plan = planRateCard(await allSheets(), mapping(), current);
+    // The card says PNL-001; the catalog has pnl-001 at the same price, so nothing changes and no second item appears.
+    expect(plan.newItems.some((i) => i.code.toLowerCase() === 'pnl-001')).toBe(false);
+    expect(plan.clientRates.some((r) => r.code.toLowerCase() === 'pnl-001')).toBe(false);
+    expect(plan.log.some((l) => l.level === 'error' && l.code === 'FEN-001' && /code of a mix/.test(l.message))).toBe(true);
+
+    const supplierCard = mapping({ sheets: [{ file: 'print.xlsx', sheet: 'Print', kind: 'supplier', supplier: 'NORTHWIND print', headerRow: 3, columns: { code: 'A' }, rates: [{ column: 'F' }] }] });
+    const known = empty();
+    known.items.set('PNL-001', { side: 'Sell' });
+    known.suppliers.add('Northwind Print');
+    known.supplierNames = new Map([['northwind print', 'Northwind Print']]);
+    const quotes = planRateCard(await allSheets(), supplierCard, known);
+    expect(quotes.newSuppliers).toEqual([]);
+    expect(quotes.supplierRates.map((r) => r.supplier)).toEqual(['Northwind Print']);
+    known.retiredSuppliers = new Set(['northwind print']);
+    const refused = planRateCard(await allSheets(), supplierCard, known);
+    expect(refused.supplierRates).toEqual([]);
+    expect(refused.log.some((l) => l.level === 'error' && /retired supplier/.test(l.message))).toBe(true);
+  });
+
   it('reports a missing sheet and refuses client rates on cost-only items', async () => {
     const current = empty();
     current.items.set('PNL-001', { side: 'Cost' });
@@ -193,7 +219,7 @@ describe('planning an import', () => {
     const plan = planRateCard(await allSheets(), mapping(), { ...empty(), marginKeys: new Set(['M-PRINT', 'M-LABOR']) });
     expect(plan.newItems.find((i) => i.code === 'KIT-001')!.fallbackMarginKey).toBe('');
     expect(plan.newItems.find((i) => i.code === 'PNL-002-ECO')!.fallbackMarginKey).toBe('M-PRINT');
-    expect(plan.log.filter((l) => /Fallback margin 'M-EQUIP'/.test(l.message))).toHaveLength(1);
+    expect(plan.log.filter((l) => /Estimated cost margin 'M-EQUIP'/.test(l.message))).toHaveLength(1);
   });
 });
 
@@ -214,11 +240,31 @@ describe('import API', () => {
     });
   }
 
-  it('refuses roles without rates.manage', async () => {
+  it('refuses roles that cannot maintain the catalog', async () => {
     for (const who of ['cluster@example.com', 'production@example.com']) {
       const res = await upload(who, await workbook({ Print: PRINT_CARD }), 'print.xlsx');
       expect(res.statusCode, who).toBe(403);
     }
+  });
+
+  it('lets someone who maintains the catalog load a supplier card, and keeps client cards for those who work on client rates', async () => {
+    const admin = await ctx.as('admin@example.com');
+    const role = (await admin('POST', url('/roles'), { name: 'Catalog keeper', rights: ['program.read', 'forecast.view', 'costs.view', 'catalog.manage'] })).json();
+    const user = (await admin('POST', '/users', { email: 'keeper@example.com', displayName: 'Keeper' })).json();
+    expect((await admin('POST', url('/members'), { userId: user.id, roleId: role.id })).statusCode).toBe(201);
+    const login = await ctx.app.inject({ method: 'POST', url: '/auth/dev-login', payload: { userId: user.id } });
+    const cookies = { rf_session: login.cookies.find((c) => c.name === 'rf_session')!.value };
+    const up = await ctx.app.inject({ method: 'POST', url: url('/imports/rate-card?fileName=print.xlsx'), headers: { 'content-type': XLSX }, payload: await workbook({ Print: PRINT_CARD }), cookies });
+    expect(up.statusCode).toBe(201);
+    const sheet = { file: 'print.xlsx', sheet: 'Print', headerRow: 3, columns: { code: 'A', description: ['B', 'C'], unit: 'D' }, codePattern: '^PNL-\\d+$', rates: [{ column: 'F' }] };
+    const preview = (body: unknown) => ctx.app.inject({ method: 'POST', url: url(`/imports/${up.json().id}/preview`), payload: body as any, cookies });
+    const client = await preview({ agreement: 'Submitted', sheets: [sheet] });
+    expect(client.statusCode).toBe(403);
+    expect(client.json().error).toMatch(/client rate card/);
+    // The supplier is on file under other capitals: it is the same supplier, not a new one.
+    const supplier = await preview({ agreement: 'Submitted', sheets: [{ ...sheet, kind: 'supplier', supplier: 'northwind PRINT' }] });
+    expect(supplier.statusCode).toBe(200);
+    expect(supplier.json().newSuppliers ?? []).toEqual([]);
   });
 
   it('rejects a file that is not a workbook', async () => {

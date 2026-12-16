@@ -51,7 +51,7 @@ export function RentalView({ item, supplierRates }: { item: CatalogItem; supplie
           ) : (
             <div className="rental-side">
               <h4 className="mini-head">Supplier cost</h4>
-              <p className="hint">No supplier quote. Cost falls back to {item.fallbackMarginKey ? `the ${item.fallbackMarginKey} margin` : 'the fallback margin'} on the client's hire price. Add a quote on the Supplier rates tab.</p>
+              <p className="hint">No supplier quote. The cost is estimated from {item.fallbackMarginKey ? `the ${item.fallbackMarginKey} margin` : 'the estimated cost margin'} on the client's hire price. Add a quote on the Supplier rates tab.</p>
             </div>
           ))}
       </div>

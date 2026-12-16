@@ -9,6 +9,7 @@ import { api, type AssumptionRow, type LineDetail } from '../api';
 import { AssumptionSelect } from './AssumptionSelect';
 import { money } from '../format';
 import { pickerValues } from '../lists-view';
+import { pickable } from '../rate-cards-view';
 import { FORECAST_KEYS, useCatalog, useDayRates, useMixes, useReference, useVenues } from '../queries';
 import { shiftChoices, shiftNote, standardShift } from '../day-types-view';
 import { ErrorBox } from './ui';
@@ -221,7 +222,7 @@ export function AddRowForm({ programId, lineId, tiers, currency, onDone }: { pro
   const { dirty } = useUnsavedChanges({ d, code, a, b, tier, phase, billable, shift: pickedShift });
   const leave = useLeaveWithoutAsking();
 
-  const items = [...(catalog.data ?? [])].filter((i) => i.side !== 'Cost').sort((x, y) => rank(x.discipline, d) - rank(y.discipline, d) || x.code.localeCompare(y.code));
+  const items = pickable(catalog.data).filter((i) => i.side !== 'Cost').sort((x, y) => rank(x.discipline, d) - rank(y.discipline, d) || x.code.localeCompare(y.code));
   const picked = items.find((i) => i.code === code);
 
   const save = useMutation({
@@ -265,9 +266,9 @@ export function AddRowForm({ programId, lineId, tiers, currency, onDone }: { pro
             <option value="" disabled>
               Choose from the catalog…
             </option>
-            {d === 'print' && (mixes.data ?? []).length > 0 && (
+            {d === 'print' && pickable(mixes.data).length > 0 && (
               <optgroup label="Mix profiles">
-                {(mixes.data ?? []).map((m) => (
+                {pickable(mixes.data).map((m) => (
                   <option key={m.code} value={m.code}>
                     {m.code} · {m.description}
                   </option>

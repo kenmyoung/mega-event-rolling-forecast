@@ -72,6 +72,11 @@ export function guessedPicks(sheet: SheetInfo, dayTypes: DayTypeRef[], headerRow
   };
 }
 
+/** The same picks with every sheet read as a supplier quote, for someone who may not load client prices. */
+export function supplierOnly(state: PickerState): PickerState {
+  return { ...state, sheets: state.sheets.map((s) => (s.kind === 'client' ? { ...s, kind: 'supplier' as const } : s)) };
+}
+
 interface StoredMapping {
   agreement?: PickerState['agreement'];
   sheets?: Parameters<typeof picksFromSheetMapping>[0][];

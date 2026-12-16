@@ -15,6 +15,7 @@ import { catalogItems, forecastLines, quantityRows, users, venues } from '../db/
 import { conflict, forbidden, HttpError, notFound } from '../http.js';
 import { hiresOf, priceFor, priceHires, splitByDayType } from '@rolling-forecast/engine';
 import { resolveProgramRates } from '../rates/book.js';
+import { readItems } from '../rates/catalog.js';
 import { readDayRates, rowShifts } from '../rates/day-rates.js';
 import { clientRow, describeCodes, priced, rowFields, venueScope } from './lines.js';
 import { serializeVenue } from './venues.js';
@@ -43,10 +44,7 @@ export function venuePlanRoutes(app: FastifyInstance, db: Db) {
 
   async function itemUnits(programId: string, codes: string[]) {
     if (!codes.length) return new Map<string, { unit: string; minHireDays: number; pricing: string }>();
-    const items = await db
-      .select({ code: catalogItems.code, unit: catalogItems.unit, minHireDays: catalogItems.minHireDays, pricing: catalogItems.pricing })
-      .from(catalogItems)
-      .where(and(eq(catalogItems.programId, programId), isNull(catalogItems.deletedAt), inArray(catalogItems.code, codes)));
+    const items = await readItems(db, programId, inArray(catalogItems.code, codes));
     return new Map(items.map((i) => [i.code, { unit: i.unit, minHireDays: i.minHireDays, pricing: i.pricing }]));
   }
   // Equipment priced per unit (not hired by the day) is charged on the most units on site at once.

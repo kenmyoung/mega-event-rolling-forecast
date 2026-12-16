@@ -386,7 +386,7 @@ function Attention({ c, programId, preview, proposals, currency, base }: { c: Co
           <strong>
             {a.itemsOnFallback} rate-card item{a.itemsOnFallback === 1 ? '' : 's'}
           </strong>{' '}
-          in the forecast still costed on a fallback target margin
+          in the forecast still costed on an estimated cost margin
         </>
       ),
     });
@@ -496,7 +496,7 @@ function CostFirmness({ c, currency }: { c: Cockpit; currency: string }) {
           </div>
         ))}
       </div>
-      <p className="small">Invoiced and open POs are committed. Signed and quoted supplier rates price the rest; fallback margin fills gaps with no supplier rate.</p>
+      <p className="small">Invoiced and open POs are committed. Signed and quoted supplier rates price the rest; an item’s estimated cost margin fills gaps with no supplier rate.</p>
     </div>
   );
 }

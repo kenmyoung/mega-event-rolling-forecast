@@ -233,6 +233,7 @@ a.attention:hover { background: var(--bg); color: var(--ink); }
 .big { font-size: 24px; font-weight: 700; }
 .field { min-height: 36px; border: 1px solid #d5d6d0; border-radius: 8px; padding: 0 10px; font: inherit; font-size: 13px; background: var(--surface); color: var(--ink); }
 .field[aria-invalid='true'] { border-color: var(--risk); }
+.field:disabled, .form-field input:disabled, .form-field select:disabled { background: #f3f3ef; color: var(--ink-3); cursor: not-allowed; }
 .big-field { font-size: 20px; font-weight: 700; width: 9ch; min-height: 40px; }
 .decide { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; border-top: 1px solid var(--line); padding-top: 16px; }
 .decide .field { flex: 1 1 220px; min-height: 44px; }
@@ -451,6 +452,8 @@ tr.clickable.open td.pin { background: var(--blue-50); }
 .team-table .risk-ink { color: var(--risk-ink); }
 .team-table .nowrap { white-space: nowrap; }
 .sub-fieldset { border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px 12px; margin: 12px 0 0; }
+.sub-fieldset:disabled { background: var(--surface-2, #f6f7f9); }
+.bare-fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
 .sub-fieldset legend { font-size: 13px; font-weight: 600; color: var(--ink-3); padding: 0 4px; }
 .week-grid { display: grid; gap: 4px; max-height: 320px; overflow: auto; }
 .week-row { display: flex; align-items: center; gap: 6px; }

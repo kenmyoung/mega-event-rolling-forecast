@@ -1,31 +1,37 @@
 // Rate cards: the catalog with client rates (versioned: propose, adopt, mark
-// agreed), what each item costs and on what basis, supplier rates, and the
-// history of rate changes. Editing items and their rates here needs both
-// catalog.manage and client_rates.manage; supplier rates need catalog.manage;
-// costs need costs.view. The API checks each right on its own.
+// agreed), what each item costs and on what basis, supplier rates, the
+// suppliers themselves, and the history of rate changes. Two rights split the
+// work: catalog.manage covers items, supplier quotes and suppliers;
+// client_rates.manage covers client prices and their status. Costs need
+// costs.view. The API checks each right on its own.
+//
+// An item or a supplier in use is never deleted: it is retired, which takes
+// it out of the pickers and leaves it on the records that have it.
 
-import { PRICING_MODELS, SUPPLIER_RATE_STATUSES } from '@rolling-forecast/domain';
+import { ITEM_SIDES, PRICING_LABELS, PRICING_MODELS, SIDE_LABELS, SUPPLIER_RATE_STATUSES, type ItemSide } from '@rolling-forecast/domain';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate } from '@tanstack/react-router';
 import { Fragment, useId, useState, type ReactNode } from 'react';
 import { api, type CatalogItem, type DayRates, type ClientRateVersion, type RateChange, type Supplier, type SupplierRate } from '../api';
 import { AssumptionSelect, useAssumptionRows } from '../components/AssumptionSelect';
 import { DeleteWithReason } from '../components/LineEditing';
-import { ItemEditor, PRICING_HINT, PRICING_LABEL } from '../components/ItemEditor';
+import { ItemEditor, ListSelect, PRICING_HINT, PRICING_LABEL, SIDE_HINT } from '../components/ItemEditor';
 import { RentalView } from '../components/RentalSetup';
 import { rentalSummary } from '../rental-view';
 import { useProgram } from '../components/Shell';
 import { UnsavedNote, UnsavedScope, useDiscardGuard, useUnsavedChanges } from '../components/Unsaved';
 import { ErrorBox, Kpi, Skeletons } from '../components/ui';
 import { date, money, number, pct, rateStatusLabel } from '../format';
-import { FORECAST_KEYS, setParam, useDayRates } from '../queries';
+import { FORECAST_KEYS, setParam, useDayRates, useReference } from '../queries';
 import { priceColumns } from '../day-types-view';
-import { disciplines, filterCatalog, proposedChange, type CatalogFilter } from '../rate-cards-view';
+import { disciplines, filterCatalog, pickable, proposedChange, removal, type CatalogFilter } from '../rate-cards-view';
 import { ratesRoute, type RatesTab } from '../router';
 
 const AGREEMENT_CHIP: Record<string, string> = { Agreed: 'good', Submitted: 'blue', Proposed: '', None: 'risk' };
 const STATUS_CHIP: Record<string, string> = { Signed: 'good', Quoted: 'blue', Expired: '' };
-const RATE_KEYS = ['catalog', 'supplier-rates', 'rate-changes', 'client-rate-history', 'team', 'team-staffing', ...FORECAST_KEYS];
+const RATE_KEYS = ['catalog', 'supplier-rates', 'suppliers', 'mixes', 'reference', 'rate-changes', 'client-rate-history', 'team', 'team-staffing', ...FORECAST_KEYS];
+const sideLabel = (side: string) => SIDE_LABELS[side as ItemSide] ?? side;
+const pricingLabel = (pricing: string) => PRICING_LABELS[pricing as keyof typeof PRICING_LABELS] ?? pricing;
 
 function useRefresh() {
   const qc = useQueryClient();
@@ -39,7 +45,7 @@ export function RateCardsPage() {
   const costs = can('costs.view');
   const tabs: { key: RatesTab; label: string }[] = [
     { key: 'catalog', label: 'Catalog and client rates' },
-    ...(costs ? [{ key: 'suppliers' as const, label: 'Supplier rates' }] : []),
+    ...(costs ? [{ key: 'suppliers' as const, label: 'Supplier rates' }, { key: 'supplier-list' as const, label: 'Suppliers' }] : []),
     { key: 'changes', label: 'Change history' },
   ];
   const catalog = useQuery({ queryKey: ['catalog', programId, preview], queryFn: () => api<CatalogItem[]>(`/programs/${programId}/catalog${setParam(preview)}`), placeholderData: (p) => p });
@@ -58,7 +64,7 @@ export function RateCardsPage() {
           </p>
         </div>
       </header>
-      <div className="tabs" role="tablist" aria-label="Rate cards" style={{ maxWidth: 620 }}>
+      <div className="tabs" role="tablist" aria-label="Rate cards" style={{ maxWidth: 760 }}>
         {tabs.map((t) => (
           <button key={t.key} type="button" role="tab" aria-selected={t.key === tab} onClick={() => navigate({ to: '.', search: (s: Record<string, unknown>) => ({ ...s, tab: t.key }) })}>
             {t.label}
@@ -71,6 +77,8 @@ export function RateCardsPage() {
         <Skeletons count={2} />
       ) : tab === 'suppliers' && costs ? (
         <SupplierRates items={catalog.data} />
+      ) : tab === 'supplier-list' && costs ? (
+        <Suppliers />
       ) : tab === 'changes' ? (
         <Changes />
       ) : (
@@ -85,10 +93,12 @@ export function RateCardsPage() {
 function Catalog({ items, only, onShowAll }: { items: CatalogItem[]; /** Item codes to show alone, from a cockpit link. */ only?: string[]; onShowAll: () => void }) {
   const { programId, program, can } = useProgram();
   const cur = program?.currency ?? 'USD';
-  const manage = can('catalog.manage') && can('client_rates.manage');
+  const manageItems = can('catalog.manage');
+  const manageRates = can('client_rates.manage');
   const costs = can('costs.view');
   const refresh = useRefresh();
   const [q, setQ] = useState('');
+  const [showRetired, setShowRetired] = useState(false);
   const [discipline, setDiscipline] = useState('');
   const [pricing, setPricing] = useState('');
   const [filter, setFilter] = useState<CatalogFilter>('all');
@@ -97,12 +107,15 @@ function Catalog({ items, only, onShowAll }: { items: CatalogItem[]; /** Item co
   const openRow = useDiscardGuard();
   const newForm = useDiscardGuard();
   const [selected, setSelected] = useState<Set<string>>(new Set());
-  const shown = filterCatalog(items, { q, discipline, pricing, filter, only });
+  const shown = filterCatalog(items, { q, discipline, pricing, filter, only, retired: showRetired });
+  // The figures count the items in use; retired ones are listed only when asked for.
+  const live = items.filter((i) => !i.retired);
+  const retiredCount = items.length - live.length;
   const proposals = items.filter((i) => i.proposed);
-  const attention = items.filter((i) => i.check && i.check !== 'OK').length;
-  const unpriced = items.filter((i) => i.side !== 'Cost' && !i.active).length;
-  const agreed = items.filter((i) => i.active?.agreement === 'Agreed').length;
-  const priced = items.filter((i) => i.active).length;
+  const attention = live.filter((i) => i.check && i.check !== 'OK').length;
+  const unpriced = live.filter((i) => i.side !== 'Cost' && !i.active).length;
+  const agreed = live.filter((i) => i.active?.agreement === 'Agreed').length;
+  const priced = live.filter((i) => i.active).length;
   const ids = { q: useId(), d: useId(), p: useId() };
 
   const adopt = useMutation({
@@ -122,7 +135,7 @@ function Catalog({ items, only, onShowAll }: { items: CatalogItem[]; /** Item co
   return (
     <>
       <section className="grid-4" aria-label="Summary">
-        <Kpi label="Items" value={number(items.length)} small />
+        <Kpi label="Items" value={number(live.length)} note={retiredCount ? `${number(retiredCount)} retired` : undefined} small />
         <Kpi label="Client rates agreed" value={priced ? pct(agreed / priced, 0) : '–'} note={`${number(agreed)} of ${number(priced)} priced items`} small />
         <Kpi label="Proposals waiting" value={number(proposals.length)} note="Adopt to use them in the forecast" small />
         <Kpi label={costs ? 'Need attention' : 'Not priced yet'} value={number(costs ? attention : unpriced)} note={costs ? 'Margin or cost checks' : 'No client rate'} small />
@@ -132,7 +145,7 @@ function Catalog({ items, only, onShowAll }: { items: CatalogItem[]; /** Item co
         {only && (
           <div className="notice" role="status" style={{ marginBottom: 12 }}>
             <span>
-              Showing the {number(only.length)} item{only.length === 1 ? '' : 's'} the forecast uses that {only.length === 1 ? 'is' : 'are'} still costed on a fallback target margin. Add a supplier rate to firm up the cost.
+              Showing the {number(only.length)} item{only.length === 1 ? '' : 's'} the forecast uses that {only.length === 1 ? 'is' : 'are'} still costed on an estimated cost margin. Add a supplier rate to firm up the cost.
             </span>
             <button type="button" onClick={onShowAll}>
               Show all items
@@ -158,10 +171,17 @@ function Catalog({ items, only, onShowAll }: { items: CatalogItem[]; /** Item co
             <select id={ids.p} value={pricing} onChange={(e) => setPricing(e.target.value)}>
               <option value="">All</option>
               {PRICING_MODELS.map((p) => (
-                <option key={p}>{p}</option>
+                <option key={p} value={p}>
+                  {PRICING_LABELS[p]}
+                </option>
               ))}
             </select>
           </div>
+          {retiredCount > 0 && (
+            <label className="form-check" style={{ alignSelf: 'end' }}>
+              <input type="checkbox" checked={showRetired} onChange={(e) => setShowRetired(e.target.checked)} /> Show retired ({retiredCount})
+            </label>
+          )}
           <div className="tabs filter-tabs" role="tablist" aria-label="Show">
             {(
               [
@@ -178,12 +198,14 @@ function Catalog({ items, only, onShowAll }: { items: CatalogItem[]; /** Item co
           </div>
         </div>
 
-        {manage && (
+        {(manageItems || manageRates) && (
           <div className="action-bar" style={{ margin: '12px 0' }}>
-            <button type="button" className="btn small" onClick={() => void newForm.guard(() => setAdding(!adding))}>
-              {adding ? 'Close new item' : 'Add item'}
-            </button>
-            {proposals.length > 0 && (
+            {manageItems && (
+              <button type="button" className="btn small" onClick={() => void newForm.guard(() => setAdding(!adding))}>
+                {adding ? 'Close new item' : 'Add item'}
+              </button>
+            )}
+            {manageRates && proposals.length > 0 && (
               <button type="button" className="btn primary small" onClick={() => adopt.mutate()} disabled={adopt.isPending}>
                 {adopt.isPending ? 'Adopting…' : `Adopt ${proposals.length} ${proposals.length === 1 ? 'proposal' : 'proposals'}`}
               </button>
@@ -216,7 +238,7 @@ function Catalog({ items, only, onShowAll }: { items: CatalogItem[]; /** Item co
             <table className="data compact" style={{ minWidth: costs ? 1080 : 760 }}>
               <thead>
                 <tr>
-                  {manage && (
+                  {manageRates && (
                     <th>
                       <input type="checkbox" aria-label="Select all shown" checked={allSelected} onChange={() => setSelected(allSelected ? new Set() : new Set(selectable.map((i) => i.id)))} />
                     </th>
@@ -244,7 +266,7 @@ function Catalog({ items, only, onShowAll }: { items: CatalogItem[]; /** Item co
                   return (
                     <Fragment key={i.id}>
                       <tr className={`clickable${isOpen ? ' open' : ''}`} onClick={() => void openRow.guard(() => setOpen(isOpen ? null : i.id))}>
-                        {manage && (
+                        {manageRates && (
                           <td onClick={(e) => e.stopPropagation()}>
                             {i.active && (
                               <input
@@ -268,8 +290,9 @@ function Catalog({ items, only, onShowAll }: { items: CatalogItem[]; /** Item co
                         <td>
                           {i.description}
                           {i.side === 'Cost' && <span className="chip"> Cost only</span>}
+                          {i.retired && <span className="chip"> Retired</span>}
                         </td>
-                        <td>{i.unit}</td>
+                        <td>{i.unit || (i.retired ? '' : <span className="chip amber">No unit</span>)}</td>
                         <td className="num">{i.active ? money(i.active.rate, cur) : '–'}</td>
                         <td>{i.side !== 'Cost' && <span className={`chip ${AGREEMENT_CHIP[i.active?.agreement ?? 'None']}`}>{rateStatusLabel(i.active?.agreement)}</span>}</td>
                         <td className="num">
@@ -293,7 +316,7 @@ function Catalog({ items, only, onShowAll }: { items: CatalogItem[]; /** Item co
                       </tr>
                       {isOpen && (
                         <tr className="detail-row">
-                          <td colSpan={manage ? (costs ? 11 : 7) : costs ? 10 : 6}>
+                          <td colSpan={manageRates ? (costs ? 11 : 7) : costs ? 10 : 6}>
                             <UnsavedScope scope={openRow.scope}>
                               <ItemDetail item={i} onClose={() => setOpen(null)} />
                             </UnsavedScope>
@@ -327,14 +350,16 @@ function F({ label, children, wide }: { label: string; wide?: boolean; children:
 function ItemForm({ onDone }: { onDone: () => void }) {
   const { programId, can } = useProgram();
   const refresh = useRefresh();
-  const [f, setF] = useState({ code: '', description: '', discipline: '', unit: '', side: 'Sell', pricing: 'Unit', minHireDays: '0', fallbackMarginKey: '', rate: '' });
+  const lists = useReference(programId).data;
+  const mayRates = can('client_rates.manage');
+  const [f, setF] = useState({ code: '', description: '', disciplineId: '', unitId: '', side: 'Sell', pricing: 'Unit', minHireDays: '0', fallbackMarginKey: '', rate: '' });
   const margins = useAssumptionRows(programId, can('costs.view'));
   const save = useMutation({
     mutationFn: async () => {
-      const body = { code: f.code.trim(), description: f.description.trim(), discipline: f.discipline.trim(), unit: f.unit.trim(), side: f.side, pricing: f.pricing, minHireDays: Number(f.minHireDays) || 0, ...(can('costs.view') ? { fallbackMarginKey: f.fallbackMarginKey.trim() } : {}) };
+      const body = { code: f.code.trim(), description: f.description.trim(), disciplineId: f.disciplineId || null, unitId: f.unitId, side: f.side, pricing: f.pricing, minHireDays: Number(f.minHireDays) || 0, ...(can('costs.view') ? { fallbackMarginKey: f.fallbackMarginKey.trim() } : {}) };
       const created = await api<{ id: string }>(`/programs/${programId}/catalog`, { method: 'POST', body });
       // A first rate for a new item is a proposal, adopted like any other.
-      if (f.rate.trim() && f.side !== 'Cost') await api(`/programs/${programId}/client-rates/proposals`, { method: 'POST', body: { items: [{ itemId: created.id, rate: Number(f.rate) }], note: 'First rate for a new item' } });
+      if (mayRates && f.rate.trim() && f.side !== 'Cost') await api(`/programs/${programId}/client-rates/proposals`, { method: 'POST', body: { items: [{ itemId: created.id, rate: Number(f.rate) }], note: 'First rate for a new item' } });
       return created;
     },
     onSuccess: async () => {
@@ -344,7 +369,8 @@ function ItemForm({ onDone }: { onDone: () => void }) {
   });
   const set = (k: keyof typeof f) => (e: { target: { value: string } }) => setF({ ...f, [k]: e.target.value });
   const { dirty } = useUnsavedChanges(f);
-  const valid = f.code.trim() && f.unit.trim() && (!f.rate.trim() || Number(f.rate) >= 0);
+  const valid = f.code.trim() && f.description.trim() && f.unitId && (!f.rate.trim() || Number(f.rate) >= 0);
+  const noUnits = !!lists && !lists.some((r) => r.list === 'unit' && !r.retired);
   return (
     <form
       className="inline-form"
@@ -357,20 +383,22 @@ function ItemForm({ onDone }: { onDone: () => void }) {
       <div className="form-grid">
         <F label="Code">{(id) => <input id={id} value={f.code} onChange={set('code')} required maxLength={64} />}</F>
         <F label="Description" wide>
-          {(id) => <input id={id} value={f.description} onChange={set('description')} maxLength={500} />}
+          {(id) => <input id={id} value={f.description} onChange={set('description')} required maxLength={500} />}
         </F>
-        <F label="Discipline">{(id) => <input id={id} value={f.discipline} onChange={set('discipline')} maxLength={100} />}</F>
-        <F label="Unit">{(id) => <input id={id} value={f.unit} onChange={set('unit')} required maxLength={40} />}</F>
+        <F label="Discipline">{(id) => <ListSelect id={id} items={lists} list="discipline" value={f.disciplineId} onChange={(v) => setF({ ...f, disciplineId: v })} />}</F>
+        <F label="Unit">{(id) => <ListSelect id={id} items={lists} list="unit" value={f.unitId} onChange={(v) => setF({ ...f, unitId: v })} required />}</F>
         <F label="Side">
           {(id) => (
             <select id={id} value={f.side} onChange={set('side')}>
-              <option value="Sell">Sell (client-priced)</option>
-              <option value="Cost">Cost only (component)</option>
-              <option value="Both">Both</option>
+              {ITEM_SIDES.map((x) => (
+                <option key={x} value={x}>
+                  {SIDE_HINT[x]}
+                </option>
+              ))}
             </select>
           )}
         </F>
-        <F label="Pricing">
+        <F label="Pricing model">
           {(id) => (
             <select id={id} value={f.pricing} onChange={set('pricing')}>
               {PRICING_MODELS.map((p) => (
@@ -383,14 +411,15 @@ function ItemForm({ onDone }: { onDone: () => void }) {
         </F>
         {f.pricing === 'Rental' && <F label="Minimum hire days">{(id) => <input id={id} type="number" min={0} max={365} value={f.minHireDays} onChange={set('minHireDays')} />}</F>}
         {can('costs.view') && (
-          <F label="Fallback margin">
+          <F label="Estimated cost margin">
             {(id) => <AssumptionSelect id={id} rows={margins} use="fallbackMargin" value={f.fallbackMarginKey} onChange={(k) => setF({ ...f, fallbackMarginKey: k })} />}
           </F>
         )}
-        {f.side !== 'Cost' && <F label="Client rate (proposed)">{(id) => <input id={id} inputMode="decimal" value={f.rate} onChange={set('rate')} placeholder="Optional" />}</F>}
+        {mayRates && f.side !== 'Cost' && <F label="Client rate (proposed)">{(id) => <input id={id} inputMode="decimal" value={f.rate} onChange={set('rate')} placeholder="Optional" />}</F>}
       </div>
       <p className="hint" role="note">
         {PRICING_HINT[f.pricing]} Day prices, hire periods and supplier quotes are added from the item once it exists.
+        {noUnits ? ' The Units list is empty: add units under Program setup, Lists.' : ' Units and disciplines are picked from the program’s lists, kept under Program setup.'}
       </p>
       {save.error && <ErrorBox error={save.error} />}
       <div className="action-bar" style={{ marginTop: 12 }}>
@@ -406,6 +435,14 @@ function ItemForm({ onDone }: { onDone: () => void }) {
   );
 }
 
+/** Retire or restore an item, a mix or a supplier. */
+function useRetire(path: string, onDone: () => Promise<unknown>) {
+  return useMutation({
+    mutationFn: (v: { retired: boolean; version: number }) => api(`${path}/retire`, { method: 'POST', body: v }),
+    onSuccess: onDone,
+  });
+}
+
 /**
  * An open catalog row. Read only: the client rate in use and its status, the
  * prices by day or hire period beside each supplier quote, and the history.
@@ -414,10 +451,13 @@ function ItemForm({ onDone }: { onDone: () => void }) {
 function ItemDetail({ item, onClose }: { item: CatalogItem; onClose: () => void }) {
   const { programId, program, can } = useProgram();
   const cur = program?.currency ?? 'USD';
-  const manage = can('catalog.manage') && can('client_rates.manage');
+  const manageItems = can('catalog.manage');
+  const manage = manageItems || can('client_rates.manage');
   const costs = can('costs.view');
   const refresh = useRefresh();
   const [mode, setMode] = useState<'view' | 'edit' | 'remove'>('view');
+  const retire = useRetire(`/programs/${programId}/catalog/${item.id}`, refresh);
+  const remove = removal(item);
   const days = useDayRates(programId);
   const history = useQuery({ queryKey: ['client-rate-history', programId, item.id], queryFn: () => api<ClientRateVersion[]>(`/programs/${programId}/catalog/${item.id}/client-rates`) });
   const supplier = useQuery({ queryKey: ['supplier-rates', programId], queryFn: () => api<SupplierRate[]>(`/programs/${programId}/supplier-rates`), enabled: costs });
@@ -444,8 +484,8 @@ function ItemDetail({ item, onClose }: { item: CatalogItem; onClose: () => void 
     <div className="item-detail">
       <dl className="item-meta">
         <div>
-          <dt>Pricing</dt>
-          <dd>{item.pricing}</dd>
+          <dt>Pricing model</dt>
+          <dd>{pricingLabel(item.pricing)}</dd>
         </div>
         {item.discipline && (
           <div>
@@ -455,7 +495,7 @@ function ItemDetail({ item, onClose }: { item: CatalogItem; onClose: () => void 
         )}
         <div>
           <dt>Side</dt>
-          <dd>{item.side === 'Cost' ? 'Cost only' : item.side}</dd>
+          <dd>{sideLabel(item.side)}</dd>
         </div>
         {item.pricing === 'Rental' && (
           <div>
@@ -465,8 +505,23 @@ function ItemDetail({ item, onClose }: { item: CatalogItem; onClose: () => void 
         )}
         {costs && (
           <div>
-            <dt>Fallback margin</dt>
+            <dt>Estimated cost margin</dt>
             <dd>{item.fallbackMarginKey || '–'}</dd>
+          </div>
+        )}
+        {item.parentCode && (
+          <div>
+            <dt>Variant of</dt>
+            <dd>
+              {item.parentCode}
+              {item.variant ? ` (${item.variant})` : ''}
+            </dd>
+          </div>
+        )}
+        {item.retired && (
+          <div>
+            <dt>Status</dt>
+            <dd>Retired</dd>
           </div>
         )}
       </dl>
@@ -509,7 +564,7 @@ function ItemDetail({ item, onClose }: { item: CatalogItem; onClose: () => void 
               ))}
             </ul>
           ) : (
-            <p className="hint">None. Cost falls back to {item.fallbackMarginKey ? `the ${item.fallbackMarginKey} margin` : 'the fallback margin'}.</p>
+            <p className="hint">None. The cost is estimated from {item.fallbackMarginKey ? `the ${item.fallbackMarginKey} margin` : 'the estimated cost margin, once one is picked'}.</p>
           )}
           <dl className="facts">
             <dt>Cost</dt>
@@ -567,13 +622,22 @@ function ItemDetail({ item, onClose }: { item: CatalogItem; onClose: () => void 
       {manage && (
         <div className="action-bar" style={{ gridColumn: '1 / -1' }}>
           <button type="button" className="btn primary small" onClick={() => setMode('edit')}>
-            Edit item and rates
+            {manageItems && can('client_rates.manage') ? 'Edit item and rates' : manageItems ? 'Edit item and supplier quotes' : 'Edit client rate'}
           </button>
-          <button type="button" className="btn small" onClick={() => setMode('remove')}>
-            Remove item
-          </button>
+          {manageItems && (
+            <button type="button" className="btn small" disabled={retire.isPending} onClick={() => retire.mutate({ retired: !item.retired, version: item.version })}>
+              {item.retired ? 'Restore item' : 'Retire item'}
+            </button>
+          )}
+          {manageItems && remove.canDelete && (
+            <button type="button" className="btn small" onClick={() => setMode('remove')}>
+              Delete item
+            </button>
+          )}
+          {manageItems && remove.note && <span className="hint">{remove.note}</span>}
         </div>
       )}
+      {retire.error && <ErrorBox error={retire.error} />}
     </div>
   );
 }
@@ -692,10 +756,10 @@ function SupplierRates({ items }: { items: CatalogItem[] }) {
           </button>
         )}
       </div>
-      <UnsavedScope scope={newForm.scope}>{adding && <SupplierRateForm items={items} onDone={() => setAdding(false)} />}</UnsavedScope>
+      <UnsavedScope scope={newForm.scope}>{adding && <SupplierRateForm items={items} rates={rates.data} onDone={() => setAdding(false)} />}</UnsavedScope>
       {setStatus.error && <ErrorBox error={setStatus.error} />}
       {!shown.length ? (
-        <p className="empty">{rates.data.length ? 'Nothing matches.' : 'No supplier rates yet. Costs use fallback margins until there are.'}</p>
+        <p className="empty">{rates.data.length ? 'Nothing matches.' : 'No supplier rates yet. Costs use each item’s estimated cost margin until there are.'}</p>
       ) : (
         <div className="table-wrap">
           <table className="data compact" style={{ minWidth: 820 }}>
@@ -740,24 +804,26 @@ function SupplierRates({ items }: { items: CatalogItem[] }) {
   );
 }
 
-function SupplierRateForm({ items, onDone }: { items: CatalogItem[]; onDone: () => void }) {
+function SupplierRateForm({ items, rates, onDone }: { items: CatalogItem[]; rates: SupplierRate[]; onDone: () => void }) {
   const { programId } = useProgram();
   const refresh = useRefresh();
   const suppliers = useQuery({ queryKey: ['suppliers', programId], queryFn: () => api<Supplier[]>(`/programs/${programId}/suppliers`) });
-  const [f, setF] = useState({ supplierId: '', newSupplier: '', itemId: '', status: 'Quoted', rate: '', share: '100', reference: '' });
+  const [f, setF] = useState({ supplierId: '', newSupplier: '', itemId: '', status: 'Quoted', rate: '', share: '100', reference: '', replace: false });
+  // A supplier has one live quote for an item: a new one replaces it, and the old one is kept as Expired.
+  const live = rates.find((r) => r.supplierId === f.supplierId && r.itemId === f.itemId && r.status !== 'Expired');
   const save = useMutation({
     mutationFn: async () => {
       const supplierId = f.supplierId === 'new' ? (await api<Supplier>(`/programs/${programId}/suppliers`, { method: 'POST', body: { name: f.newSupplier.trim() } })).id : f.supplierId;
-      return api(`/programs/${programId}/supplier-rates`, { method: 'POST', body: { supplierId, itemId: f.itemId, status: f.status, rate: Number(f.rate), share: Number(f.share) / 100, reference: f.reference.trim() } });
+      return api(`/programs/${programId}/supplier-rates`, { method: 'POST', body: { supplierId, itemId: f.itemId, status: f.status, rate: Number(f.rate), share: Number(f.share) / 100, reference: f.reference.trim(), replace: !!live && f.replace } });
     },
     onSuccess: async () => {
       await refresh();
       onDone();
     },
   });
-  const set = (k: keyof typeof f) => (e: { target: { value: string } }) => setF({ ...f, [k]: e.target.value });
+  const set = (k: Exclude<keyof typeof f, 'replace'>) => (e: { target: { value: string } }) => setF({ ...f, [k]: e.target.value });
   const { dirty } = useUnsavedChanges(f);
-  const valid = (f.supplierId === 'new' ? f.newSupplier.trim() : f.supplierId) && f.itemId && f.rate.trim() && Number(f.rate) >= 0 && Number(f.share) > 0 && Number(f.share) <= 100;
+  const valid = (f.supplierId === 'new' ? f.newSupplier.trim() : f.supplierId) && f.itemId && f.rate.trim() && Number(f.rate) >= 0 && Number(f.share) > 0 && Number(f.share) <= 100 && (!live || f.replace);
   return (
     <form
       className="inline-form"
@@ -773,11 +839,13 @@ function SupplierRateForm({ items, onDone }: { items: CatalogItem[]; onDone: () 
             <select id={id} value={f.supplierId} onChange={set('supplierId')}>
               <option value="">Choose…</option>
               <option value="new">New supplier…</option>
-              {suppliers.data?.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.name}
-                </option>
-              ))}
+              {suppliers.data
+                ?.filter((s) => !s.retired)
+                .map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name}
+                  </option>
+                ))}
             </select>
           )}
         </F>
@@ -786,7 +854,7 @@ function SupplierRateForm({ items, onDone }: { items: CatalogItem[]; onDone: () 
           {(id) => (
             <select id={id} value={f.itemId} onChange={set('itemId')}>
               <option value="">Choose…</option>
-              {items.map((i) => (
+              {pickable(items).map((i) => (
                 <option key={i.id} value={i.id}>
                   {i.code} · {i.description}
                 </option>
@@ -806,10 +874,200 @@ function SupplierRateForm({ items, onDone }: { items: CatalogItem[]; onDone: () 
         <F label="Share of volume (%)">{(id) => <input id={id} inputMode="decimal" value={f.share} onChange={set('share')} />}</F>
         <F label="Reference">{(id) => <input id={id} value={f.reference} onChange={set('reference')} maxLength={200} placeholder="Quote or contract number" />}</F>
       </div>
+      {live && (
+        <label className="form-check" role="note">
+          <input type="checkbox" checked={f.replace} onChange={(e) => setF({ ...f, replace: e.target.checked })} /> {live.supplier} already has a live quote for {live.itemCode}. Replace it with this one: the old quote is kept as Expired.
+        </label>
+      )}
       {save.error && <ErrorBox error={save.error} />}
       <div className="action-bar" style={{ marginTop: 12 }}>
         <button type="submit" className="btn primary small" disabled={!valid || save.isPending}>
           {save.isPending ? 'Saving…' : 'Add supplier rate'}
+        </button>
+        <button type="button" className="btn small" onClick={onDone}>
+          Cancel
+        </button>
+        <UnsavedNote dirty={dirty} />
+      </div>
+    </form>
+  );
+}
+
+// ----------------------------------------------------------------- suppliers
+
+/**
+ * The program's suppliers: each a record with a name, a description and an
+ * address. Their quotes link to the record, so a rename is carried everywhere.
+ */
+function Suppliers() {
+  const { programId, can } = useProgram();
+  const manage = can('catalog.manage');
+  const refresh = useRefresh();
+  const suppliers = useQuery({ queryKey: ['suppliers', programId], queryFn: () => api<Supplier[]>(`/programs/${programId}/suppliers`) });
+  const [q, setQ] = useState('');
+  const [showRetired, setShowRetired] = useState(false);
+  const [open, setOpen] = useState<string | null>(null);
+  const [removing, setRemoving] = useState<string | null>(null);
+  const form = useDiscardGuard();
+  const retire = useMutation({
+    mutationFn: (s: Supplier) => api(`/programs/${programId}/suppliers/${s.id}/retire`, { method: 'POST', body: { retired: !s.retired, version: s.version } }),
+    onSuccess: refresh,
+  });
+  const qid = useId();
+  if (suppliers.error) return <ErrorBox error={suppliers.error} />;
+  if (!suppliers.data) return <Skeletons count={1} />;
+  const needle = q.trim().toLowerCase();
+  const retiredCount = suppliers.data.filter((s) => s.retired).length;
+  const shown = suppliers.data.filter((s) => (showRetired || !s.retired) && (!needle || [s.name, s.description, s.address].some((v) => v.toLowerCase().includes(needle))));
+  return (
+    <section className="card" aria-label="Suppliers">
+      <div className="card-head">
+        <h2>Suppliers</h2>
+        <span className="hint">Who the program buys from. Quotes on the Supplier rates tab pick from this list.</span>
+      </div>
+      <div className="toolbar">
+        <div className="form-field" style={{ flex: '1 1 220px' }}>
+          <label htmlFor={qid}>Search</label>
+          <input id={qid} value={q} onChange={(e) => setQ(e.target.value)} placeholder="Name, description or address" />
+        </div>
+        {retiredCount > 0 && (
+          <label className="form-check">
+            <input type="checkbox" checked={showRetired} onChange={(e) => setShowRetired(e.target.checked)} /> Show retired ({retiredCount})
+          </label>
+        )}
+        {manage && (
+          <button type="button" className="btn primary small" style={{ alignSelf: 'end' }} onClick={() => void form.guard(() => setOpen(open === 'new' ? null : 'new'))}>
+            {open === 'new' ? 'Close' : 'Add supplier'}
+          </button>
+        )}
+      </div>
+      <UnsavedScope scope={form.scope}>{open === 'new' && <SupplierForm all={suppliers.data} onDone={() => setOpen(null)} />}</UnsavedScope>
+      {retire.error && <ErrorBox error={retire.error} />}
+      {!shown.length ? (
+        <p className="empty">{suppliers.data.length ? 'Nothing matches.' : 'No suppliers yet. Add them here, or load a supplier rate card on the Imports screen: it adds the supplier it names.'}</p>
+      ) : (
+        <div className="table-wrap">
+          <table className="data compact" style={{ minWidth: 820 }}>
+            <thead>
+              <tr>
+                <th>Name</th>
+                <th>Description</th>
+                <th>Address</th>
+                <th className="num">Quotes</th>
+                <th>Status</th>
+                {manage && <th />}
+              </tr>
+            </thead>
+            <tbody>
+              {shown.map((s) => (
+                <Fragment key={s.id}>
+                  <tr>
+                    <td>{s.name}</td>
+                    <td>{s.description}</td>
+                    <td style={{ whiteSpace: 'pre-line' }}>{s.address}</td>
+                    <td className="num">{number(s.quotes)}</td>
+                    <td>
+                      <span className={`chip ${s.retired ? '' : 'good'}`}>{s.retired ? 'Retired' : 'Active'}</span>
+                    </td>
+                    {manage && (
+                      <td className="nowrap">
+                        <button type="button" className="link-button" aria-label={`Edit ${s.name}`} onClick={() => void form.guard(() => (setRemoving(null), setOpen(open === s.id ? null : s.id)))}>
+                          Edit
+                        </button>{' '}
+                        <button type="button" className="link-button" aria-label={`${s.retired ? 'Restore' : 'Retire'} ${s.name}`} disabled={retire.isPending} onClick={() => retire.mutate(s)}>
+                          {s.retired ? 'Restore' : 'Retire'}
+                        </button>{' '}
+                        {s.quotes === 0 && (
+                          <button type="button" className="link-button" aria-label={`Delete ${s.name}`} onClick={() => void form.guard(() => (setOpen(null), setRemoving(removing === s.id ? null : s.id)))}>
+                            Delete
+                          </button>
+                        )}
+                      </td>
+                    )}
+                  </tr>
+                  {open === s.id && (
+                    <tr className="detail-row">
+                      <td colSpan={6}>
+                        <UnsavedScope scope={form.scope}>
+                          <SupplierForm supplier={s} all={suppliers.data} onDone={() => setOpen(null)} />
+                        </UnsavedScope>
+                      </td>
+                    </tr>
+                  )}
+                  {removing === s.id && (
+                    <tr className="detail-row">
+                      <td colSpan={6}>
+                        <DeleteWithReason
+                          what={`supplier ${s.name}`}
+                          path={`/programs/${programId}/suppliers/${s.id}`}
+                          version={s.version}
+                          onDone={async () => {
+                            setRemoving(null);
+                            await refresh();
+                          }}
+                          onCancel={() => setRemoving(null)}
+                        />
+                      </td>
+                    </tr>
+                  )}
+                </Fragment>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      <p className="hint" style={{ marginTop: 12 }}>
+        A supplier with quotes cannot be deleted. Retiring it stops it being offered for new quotes and keeps the quotes it has.
+      </p>
+    </section>
+  );
+}
+
+/** Add a supplier, or change one. */
+function SupplierForm({ supplier, all, onDone }: { supplier?: Supplier; all: Supplier[]; onDone: () => void }) {
+  const { programId } = useProgram();
+  const refresh = useRefresh();
+  const [f, setF] = useState({ name: supplier?.name ?? '', description: supplier?.description ?? '', address: supplier?.address ?? '' });
+  const { dirty } = useUnsavedChanges(f);
+  const save = useMutation({
+    mutationFn: () => {
+      const body = { name: f.name.trim(), description: f.description.trim(), address: f.address.trim() };
+      return supplier
+        ? api(`/programs/${programId}/suppliers/${supplier.id}`, { method: 'PATCH', body: { ...body, version: supplier.version } })
+        : api(`/programs/${programId}/suppliers`, { method: 'POST', body });
+    },
+    onSuccess: async () => {
+      await refresh();
+      onDone();
+    },
+  });
+  const key = f.name.trim().toLowerCase();
+  const clash = key ? all.find((s) => s.id !== supplier?.id && s.name.trim().toLowerCase() === key) : undefined;
+  const valid = !!f.name.trim() && !clash;
+  return (
+    <form
+      className="inline-form"
+      aria-label={supplier ? `Edit ${supplier.name}` : 'New supplier'}
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (valid) save.mutate();
+      }}
+    >
+      <div className="form-grid">
+        <F label="Name">{(id) => <input id={id} value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} required maxLength={200} autoFocus />}</F>
+        <F label="Description" wide>
+          {(id) => <input id={id} value={f.description} onChange={(e) => setF({ ...f, description: e.target.value })} maxLength={500} placeholder="What they supply" />}
+        </F>
+        <F label="Address" wide>
+          {(id) => <textarea id={id} className="field list-paste" rows={3} value={f.address} onChange={(e) => setF({ ...f, address: e.target.value })} maxLength={500} />}
+        </F>
+      </div>
+      {clash && <p className="error-text">{clash.retired ? `${clash.name} is already a supplier, retired. Restore it instead.` : `${clash.name} is already a supplier.`}</p>}
+      {supplier && f.name.trim() !== supplier.name && !clash && f.name.trim() && <p className="hint">Its {supplier.quotes === 1 ? 'quote follows' : `${supplier.quotes} quotes follow`} the new name.</p>}
+      {save.error && <ErrorBox error={save.error} />}
+      <div className="action-bar" style={{ marginTop: 12 }}>
+        <button type="submit" className="btn primary small" disabled={!valid || save.isPending}>
+          {save.isPending ? 'Saving…' : supplier ? 'Save supplier' : 'Add supplier'}
         </button>
         <button type="button" className="btn small" onClick={onDone}>
           Cancel

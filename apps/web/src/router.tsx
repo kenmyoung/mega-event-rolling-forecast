@@ -118,8 +118,8 @@ export const importsRoute = createRoute({
 
 export const settingsRoute = createRoute({ getParentRoute: () => programRoute, path: '/settings', component: SettingsPage });
 
-export type RatesTab = 'catalog' | 'suppliers' | 'changes';
-const RATES_TABS: RatesTab[] = ['catalog', 'suppliers', 'changes'];
+export type RatesTab = 'catalog' | 'suppliers' | 'supplier-list' | 'changes';
+const RATES_TABS: RatesTab[] = ['catalog', 'suppliers', 'supplier-list', 'changes'];
 
 export const ratesRoute = createRoute({
   getParentRoute: () => programRoute,

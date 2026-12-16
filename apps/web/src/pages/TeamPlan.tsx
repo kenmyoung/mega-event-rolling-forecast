@@ -15,6 +15,7 @@ import { PreviewToggle, useProgram } from '../components/Shell';
 import { ErrorBox, Kpi, Skeletons } from '../components/ui';
 import { date, money, month, number, pct, rateStatusLabel } from '../format';
 import { FORECAST_KEYS, useCatalog } from '../queries';
+import { pickable } from '../rate-cards-view';
 import { teamRoute, type TeamTab } from '../router';
 import { OneTimeCosts } from './TeamOneTime';
 import { PeoplePanel, SeatChip, Staffing } from './TeamPeople';
@@ -171,7 +172,7 @@ function Plan({ team }: { team: TeamPlan }) {
             {number(t.withoutPay)} position{t.withoutPay === 1 ? ' has' : 's have'} revenue but no salary or day cost.
           </strong>{' '}
           {t.estimatedCost
-            ? `${m(t.estimatedCost)} of team cost is estimated from each charge-out role's client rate at its fallback margin. Enter pay to replace the estimate.`
+            ? `${m(t.estimatedCost)} of team cost is estimated from each charge-out role's client rate at its estimated cost margin. Enter pay to replace the estimate.`
             : 'Their cost is zero until pay is entered.'}
         </div>
       )}
@@ -298,7 +299,7 @@ function Plan({ team }: { team: TeamPlan }) {
                                   {p.unfilledRevenue > 0.5 && p.unfilledRevenue >= p.revenue - 0.5 && <div className="hint">all unfilled</div>}
                                 </td>
                                 {team.canSeePay && (
-                                  <td className="num" title={p.costEstimated ? 'Estimated from the role rate and fallback margin' : undefined}>
+                                  <td className="num" title={p.costEstimated ? 'Estimated from the role rate and its estimated cost margin' : undefined}>
                                     {m(p.cost ?? 0)}
                                     {p.costEstimated && <div className="hint risk-ink">estimated</div>}
                                   </td>
@@ -511,7 +512,7 @@ function PositionDetail({ team, p, onClose }: { team: TeamPlan; p: TeamPosition;
               <dd>
                 {m(p.loadedDayCost ?? 0)}
                 {p.costEstimated ? (
-                  <span className="hint"> estimated: {m(p.clientRate)} client rate less {pct(p.estimateMargin ?? 0)} fallback margin, until pay is entered</span>
+                  <span className="hint"> estimated: {m(p.clientRate)} client rate less {pct(p.estimateMargin ?? 0)} estimated cost margin, until pay is entered</span>
                 ) : (
                   p.employment === 'Employee' && <span className="hint"> with benefits ({p.benefitsAssumptionKey || 'none'})</span>
                 )}
@@ -633,7 +634,7 @@ function PositionForm({ team, p, onDone }: { team: TeamPlan; p?: TeamPosition; o
   const valid = f.code.trim() && f.area.trim() && f.title.trim() && f.tier && share !== null && share >= 0 && share <= 100 && salary !== null && dayCost !== null;
   const rates = assumptions.data ?? [];
   const areas = [...new Set(team.positions.map((x) => x.area))];
-  const roles = (catalog.data ?? []).filter((c: CatalogItem) => c.side !== 'Cost');
+  const roles = pickable(catalog.data, p?.roleCode ?? '').filter((c: CatalogItem) => c.side !== 'Cost');
 
   return (
     <form
@@ -1069,7 +1070,7 @@ function ImportSheet({ team, onDone }: { team: TeamPlan; onDone: () => void }) {
     tidy: true,
   });
   const ids = { f: useId(), s: useId(), t: useId(), e: useId() };
-  const roles = (catalog.data ?? []).filter((c) => c.side !== 'Cost');
+  const roles = pickable(catalog.data).filter((c) => c.side !== 'Cost');
   // A sheet that has been read but not turned into positions is work in hand.
   useUnsavedChanges(!!result, { baseline: false });
   const leave = useLeaveWithoutAsking();

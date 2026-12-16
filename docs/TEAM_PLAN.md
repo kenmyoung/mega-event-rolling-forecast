@@ -102,7 +102,7 @@ cockpit totals, breakdowns, phasing, snapshots and the GP bridge. Unlike a
 forecast line, its cost comes straight from pay, so uncharged time lowers GP.
 
 A position with no salary (or no contractor day cost) has its cost estimated
-from its charge-out role: the client day rate less the item's fallback margin.
+from its charge-out role: the client day rate less the item's estimated cost margin.
 Team plan shows such costs marked "Est." with a note of how much team cost is
 estimated, and the cockpit's Needs attention card counts positions that have
 revenue but no salary. Entering pay replaces the estimate.
@@ -123,7 +123,7 @@ unticked. Each sheet in a workbook can be picked, so different versions of the
 plan can be loaded into different programs or compared. Charge-out roles are
 matched to catalog items by name and can be changed before adding. Pay is not
 on such sheets: add salaries after importing. Until then, each position's cost is
-estimated from its charge-out role's client rate at that item's fallback margin.
+estimated from its charge-out role's client rate at that item's estimated cost margin.
 
 ## Actuals
 

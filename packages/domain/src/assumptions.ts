@@ -39,7 +39,7 @@ export const PURPOSE_HINTS: Record<AssumptionPurpose, string> = {
 export const ASSUMPTION_USES = {
   lineRevenue: { purpose: 'Revenue estimate', as: 'a revenue estimate' },
   lineMargin: { purpose: 'Margin', as: 'a margin' },
-  fallbackMargin: { purpose: 'Margin', as: 'a fallback margin' },
+  fallbackMargin: { purpose: 'Margin', as: 'an estimated cost margin' },
   uplift: { purpose: 'Labor uplift', as: 'a labor uplift' },
   teamRate: { purpose: 'Team cost rate', as: 'a benefits or bonus rate' },
   oneTimeSalary: { purpose: 'Team cost rate', as: 'a one-time cost based on salary' },
@@ -55,7 +55,7 @@ export const NO_ASSUMPTION_USES: AssumptionUseCounts = { lineRevenue: 0, lineMar
 const USE_NOUNS: Record<AssumptionUse, [string, string]> = {
   lineRevenue: ['line as a revenue estimate', 'lines as a revenue estimate'],
   lineMargin: ['line as a margin', 'lines as a margin'],
-  fallbackMargin: ['catalog item as a fallback margin', 'catalog items as a fallback margin'],
+  fallbackMargin: ['catalog item as its estimated cost margin', 'catalog items as their estimated cost margin'],
   uplift: ['day type or shift uplift', 'day type or shift uplifts'],
   teamRate: ['team position', 'team positions'],
   oneTimeSalary: ['one-time team cost based on salary', 'one-time team costs based on salary'],

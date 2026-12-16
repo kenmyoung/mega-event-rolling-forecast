@@ -3,7 +3,8 @@
 
 import { and, eq, inArray, isNull, max, sql } from 'drizzle-orm';
 import type { Db } from '../db/client.js';
-import { catalogItems, clientRates, rateChanges, supplierRates, suppliers } from '../db/schema.js';
+import { assumptionDefs, catalogItems, clientRates, rateChanges, supplierRates, suppliers } from '../db/schema.js';
+import { listIdsFor, readMixes } from '../rates/catalog.js';
 import { readRateData } from '../rates/book.js';
 import { insertDayPrices, priceKinds, priceRefs } from '../rates/day-rates.js';
 import type { CurrentRates, RateCardPlan } from './rate-card.js';
@@ -30,6 +31,10 @@ export async function currentRates(db: Db, programId: string): Promise<CurrentRa
     proposedClient: new Map(data.clientRates.filter((r) => r.lifecycle === 'Proposed').map((r) => [r.itemCode, r.rate])),
     supplierRates: supplierRateMap,
     suppliers: new Set(rows.suppliers.map((s) => s.name)),
+    supplierNames: new Map(rows.suppliers.map((s) => [listKey(s.name), s.name])),
+    retiredSuppliers: new Set(rows.suppliers.filter((s) => s.retiredAt).map((s) => listKey(s.name))),
+    itemCodes: new Map(rows.items.map((i) => [listKey(i.code), i.code])),
+    mixCodes: new Set((await readMixes(db, programId)).map((m) => listKey(m.code))),
     activeClientDays: new Map(data.clientRates.filter((r) => r.lifecycle === 'Active').map((r) => [r.itemCode, r.dayPrices ?? {}])),
     proposedClientDays: new Map(data.clientRates.filter((r) => r.lifecycle === 'Proposed').map((r) => [r.itemCode, r.dayPrices ?? {}])),
     activeClientRental: new Map(data.clientRates.filter((r) => r.lifecycle === 'Active').map((r) => [r.itemCode, (r.rental ?? {}) as RentalTermsInput])),
@@ -62,8 +67,32 @@ export async function applyPlan(
   }
 
   if (plan.newItems.length) {
+    // An item links to its unit, discipline and estimated cost margin, and a variant to its parent.
+    const unitId = await listIdsFor(tx, programId, 'unit', plan.newItems.map((n) => n.unit), actorId);
+    const disciplineId = await listIdsFor(tx, programId, 'discipline', plan.newItems.map((n) => n.discipline), actorId);
+    const defs = await tx.select({ id: assumptionDefs.id, key: assumptionDefs.key }).from(assumptionDefs).where(eq(assumptionDefs.programId, programId));
+    const marginId = new Map(defs.map((d) => [d.key, d.id]));
+    const made = new Map<string, string>();
     for (let i = 0; i < plan.newItems.length; i += 500) {
-      await tx.insert(catalogItems).values(plan.newItems.slice(i, i + 500).map((n) => ({ ...n, programId, minHireDays: 0, ...by })));
+      const rows = await tx
+        .insert(catalogItems)
+        .values(
+          plan.newItems.slice(i, i + 500).map((n) => ({
+            programId, code: n.code, description: n.description || n.code, unitId: unitId(n.unit), disciplineId: disciplineId(n.discipline), side: n.side, pricing: n.pricing,
+            estimatedMarginId: marginId.get(n.fallbackMarginKey) ?? null, variant: n.variant, minHireDays: 0, ...by,
+          })),
+        )
+        .returning({ id: catalogItems.id, code: catalogItems.code });
+      for (const r of rows) made.set(r.code, r.id);
+    }
+    const parents = [...new Set(plan.newItems.filter((n) => n.parentCode && n.parentCode !== n.code).map((n) => n.parentCode))];
+    if (parents.length) {
+      const known = await tx.select({ id: catalogItems.id, code: catalogItems.code }).from(catalogItems).where(and(eq(catalogItems.programId, programId), isNull(catalogItems.deletedAt), inArray(catalogItems.code, parents)));
+      const parentId = new Map(known.map((k) => [k.code, k.id]));
+      for (const n of plan.newItems) {
+        const parent = n.parentCode !== n.code ? parentId.get(n.parentCode) : undefined;
+        if (parent) await tx.update(catalogItems).set({ parentId: parent }).where(eq(catalogItems.id, made.get(n.code)!));
+      }
     }
   }
   const codes = [...new Set([...plan.clientRates.map((r) => r.code), ...plan.supplierRates.map((r) => r.code)])];
@@ -102,9 +131,13 @@ export async function applyPlan(
 
   if (plan.supplierRates.length) {
     const names = [...new Set(plan.supplierRates.map((r) => r.supplier))];
-    for (const name of plan.newSuppliers) await tx.insert(suppliers).values({ programId, name, ...by });
-    const sups = await tx.select().from(suppliers).where(and(eq(suppliers.programId, programId), isNull(suppliers.deletedAt), inArray(suppliers.name, names)));
-    const supplierId = new Map(sups.map((s) => [s.name, s.id]));
+    for (const name of plan.newSuppliers) {
+      const [s] = await tx.insert(suppliers).values({ programId, name, ...by }).returning();
+      await audit(tx, { programId, actorId, entity: 'supplier', entityId: s!.id, action: 'create', after: { ...businessFields(s!), from: `Import of ${o.fileName}` } });
+    }
+    const sups = await tx.select().from(suppliers).where(and(eq(suppliers.programId, programId), isNull(suppliers.deletedAt)));
+    const byKey = new Map(sups.map((s) => [listKey(s.name), s.id]));
+    const supplierId = new Map(names.map((n) => [n, byKey.get(listKey(n))!]));
     const expire = plan.supplierRates.flatMap((r) => r.replaces);
     if (expire.length) {
       await tx

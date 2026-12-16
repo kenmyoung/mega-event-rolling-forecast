@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { NO_ASSUMPTION_USES, rateCardMappingSchema } from '@rolling-forecast/domain';
 import type { SheetInfo } from './api';
-import { headingsAt, initialPicker, marginChoices, previewBody, roleFor, setPick } from './rate-card-picker';
+import { headingsAt, initialPicker, marginChoices, previewBody, roleFor, setPick, supplierOnly } from './rate-card-picker';
 
 const sheet = (name: string, headings: string[], extra: Partial<SheetInfo> = {}): SheetInfo => ({
   file: 'card.xlsx',
@@ -29,6 +29,12 @@ describe('the rate-card column picker', () => {
     const s = initialPicker([FLEET, NOTES], [], stored)!;
     expect(s.sheets.map((x) => [x.sheet, x.include])).toEqual([['Fleet', true], ['Notes', false]]);
     expect(rateCardMappingSchema.parse(previewBody(s))).toEqual(stored);
+  });
+
+  it('reads every sheet as a supplier quote for someone who may not load client prices', () => {
+    const s = supplierOnly(initialPicker([FLEET, NOTES], [], null)!);
+    expect(s.sheets.map((x) => x.kind)).toEqual(['supplier', 'supplier']);
+    expect(s.sheets[0]!.include).toBe(true);
   });
 
   it('gives up on a mapping for a sheet that is not in the file', () => {

@@ -35,7 +35,7 @@ Other cards are mapped on screen: each heading gets a dropdown saying what the c
 the heading words (`suggestColumns` in `packages/domain/src/rate-card-columns.ts`) and turned into the
 mapping below (`sheetMappingFromPicks`). **New items from this import** sets `defaults.discipline` and
 `defaults.fallbackMarginKey` on every loaded sheet; the margin list is the program's live assumptions whose
-purpose is Margin. A mapping that names anything else loads its new items without a fallback margin and says so in the log. A stored mapping opens as picks; settings the picker does not show
+purpose is Margin. A mapping that names anything else loads its new items without an estimated cost margin and says so in the log. A stored mapping opens as picks; settings the picker does not show
 (code pattern, exclusions, rules, defaults, `orColumn`, `onlyIfDifferent`) are kept as they are. The JSON
 mapping below is what the screen sends and what the preview endpoint takes.
 
@@ -49,13 +49,14 @@ mapping below is what the screen sends and what the preview endpoint takes.
 | Commit | `POST /programs/:id/imports/:importId/commit` `{ version }` | Re-plans against current data. If anything changed since the preview it refuses (409); if the log has errors it refuses (422). Otherwise writes one recorded `import` change, audited. |
 | Discard | `POST /programs/:id/imports/:importId/discard` | |
 
-Needs both `catalog.manage` and `client_rates.manage`.
+Needs `catalog.manage`. A card with any client sheet also needs `client_rates.manage`, checked at upload (templates), preview and commit; a supplier sheet also needs `costs.view`. Someone with the catalog right alone can load supplier cards: the column picker reads every sheet as a supplier quote for them.
 
 ## What a commit writes
 
-- **New items** for codes not in the catalog, with the mapping's defaults (discipline, unit, side, fallback margin), overridable by code-pattern rules and per price column.
+- **New items** for codes not in the catalog, with the mapping's defaults (discipline, unit, side, estimated cost margin), overridable by code-pattern rules and per price column. Codes are matched to the catalog ignoring capitals and end spaces. Unit and discipline are linked to the program's lists (a name the list lacks is added on commit). A new item with no description takes its code as the description. A code that belongs to a mix is refused.
+- **New suppliers** for supplier names the program lacks, each audited. Names are matched ignoring capitals and end spaces. A sheet for a retired supplier is an error: restore the supplier first.
 - **Client rates**: an item with no Active rate gets an Active version with the mapping's agreement status (e.g. Submitted). A different price for an item that has one becomes a **Proposed** version, so nothing changes in the forecast until it is adopted. Equal prices are left alone.
-- **Supplier rates** (supplier sheets): a new row per changed price; the supplier's previous rows for that item are marked Expired.
+- **Supplier rates** (supplier sheets): a new row per changed price; the supplier's previous live quote for that item is marked Expired, so a supplier never has two live quotes for one item.
 
 ## Mapping options
 
@@ -131,5 +132,6 @@ periods and lists them beside each rate.
 | `excluded` | info | Skipped by the `exclude` pattern. |
 | `unknown_item` | warning | Supplier price for a code not in the catalog. |
 | `cost_item` | error | Client price for a cost-only component. |
-| `invalid` | error | Negative price. |
+| `invalid` | error | Negative price, or a new item whose code is a mix's code. |
+| `mapping` | error or warning | A sheet for a retired supplier (error); an estimated cost margin that is not a live Margin assumption (warning, new items load without one). |
 | `missing_sheet` | error | Mapped sheet not in the uploaded files. |

@@ -41,10 +41,12 @@ function toColumns(b: PositionInput): Partial<typeof teamPositions.$inferInsert>
 
 export function teamRoutes(app: FastifyInstance, db: Db) {
   /** Checks references a position makes: its charge-out role, and benefits and bonus assumptions whose purpose is Team cost rate. */
-  async function checkRefs(programId: string, b: PositionInput, current?: { benefitsAssumptionKey: string; bonusAssumptionKey: string }) {
-    if (b.roleCode) {
-      const items = await db.select({ code: catalogItems.code }).from(catalogItems).where(and(eq(catalogItems.programId, programId), eq(catalogItems.code, b.roleCode), isNull(catalogItems.deletedAt)));
+  async function checkRefs(programId: string, b: PositionInput, current?: { roleCode: string; benefitsAssumptionKey: string; bonusAssumptionKey: string }) {
+    // A retired item stays on the positions that have it and is not picked for others.
+    if (b.roleCode && b.roleCode !== current?.roleCode) {
+      const items = await db.select({ code: catalogItems.code, retiredAt: catalogItems.retiredAt }).from(catalogItems).where(and(eq(catalogItems.programId, programId), eq(catalogItems.code, b.roleCode), isNull(catalogItems.deletedAt)));
       if (!items.length) throw badRequest(`Unknown catalog item "${b.roleCode}"`);
+      if (items[0]!.retiredAt) throw badRequest(`${b.roleCode} is a retired item. Restore it on the Rate cards screen to use it on a position.`);
     }
     await checkAssumptionPicks(db, programId, [
       { key: b.benefitsAssumptionKey, use: 'teamRate', current: current?.benefitsAssumptionKey },

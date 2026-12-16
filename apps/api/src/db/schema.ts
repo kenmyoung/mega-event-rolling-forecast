@@ -3,8 +3,9 @@
 // columns with a reason (NFR-04). Every write is recorded in audit_events (NFR-03).
 
 import { sql } from 'drizzle-orm';
-import { ASSUMPTION_PURPOSES, ASSUMPTION_STATUSES, CLIENT_RATE_TIERS, PROGRAM_STAGES, PURPOSE_VALUE_TYPE, QUANTITY_TIERS, REFERENCE_LISTS, RIGHTS, SUPPLIER_RATE_TIERS, TIER_LISTS, VALUE_TYPES, VENUE_ACCESS } from '@rolling-forecast/domain';
+import { ASSUMPTION_PURPOSES, ASSUMPTION_STATUSES, CLIENT_RATE_TIERS, ITEM_SIDES, PRICING_MODELS, PROGRAM_STAGES, PURPOSE_VALUE_TYPE, QUANTITY_TIERS, RATE_LIFECYCLES, REFERENCE_LISTS, RIGHTS, SUPPLIER_RATE_STATUSES, SUPPLIER_RATE_TIERS, TIER_LISTS, VALUE_TYPES, VENUE_ACCESS } from '@rolling-forecast/domain';
 import {
+  type AnyPgColumn,
   bigserial,
   boolean,
   check,
@@ -310,25 +311,43 @@ export const assumptions = pgTable(
   ],
 );
 
+/**
+ * A catalog item. Its unit, discipline, estimated cost margin and parent are
+ * links; the code is the one on the rate card and can change. A retired item
+ * is not offered for new records and keeps pricing the ones that have it.
+ */
 export const catalogItems = pgTable(
   'catalog_items',
   {
     id: uuid('id').primaryKey().defaultRandom(),
     programId: uuid('program_id').notNull().references(() => programs.id),
     code: text('code').notNull(),
-    discipline: text('discipline').notNull().default(''),
+    /** A value of the Disciplines list, or none. */
+    disciplineId: uuid('discipline_id').references(() => referenceItems.id),
     description: text('description').notNull().default(''),
-    unit: text('unit').notNull(),
-    side: text('side').notNull().default('Sell'), // Sell | Cost | Both
-    /** How the item is priced: Labor | Rental | Unit. */
+    /** A value of the Units list. Empty only on items that had no unit before units were links. */
+    unitId: uuid('unit_id').references(() => referenceItems.id),
+    /** Sell, Cost (shown as Cost only) or Both: a system list. */
+    side: text('side').notNull().default('Sell'),
+    /** How the item is priced: Labor, Rental or Unit (shown as Per unit). A system list. */
     pricing: text('pricing').notNull().default('Unit'),
     minHireDays: integer('min_hire_days').notNull().default(0),
-    fallbackMarginKey: text('fallback_margin_key').notNull().default(''),
+    /** The Margin assumption that estimates the cost where no supplier quote does. */
+    estimatedMarginId: uuid('estimated_margin_id').references(() => assumptionDefs.id),
     variant: text('variant').notNull().default(''),
-    parentCode: text('parent_code').notNull().default(''),
+    /** The item this one is a variant of. */
+    parentId: uuid('parent_id').references((): AnyPgColumn => catalogItems.id),
+    retiredAt: timestamp('retired_at', { withTimezone: true }),
     ...audited(),
   },
-  (t) => [uniqueIndex('catalog_code_live').on(t.programId, t.code).where(sql`${t.deletedAt} is null`)],
+  (t) => [
+    // Codes are unique ignoring capitals and spaces at the ends. The API also keeps them apart from mix codes.
+    uniqueIndex('catalog_code_live').on(t.programId, sql`lower(btrim(${t.code}))`).where(sql`${t.deletedAt} is null`),
+    index('catalog_parent').on(t.parentId),
+    check('catalog_items_side_listed', sql`${t.side} in (${oneOf(ITEM_SIDES)})`),
+    check('catalog_items_pricing_listed', sql`${t.pricing} in (${oneOf(PRICING_MODELS)})`),
+    check('catalog_items_not_own_parent', sql`${t.parentId} is null or ${t.parentId} <> ${t.id}`),
+  ],
 );
 
 /** Client rate versions. At most one Active and one Proposed per item (RCT-02). */
@@ -339,7 +358,8 @@ export const clientRates = pgTable(
     programId: uuid('program_id').notNull().references(() => programs.id),
     itemId: uuid('item_id').notNull().references(() => catalogItems.id),
     versionNo: integer('version_no').notNull(),
-    lifecycle: text('lifecycle').notNull(), // Active | Proposed | Superseded
+    /** Active, Proposed or Superseded: a system list. */
+    lifecycle: text('lifecycle').notNull(),
     /** How firm the rate is: a client rate tier. */
     agreement: text('agreement').notNull(),
     rate: numeric('rate').notNull(),
@@ -354,18 +374,24 @@ export const clientRates = pgTable(
     uniqueIndex('client_rates_one_proposed').on(t.itemId).where(sql`${t.lifecycle} = 'Proposed' and ${t.deletedAt} is null`),
     index('client_rates_program').on(t.programId),
     check('client_rates_agreement_listed', sql`${t.agreement} in (${oneOf(CLIENT_RATE_TIERS)})`),
+    check('client_rates_lifecycle_listed', sql`${t.lifecycle} in (${oneOf(RATE_LIFECYCLES)})`),
   ],
 );
 
+/** A supplier: its own record. A retired supplier is not offered for new quotes and keeps the ones it has. */
 export const suppliers = pgTable(
   'suppliers',
   {
     id: uuid('id').primaryKey().defaultRandom(),
     programId: uuid('program_id').notNull().references(() => programs.id),
     name: text('name').notNull(),
+    description: text('description').notNull().default(''),
+    address: text('address').notNull().default(''),
+    retiredAt: timestamp('retired_at', { withTimezone: true }),
     ...audited(),
   },
-  (t) => [uniqueIndex('suppliers_name_live').on(t.programId, t.name).where(sql`${t.deletedAt} is null`)],
+  // Names are unique ignoring capitals and spaces at the ends.
+  (t) => [uniqueIndex('suppliers_name_live').on(t.programId, sql`lower(btrim(${t.name}))`).where(sql`${t.deletedAt} is null`)],
 );
 
 export const supplierRates = pgTable(
@@ -375,7 +401,8 @@ export const supplierRates = pgTable(
     programId: uuid('program_id').notNull().references(() => programs.id),
     supplierId: uuid('supplier_id').notNull().references(() => suppliers.id),
     itemId: uuid('item_id').notNull().references(() => catalogItems.id),
-    status: text('status').notNull(), // Quoted | Signed | Expired
+    /** Quoted, Signed or Expired: a system list. */
+    status: text('status').notNull(),
     rate: numeric('rate').notNull(),
     /** Volume share, 0 to 1. */
     share: numeric('share').notNull(),
@@ -384,7 +411,13 @@ export const supplierRates = pgTable(
     reference: text('reference').notNull().default(''),
     ...audited(),
   },
-  (t) => [index('supplier_rates_item').on(t.itemId), index('supplier_rates_program').on(t.programId)],
+  (t) => [
+    index('supplier_rates_item').on(t.itemId),
+    index('supplier_rates_program').on(t.programId),
+    // A supplier has one live quote for an item; earlier ones are Expired.
+    uniqueIndex('supplier_rates_one_live').on(t.supplierId, t.itemId).where(sql`${t.status} <> 'Expired' and ${t.deletedAt} is null`),
+    check('supplier_rates_status_listed', sql`${t.status} in (${oneOf(SUPPLIER_RATE_STATUSES)})`),
+  ],
 );
 
 /**
@@ -497,6 +530,7 @@ export const recipes = pgTable(
   (t) => [uniqueIndex('recipes_pair_live').on(t.clientItemId, t.componentItemId).where(sql`${t.deletedAt} is null`)],
 );
 
+/** A blend of client items sold under one code. A retired mix is not offered for new rows and keeps pricing the ones that have it. */
 export const mixProfiles = pgTable(
   'mix_profiles',
   {
@@ -504,10 +538,13 @@ export const mixProfiles = pgTable(
     programId: uuid('program_id').notNull().references(() => programs.id),
     code: text('code').notNull(),
     description: text('description').notNull().default(''),
-    unit: text('unit').notNull().default(''),
+    /** A value of the Units list, or none. */
+    unitId: uuid('unit_id').references(() => referenceItems.id),
+    retiredAt: timestamp('retired_at', { withTimezone: true }),
     ...audited(),
   },
-  (t) => [uniqueIndex('mix_code_live').on(t.programId, t.code).where(sql`${t.deletedAt} is null`)],
+  // Codes are unique ignoring capitals and spaces at the ends. The API also keeps them apart from item codes.
+  (t) => [uniqueIndex('mix_code_live').on(t.programId, sql`lower(btrim(${t.code}))`).where(sql`${t.deletedAt} is null`)],
 );
 
 export const mixComponents = pgTable(

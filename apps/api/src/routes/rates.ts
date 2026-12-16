@@ -1,8 +1,12 @@
 // Catalog and rate cards (RCT-01 to RCT-08).
 //
 // Everyone in a program can read the catalog at client rates. Supplier rates,
-// costs, margins, recipes and fallback margins are only in responses for roles
-// with costs.view (NFR-01); the venue-role serializers have no such fields.
+// costs, margins, recipes and estimated cost margins are only in responses for
+// roles with costs.view (NFR-01); the venue-role serializers have no such fields.
+//
+// An item, a mix and a supplier are deleted only while nothing uses them;
+// otherwise they are retired, which takes them out of the pickers and leaves
+// them on the records that have them.
 
 import { and, asc, desc, eq, inArray, isNull, max, sql } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
@@ -17,10 +21,13 @@ import {
   dayRatesUpdateSchema,
   deleteSchema,
   mixCreateSchema,
+  mixUpdateSchema,
   recipeCreateSchema,
+  retireSchema,
   supplierCreateSchema,
   supplierRateCreateSchema,
   supplierRateUpdateSchema,
+  supplierUpdateSchema,
   type Principal,
   type RentalTermsInput,
 } from '@rolling-forecast/domain';
@@ -31,10 +38,11 @@ import { principalFor } from '../auth.js';
 import type { Db } from '../db/client.js';
 import { catalogItems, clientRates, mixComponents, mixProfiles, programs, quantityRows, rateChanges, recipes, supplierRates, suppliers, teamPositions } from '../db/schema.js';
 import { conflict, forbidden, HttpError, notFound } from '../http.js';
+import { describeUse, type Usage } from '../lists.js';
 import { resolveProgramRates } from '../rates/book.js';
+import { assertUnused, assumptionIdFor, checkCodeFree, checkListPick, itemUsage, mixUsage, readItems, readMixes, recipeReach, rowUses, supplierUsage, usesOf, type ItemRow, type MixRow } from '../rates/catalog.js';
 import { checkDayPrices, insertDayPrices, laborItems, priceKinds, readDayPrices, readDaySettings, replaceDayPrices, repricedRows, saveDaySettings, type DayPrices } from '../rates/day-rates.js';
 
-type ItemRow = typeof catalogItems.$inferSelect;
 type ClientRateRow = typeof clientRates.$inferSelect;
 
 const stale = (what: string) => conflict(`This ${what} was changed by someone else. Reload and try again.`);
@@ -53,14 +61,18 @@ function clientView(item: ItemRow, resolved: ResolvedItem | undefined, days: Day
   return {
     id: item.id,
     code: item.code,
+    disciplineId: item.disciplineId,
     discipline: item.discipline,
     description: item.description,
+    unitId: item.unitId,
     unit: item.unit,
     side: item.side,
     pricing: item.pricing,
     minHireDays: item.minHireDays,
     variant: item.variant,
+    parentId: item.parentId,
     parentCode: item.parentCode,
+    retired: !!item.retiredAt,
     version: item.version,
     /** The client rate in force for the requested set (Active, or Proposed in preview). */
     clientRate: resolved?.clientRate ?? 0,
@@ -91,12 +103,17 @@ function costView(item: ItemRow, resolved: ResolvedItem | undefined, days: DayPr
   };
 }
 
-function mixView(m: typeof mixProfiles.$inferSelect, comps: { itemId: string; code: string; share: number }[], r: ResolvedMix | undefined, seesCosts: boolean) {
+/** What uses a record, for the people who can remove it: the screen offers Delete only when nothing does. */
+const usedBy = (u: Usage | undefined) => ({ uses: u?.total ?? 0, usedBy: describeUse(u) });
+
+function mixView(m: MixRow, comps: { itemId: string; code: string; share: number }[], r: ResolvedMix | undefined, seesCosts: boolean) {
   const base = {
     id: m.id,
     code: m.code,
     description: m.description,
+    unitId: m.unitId,
     unit: m.unit,
+    retired: !!m.retiredAt,
     version: m.version,
     components: comps,
     shareTotal: r?.shareTotal ?? 0,
@@ -172,31 +189,37 @@ export function rateRoutes(app: FastifyInstance, db: Db) {
 
   // ---------------------------------------------------------------- catalog
 
-  /** The resolved catalog. `?set=preview` shows Proposed client rates where they exist. */
+  /** The resolved catalog, retired items included. `?set=preview` shows Proposed client rates where they exist. */
   app.get('/programs/:programId/catalog', async (req) => {
     const { programId } = req.params as { programId: string };
     const who = await principalFor(db, req, programId);
     const { set } = req.query as { set?: string };
     const { book, rows, dayPrices } = await resolveProgramRates(db, programId, set === 'preview' ? 'preview' : 'active');
     const seesCosts = can(who, 'costs.view');
+    const uses = can(who, 'catalog.manage') ? await itemUsage(db, programId) : undefined;
     const active = new Map(rows.clientRates.filter((r) => r.lifecycle === 'Active').map((r) => [r.itemId, r]));
     const proposed = new Map(rows.clientRates.filter((r) => r.lifecycle === 'Proposed').map((r) => [r.itemId, r]));
     return rows.items
       // Cost-only components are internal: venue roles never see them.
       .filter((i) => seesCosts || i.side !== 'Cost')
       .sort((a, b) => a.code.localeCompare(b.code))
-      .map((i) => (seesCosts ? costView : clientView)(i, book.items.get(i.code), dayPrices.client, active.get(i.id), proposed.get(i.id)));
+      .map((i) => ({ ...(seesCosts ? costView : clientView)(i, book.items.get(i.code), dayPrices.client, active.get(i.id), proposed.get(i.id)), ...(uses ? { ...usedBy(uses.get(i.id)), rowUses: rowUses(uses.get(i.id)) } : {}) }));
   });
 
   app.post('/programs/:programId/catalog', async (req, reply) => {
     const { programId } = req.params as { programId: string };
     const who = await principalFor(db, req, programId);
     requireCap(who, 'catalog.manage');
-    const body = catalogItemCreateSchema.parse(req.body);
-    await checkAssumptionPick(db, programId, body.fallbackMarginKey, 'fallbackMargin');
+    const { fallbackMarginKey, ...body } = catalogItemCreateSchema.parse(req.body);
     const created = await db.transaction(async (tx) => {
-      const [row] = await tx.insert(catalogItems).values({ ...body, programId, createdBy: who.userId, updatedBy: who.userId }).returning();
-      await audit(tx as Db, { programId, actorId: who.userId, entity: 'catalog_item', entityId: row!.id, action: 'create', after: businessFields(row!) });
+      const t = tx as Db;
+      await checkCodeFree(t, programId, body.code);
+      await checkListPick(t, programId, 'unit', body.unitId);
+      await checkListPick(t, programId, 'discipline', body.disciplineId);
+      await checkAssumptionPick(t, programId, fallbackMarginKey, 'fallbackMargin');
+      if (body.parentId) await checkParent(t, programId, null, body.parentId);
+      const [row] = await tx.insert(catalogItems).values({ ...body, estimatedMarginId: await assumptionIdFor(t, programId, fallbackMarginKey), programId, createdBy: who.userId, updatedBy: who.userId }).returning();
+      await audit(t, { programId, actorId: who.userId, entity: 'catalog_item', entityId: row!.id, action: 'create', after: itemFields(await liveItem(t, programId, row!.id)) });
       return row!;
     });
     reply.status(201);
@@ -207,28 +230,65 @@ export function rateRoutes(app: FastifyInstance, db: Db) {
     const { programId, itemId } = req.params as { programId: string; itemId: string };
     const who = await principalFor(db, req, programId);
     requireCap(who, 'catalog.manage');
-    const { version, ...changes } = catalogItemUpdateSchema.parse(req.body);
+    const { version, fallbackMarginKey, ...changes } = catalogItemUpdateSchema.parse(req.body);
     return db.transaction(async (tx) => {
-      const before = await liveItem(tx as Db, programId, itemId);
-      await checkAssumptionPick(tx as Db, programId, changes.fallbackMarginKey, 'fallbackMargin', before.fallbackMarginKey);
-      const recoded = changes.code !== undefined && changes.code !== before.code ? await recode(tx as Db, programId, before.code, changes.code, who.userId) : undefined;
+      const t = tx as Db;
+      const before = await liveItem(t, programId, itemId);
+      await checkListPick(t, programId, 'unit', changes.unitId, before.unitId);
+      await checkListPick(t, programId, 'discipline', changes.disciplineId, before.disciplineId);
+      await checkAssumptionPick(t, programId, fallbackMarginKey, 'fallbackMargin', before.fallbackMarginKey);
+      if (changes.parentId && changes.parentId !== before.parentId) await checkParent(t, programId, itemId, changes.parentId);
+      const pricingChanges = changes.pricing !== undefined && changes.pricing !== before.pricing;
+      const sideChanges = changes.side !== undefined && changes.side !== before.side;
+      if (pricingChanges || sideChanges) {
+        const uses = (await itemUsage(t, programId, [itemId])).get(itemId);
+        // A quantity row and a team position take their shape from the item's pricing model.
+        if (pricingChanges && rowUses(uses)) {
+          const rows = { total: rowUses(uses), parts: uses!.parts.filter((p) => p.what[0] === 'quantity row' || p.what[0] === 'team position') };
+          throw conflict(`${before.code} is used by ${describeUse(rows)}, so its pricing model cannot change. Add a new item for the other pricing model, or clear those first.`);
+        }
+        if (sideChanges && changes.side === 'Cost') {
+          const blockers = [usesOf(uses, 'clientRates') ? 'has a client rate' : '', usesOf(uses, 'mixes') ? 'is in a mix' : '', usesOf(uses, 'rows') ? 'is on quantity rows' : ''].filter(Boolean);
+          if (blockers.length) throw conflict(`${before.code} cannot become Cost only while it ${blockers.join(', ')}.`);
+        }
+        if (sideChanges && changes.side === 'Sell') {
+          const [part] = await tx.select({ id: recipes.id }).from(recipes).where(and(eq(recipes.componentItemId, itemId), isNull(recipes.deletedAt)));
+          if (part) throw conflict(`${before.code} is a component in a recipe, so it must keep a cost side (Cost only or Both).`);
+        }
+      }
+      const recoded = changes.code !== undefined && changes.code !== before.code ? await recode(t, programId, itemId, before.code, changes.code, who.userId) : undefined;
       const [after] = await tx
         .update(catalogItems)
-        .set({ ...changes, version: sql`${catalogItems.version} + 1`, updatedAt: new Date(), updatedBy: who.userId })
+        .set({
+          ...changes,
+          ...(fallbackMarginKey !== undefined && fallbackMarginKey !== before.fallbackMarginKey ? { estimatedMarginId: await assumptionIdFor(t, programId, fallbackMarginKey) } : {}),
+          version: sql`${catalogItems.version} + 1`, updatedAt: new Date(), updatedBy: who.userId,
+        })
         .where(and(eq(catalogItems.id, itemId), eq(catalogItems.version, version)))
         .returning();
       if (!after) throw stale('item');
-      await audit(tx as Db, { programId, actorId: who.userId, entity: 'catalog_item', entityId: itemId, action: 'update', before: businessFields(before), after: { ...businessFields(after), ...(recoded ? { recoded } : {}) } });
+      await audit(t, { programId, actorId: who.userId, entity: 'catalog_item', entityId: itemId, action: 'update', before: itemFields(before), after: { ...itemFields(await liveItem(t, programId, itemId)), ...(recoded ? { recoded } : {}) } });
       return { id: after.id, code: after.code, version: after.version, ...(recoded ? { recoded } : {}) };
     });
   });
 
+  /** Retires an item, or restores it. A retired item is not offered for new records and keeps pricing the ones that have it. */
+  app.post('/programs/:programId/catalog/:itemId/retire', async (req) => {
+    const { programId, itemId } = req.params as { programId: string; itemId: string };
+    const who = await principalFor(db, req, programId);
+    requireCap(who, 'catalog.manage');
+    const { retired, version } = retireSchema.parse(req.body);
+    return setRetired(db, who, { table: catalogItems, entity: 'catalog_item', programId, id: itemId, version, retired });
+  });
+
+  /** Deletes an item nothing uses. One in use is retired instead. */
   app.delete('/programs/:programId/catalog/:itemId', async (req) => {
     const { programId, itemId } = req.params as { programId: string; itemId: string };
     const who = await principalFor(db, req, programId);
     requireCap(who, 'catalog.manage');
     const { reason, version } = deleteSchema.parse(req.body);
-    await softDelete(db, who, { table: catalogItems, entity: 'catalog_item', programId, id: itemId, version, reason });
+    const item = await liveItem(db, programId, itemId);
+    await softDelete(db, who, { table: catalogItems, entity: 'catalog_item', programId, id: itemId, version, reason, check: async (t) => assertUnused(`Item ${item.code}`, (await itemUsage(t, programId, [itemId])).get(itemId)) });
     return { ok: true };
   });
 
@@ -392,11 +452,15 @@ export function rateRoutes(app: FastifyInstance, db: Db) {
 
   // ------------------------------------------------- suppliers and their rates
 
+  /** Suppliers, retired ones included, with how many quotes each has. */
   app.get('/programs/:programId/suppliers', async (req) => {
     const { programId } = req.params as { programId: string };
     requireCap(await principalFor(db, req, programId), 'costs.view');
-    const rows = await db.select().from(suppliers).where(and(eq(suppliers.programId, programId), isNull(suppliers.deletedAt))).orderBy(asc(suppliers.name));
-    return rows.map((s) => ({ id: s.id, name: s.name, version: s.version }));
+    const [rows, uses] = await Promise.all([
+      db.select().from(suppliers).where(and(eq(suppliers.programId, programId), isNull(suppliers.deletedAt))).orderBy(asc(sql`lower(${suppliers.name})`)),
+      supplierUsage(db, programId),
+    ]);
+    return rows.map((r) => supplierView(r, uses.get(r.id)));
   });
 
   app.post('/programs/:programId/suppliers', async (req, reply) => {
@@ -404,9 +468,51 @@ export function rateRoutes(app: FastifyInstance, db: Db) {
     const who = await principalFor(db, req, programId);
     requireCap(who, 'catalog.manage');
     const body = supplierCreateSchema.parse(req.body);
-    const row = await createAudited(db, who, programId, 'supplier', suppliers, body);
+    await checkSupplierName(db, programId, body.name);
+    const row = (await createAudited(db, who, programId, 'supplier', suppliers, body)) as typeof suppliers.$inferSelect;
     reply.status(201);
-    return { id: row.id, name: row.name, version: row.version };
+    return supplierView(row, undefined);
+  });
+
+  /** Renames a supplier or changes its details. Its quotes follow: they link to the supplier, not to its name. */
+  app.patch('/programs/:programId/suppliers/:supplierId', async (req) => {
+    const { programId, supplierId } = req.params as { programId: string; supplierId: string };
+    const who = await principalFor(db, req, programId);
+    requireCap(who, 'catalog.manage');
+    const { version, ...changes } = supplierUpdateSchema.parse(req.body);
+    return db.transaction(async (tx) => {
+      const t = tx as Db;
+      const before = (await liveRow(t, suppliers, programId, supplierId, 'Supplier')) as typeof suppliers.$inferSelect;
+      if (changes.name !== undefined && changes.name !== before.name) await checkSupplierName(t, programId, changes.name, supplierId);
+      const [after] = await tx
+        .update(suppliers)
+        .set({ ...changes, version: sql`${suppliers.version} + 1`, updatedAt: new Date(), updatedBy: who.userId })
+        .where(and(eq(suppliers.id, supplierId), eq(suppliers.version, version)))
+        .returning();
+      if (!after) throw stale('supplier');
+      await audit(t, { programId, actorId: who.userId, entity: 'supplier', entityId: supplierId, action: 'update', before: businessFields(before), after: businessFields(after) });
+      return supplierView(after, (await supplierUsage(t, programId)).get(supplierId));
+    });
+  });
+
+  /** Retires a supplier, or restores it. A retired supplier is not offered for new quotes and keeps the ones it has. */
+  app.post('/programs/:programId/suppliers/:supplierId/retire', async (req) => {
+    const { programId, supplierId } = req.params as { programId: string; supplierId: string };
+    const who = await principalFor(db, req, programId);
+    requireCap(who, 'catalog.manage');
+    const { retired, version } = retireSchema.parse(req.body);
+    return setRetired(db, who, { table: suppliers, entity: 'supplier', programId, id: supplierId, version, retired });
+  });
+
+  /** Deletes a supplier with no quotes. One with quotes is retired instead. */
+  app.delete('/programs/:programId/suppliers/:supplierId', async (req) => {
+    const { programId, supplierId } = req.params as { programId: string; supplierId: string };
+    const who = await principalFor(db, req, programId);
+    requireCap(who, 'catalog.manage');
+    const { reason, version } = deleteSchema.parse(req.body);
+    const supplier = await liveRow(db, suppliers, programId, supplierId, 'Supplier');
+    await softDelete(db, who, { table: suppliers, entity: 'supplier', programId, id: supplierId, version, reason, check: async (t) => assertUnused(`${supplier.name}`, (await supplierUsage(t, programId)).get(supplierId)) });
+    return { ok: true };
   });
 
   app.get('/programs/:programId/supplier-rates', async (req) => {
@@ -432,15 +538,23 @@ export function rateRoutes(app: FastifyInstance, db: Db) {
     const { programId } = req.params as { programId: string };
     const who = await principalFor(db, req, programId);
     requireCap(who, 'catalog.manage');
-    const { dayPrices, ...body } = supplierRateCreateSchema.parse(req.body);
+    const { dayPrices, replace, ...body } = supplierRateCreateSchema.parse(req.body);
     const item = await liveItem(db, programId, body.itemId);
-    await liveRow(db, suppliers, programId, body.supplierId, 'Supplier');
+    const supplier = (await liveRow(db, suppliers, programId, body.supplierId, 'Supplier')) as typeof suppliers.$inferSelect;
+    if (supplier.retiredAt) throw badRequest(`${supplier.name} is retired. Restore it on the Suppliers tab to add a quote.`);
     const kinds = await priceKinds(db, programId);
     checkDayPrices(kinds, dayPrices, { labor: item.pricing === 'Labor', item: item.code });
     const row = await db.transaction(async (tx) => {
+      const t = tx as Db;
+      // A supplier has one live quote for an item. A new one either replaces it, which keeps the old one as Expired, or is refused.
+      if (body.status !== 'Expired') {
+        const live = await liveQuotes(t, body.supplierId, body.itemId);
+        if (live.length && !replace) throw conflict(`${supplier.name} already has a live quote for ${item.code}. Edit that quote, or replace it: the old one is kept as Expired.`);
+        for (const old of live) await expireQuote(t, who, programId, old);
+      }
       const [made] = await tx.insert(supplierRates).values({ ...body, rate: String(body.rate), share: String(body.share), programId, createdBy: who.userId, updatedBy: who.userId }).returning();
-      await insertDayPrices(tx as Db, programId, 'supplier', kinds, [{ id: made!.id, dayPrices }]);
-      await audit(tx as Db, { programId, actorId: who.userId, entity: 'supplier_rate', entityId: made!.id, action: 'create', after: { ...businessFields(made!), dayPrices } });
+      await insertDayPrices(t, programId, 'supplier', kinds, [{ id: made!.id, dayPrices }]);
+      await audit(t, { programId, actorId: who.userId, entity: 'supplier_rate', entityId: made!.id, action: 'create', after: { ...businessFields(made!), dayPrices } });
       return made!;
     });
     reply.status(201);
@@ -455,6 +569,11 @@ export function rateRoutes(app: FastifyInstance, db: Db) {
     const changes = { ...rest, ...(rate !== undefined && { rate: String(rate) }), ...(share !== undefined && { share: String(share) }) };
     return db.transaction(async (tx) => {
       const before = await liveRow(tx as Db, supplierRates, programId, rateId, 'Supplier rate');
+      // Bringing an expired quote back is refused while the supplier has another live one for the item.
+      if (changes.status !== undefined && changes.status !== 'Expired' && before.status === 'Expired') {
+        const q = before as typeof supplierRates.$inferSelect;
+        if ((await liveQuotes(tx as Db, q.supplierId, q.itemId)).length) throw conflict('This supplier already has a live quote for this item. Expire that one first.');
+      }
       const [stored, kinds] = await Promise.all([readDayPrices(tx as Db, programId), priceKinds(tx as Db, programId)]);
       const daysBefore = stored.supplier.get(rateId) ?? {};
       if (dayPrices !== undefined) {
@@ -502,7 +621,12 @@ export function rateRoutes(app: FastifyInstance, db: Db) {
     requireCap(who, 'catalog.manage');
     const body = recipeCreateSchema.parse(req.body);
     if (body.clientItemId === body.componentItemId) throw badRequest('An item cannot be its own component');
-    await liveItems(db, programId, [body.clientItemId, body.componentItemId]);
+    const items = await liveItems(db, programId, [body.clientItemId, body.componentItemId]);
+    const client = items.find((i) => i.id === body.clientItemId)!;
+    const component = items.find((i) => i.id === body.componentItemId)!;
+    if (component.side === 'Sell') throw badRequest(`${component.code} has no cost side. A component must be Cost only or Both.`);
+    if (component.retiredAt) throw badRequest(`${component.code} is retired. Restore it to use it as a component.`);
+    if ((await recipeReach(db, programId, component.id)).has(client.id)) throw badRequest(`${client.code} is already part of ${component.code}'s recipe, so this would make a loop.`);
     const row = await createAudited(db, who, programId, 'recipe', recipes, { ...body, factor: String(body.factor) });
     reply.status(201);
     return { id: row.id, version: row.version };
@@ -517,7 +641,7 @@ export function rateRoutes(app: FastifyInstance, db: Db) {
     return { ok: true };
   });
 
-  /** Mix profiles with blended client rates (and costs, for roles that see them). */
+  /** Mix profiles, retired ones included, with blended client rates (and costs, for roles that see them). */
   app.get('/programs/:programId/mixes', async (req) => {
     const { programId } = req.params as { programId: string };
     const who = await principalFor(db, req, programId);
@@ -525,17 +649,27 @@ export function rateRoutes(app: FastifyInstance, db: Db) {
     const { book, rows } = await resolveProgramRates(db, programId, set === 'preview' ? 'preview' : 'active');
     const code = new Map(rows.items.map((i) => [i.id, i.code]));
     const seesCosts = can(who, 'costs.view');
+    const uses = can(who, 'catalog.manage') ? await mixUsage(db, programId) : undefined;
     return rows.mixes
       .sort((a, b) => a.code.localeCompare(b.code))
-      .map((m) =>
-        mixView(
+      .map((m) => ({
+        ...mixView(
           m,
           rows.mixComponents.filter((c) => c.mixId === m.id).map((c) => ({ itemId: c.itemId, code: code.get(c.itemId) ?? '', share: Number(c.share) })),
           book.mixes.get(m.code),
           seesCosts,
         ),
-      );
+        ...(uses ? usedBy(uses.get(m.id)) : {}),
+      }));
   });
+
+  /** Mix components are client items that are not retired; ones the mix already has can stay. */
+  async function checkComponents(t: Db, programId: string, components: { itemId: string }[], held: string[] = []) {
+    const items = await liveItems(t, programId, components.map((c) => c.itemId));
+    if (items.some((i) => i.side === 'Cost')) throw badRequest('Mix components must be client items');
+    const retired = items.filter((i) => i.retiredAt && !held.includes(i.id));
+    if (retired.length) throw badRequest(`${retired.map((i) => i.code).join(', ')} ${retired.length === 1 ? 'is' : 'are'} retired. Restore ${retired.length === 1 ? 'it' : 'them'} to use in a mix.`);
+  }
 
   app.post('/programs/:programId/mixes', async (req, reply) => {
     const { programId } = req.params as { programId: string };
@@ -544,8 +678,9 @@ export function rateRoutes(app: FastifyInstance, db: Db) {
     const { components, ...body } = mixCreateSchema.parse(req.body);
     const created = await db.transaction(async (tx) => {
       const t = tx as Db;
-      const items = await liveItems(t, programId, components.map((c) => c.itemId));
-      if (items.some((i) => i.side === 'Cost')) throw badRequest('Mix components must be client items');
+      await checkCodeFree(t, programId, body.code);
+      await checkListPick(t, programId, 'unit', body.unitId);
+      await checkComponents(t, programId, components);
       const [mix] = await t.insert(mixProfiles).values({ ...body, programId, createdBy: who.userId, updatedBy: who.userId }).returning();
       await t.insert(mixComponents).values(components.map((c) => ({ mixId: mix!.id, itemId: c.itemId, share: String(c.share) })));
       await audit(t, { programId, actorId: who.userId, entity: 'mix_profile', entityId: mix!.id, action: 'create', after: { ...businessFields(mix!), components } });
@@ -555,12 +690,61 @@ export function rateRoutes(app: FastifyInstance, db: Db) {
     return { id: created.id, code: created.code, version: created.version };
   });
 
+  /** Changes a mix's code, description, unit or components. A changed code is carried to the quantity rows that name it. */
+  app.patch('/programs/:programId/mixes/:mixId', async (req) => {
+    const { programId, mixId } = req.params as { programId: string; mixId: string };
+    const who = await principalFor(db, req, programId);
+    requireCap(who, 'catalog.manage');
+    const { version, components, ...changes } = mixUpdateSchema.parse(req.body);
+    return db.transaction(async (tx) => {
+      const t = tx as Db;
+      const before = (await liveRow(t, mixProfiles, programId, mixId, 'Mix')) as typeof mixProfiles.$inferSelect;
+      const held = await t.select().from(mixComponents).where(eq(mixComponents.mixId, mixId));
+      await checkListPick(t, programId, 'unit', changes.unitId, before.unitId);
+      if (components) await checkComponents(t, programId, components, held.map((c) => c.itemId));
+      let recoded: { from: string; to: string; quantityRows: number } | undefined;
+      if (changes.code !== undefined && changes.code !== before.code) {
+        await checkCodeFree(t, programId, changes.code, { mix: mixId });
+        const rows = await t
+          .update(quantityRows)
+          .set({ code: changes.code, version: sql`version + 1`, updatedAt: new Date(), updatedBy: who.userId })
+          .where(and(eq(quantityRows.programId, programId), eq(quantityRows.code, before.code), isNull(quantityRows.deletedAt)))
+          .returning({ id: quantityRows.id });
+        recoded = { from: before.code, to: changes.code, quantityRows: rows.length };
+      }
+      const [after] = await tx
+        .update(mixProfiles)
+        .set({ ...changes, version: sql`${mixProfiles.version} + 1`, updatedAt: new Date(), updatedBy: who.userId })
+        .where(and(eq(mixProfiles.id, mixId), eq(mixProfiles.version, version)))
+        .returning();
+      if (!after) throw stale('mix');
+      if (components) {
+        await t.delete(mixComponents).where(eq(mixComponents.mixId, mixId));
+        await t.insert(mixComponents).values(components.map((c) => ({ mixId, itemId: c.itemId, share: String(c.share) })));
+      }
+      const was = held.map((c) => ({ itemId: c.itemId, share: Number(c.share) }));
+      await audit(t, { programId, actorId: who.userId, entity: 'mix_profile', entityId: mixId, action: 'update', before: { ...businessFields(before), components: was }, after: { ...businessFields(after), components: components ?? was, ...(recoded ? { recoded } : {}) } });
+      return { id: after.id, code: after.code, version: after.version, ...(recoded ? { recoded } : {}) };
+    });
+  });
+
+  /** Retires a mix, or restores it. */
+  app.post('/programs/:programId/mixes/:mixId/retire', async (req) => {
+    const { programId, mixId } = req.params as { programId: string; mixId: string };
+    const who = await principalFor(db, req, programId);
+    requireCap(who, 'catalog.manage');
+    const { retired, version } = retireSchema.parse(req.body);
+    return setRetired(db, who, { table: mixProfiles, entity: 'mix_profile', programId, id: mixId, version, retired });
+  });
+
+  /** Deletes a mix no quantity row uses. One in use is retired instead. */
   app.delete('/programs/:programId/mixes/:mixId', async (req) => {
     const { programId, mixId } = req.params as { programId: string; mixId: string };
     const who = await principalFor(db, req, programId);
     requireCap(who, 'catalog.manage');
     const { reason, version } = deleteSchema.parse(req.body);
-    await softDelete(db, who, { table: mixProfiles, entity: 'mix_profile', programId, id: mixId, version, reason });
+    const mix = await liveRow(db, mixProfiles, programId, mixId, 'Mix');
+    await softDelete(db, who, { table: mixProfiles, entity: 'mix_profile', programId, id: mixId, version, reason, check: async (t) => assertUnused(`Mix ${mix.code}`, (await mixUsage(t, programId)).get(mixId)) });
     return { ok: true };
   });
 }
@@ -568,13 +752,12 @@ export function rateRoutes(app: FastifyInstance, db: Db) {
 // ------------------------------------------------------------------ helpers
 
 /**
- * Gives an item a new code. Quantity rows, team positions and variants refer to
- * the item by its code, so their live rows move with it; snapshots keep the old one.
+ * Gives an item a new code. Quantity rows and team positions refer to the item
+ * by its code until they link to it, so their live rows move with it; snapshots
+ * keep the old one. Variants link to the item and need nothing.
  */
-async function recode(db: Db, programId: string, from: string, to: string, userId: string) {
-  const [item] = await db.select({ id: catalogItems.id }).from(catalogItems).where(and(eq(catalogItems.programId, programId), eq(catalogItems.code, to), isNull(catalogItems.deletedAt)));
-  const [mix] = await db.select({ id: mixProfiles.id }).from(mixProfiles).where(and(eq(mixProfiles.programId, programId), eq(mixProfiles.code, to), isNull(mixProfiles.deletedAt)));
-  if (item || mix) throw conflict(`The code ${to} is already used by ${item ? 'another item' : 'a mix'}`);
+async function recode(db: Db, programId: string, itemId: string, from: string, to: string, userId: string) {
+  await checkCodeFree(db, programId, to, { item: itemId });
   const touched = { version: sql`version + 1`, updatedAt: new Date(), updatedBy: userId };
   const rows = await db
     .update(quantityRows)
@@ -586,16 +769,14 @@ async function recode(db: Db, programId: string, from: string, to: string, userI
     .set({ roleCode: to, ...touched })
     .where(and(eq(teamPositions.programId, programId), eq(teamPositions.roleCode, from), isNull(teamPositions.deletedAt)))
     .returning({ id: teamPositions.id });
-  const variants = await db
-    .update(catalogItems)
-    .set({ parentCode: to, ...touched })
-    .where(and(eq(catalogItems.programId, programId), eq(catalogItems.parentCode, from), isNull(catalogItems.deletedAt)))
-    .returning({ id: catalogItems.id });
-  return { from, to, quantityRows: rows.length, teamPositions: positions.length, variants: variants.length };
+  return { from, to, quantityRows: rows.length, teamPositions: positions.length };
 }
 
+/** An item's fields for the audit trail: the row, with the names of what it links to. */
+const itemFields = (i: ItemRow) => ({ ...businessFields(i), unit: i.unit, discipline: i.discipline, estimatedCostMargin: i.fallbackMarginKey, parent: i.parentCode });
+
 async function liveItem(db: Db, programId: string, itemId: string) {
-  const [row] = await db.select().from(catalogItems).where(and(eq(catalogItems.id, itemId), eq(catalogItems.programId, programId), isNull(catalogItems.deletedAt)));
+  const [row] = await readItems(db, programId, eq(catalogItems.id, itemId));
   if (!row) throw notFound('Item not found');
   return row;
 }
@@ -603,9 +784,55 @@ async function liveItem(db: Db, programId: string, itemId: string) {
 /** Loads live items by id; fails if any is missing from this program. */
 async function liveItems(db: Db, programId: string, ids: string[]) {
   const unique = [...new Set(ids)];
-  const rows = await db.select().from(catalogItems).where(and(inArray(catalogItems.id, unique), eq(catalogItems.programId, programId), isNull(catalogItems.deletedAt)));
+  const rows = await readItems(db, programId, inArray(catalogItems.id, unique));
   if (rows.length !== unique.length) throw notFound('One or more items were not found');
   return rows;
+}
+
+/** A parent is another live item of the program that is not retired, and not one of the item's own variants. */
+async function checkParent(db: Db, programId: string, itemId: string | null, parentId: string) {
+  if (parentId === itemId) throw badRequest('An item cannot be its own parent');
+  const parent = await liveItem(db, programId, parentId).catch(() => null);
+  if (!parent) throw badRequest('The parent item was not found');
+  if (parent.retiredAt) throw badRequest(`${parent.code} is retired. Restore it to use it as a parent.`);
+  for (let at = parent, hops = 0; at.parentId && hops < 50; hops++) {
+    if (at.parentId === itemId) throw badRequest(`${parent.code} is a variant of this item, so it cannot also be its parent.`);
+    at = await liveItem(db, programId, at.parentId);
+  }
+}
+
+const supplierView = (s: typeof suppliers.$inferSelect, u: Usage | undefined) => ({ id: s.id, name: s.name, description: s.description, address: s.address, retired: !!s.retiredAt, quotes: u?.total ?? 0, version: s.version });
+
+/** Supplier names are unique in a program, ignoring capitals and spaces at the ends. */
+async function checkSupplierName(db: Db, programId: string, name: string, selfId?: string) {
+  const rows = await db.select({ id: suppliers.id, name: suppliers.name, retiredAt: suppliers.retiredAt }).from(suppliers).where(and(eq(suppliers.programId, programId), isNull(suppliers.deletedAt), sql`lower(btrim(${suppliers.name})) = ${name.trim().toLowerCase()}`));
+  const clash = rows.find((r) => r.id !== selfId);
+  if (clash) throw conflict(clash.retiredAt ? `There is already a supplier called ${clash.name}, retired. Restore it instead.` : `There is already a supplier called ${clash.name}.`);
+}
+
+/** A supplier's quotes for an item that are not Expired. */
+const liveQuotes = (db: Db, supplierId: string, itemId: string) =>
+  db.select().from(supplierRates).where(and(eq(supplierRates.supplierId, supplierId), eq(supplierRates.itemId, itemId), isNull(supplierRates.deletedAt), sql`${supplierRates.status} <> 'Expired'`));
+
+async function expireQuote(db: Db, who: Principal, programId: string, old: typeof supplierRates.$inferSelect) {
+  const [after] = await db.update(supplierRates).set({ status: 'Expired', version: sql`${supplierRates.version} + 1`, updatedAt: new Date(), updatedBy: who.userId }).where(eq(supplierRates.id, old.id)).returning();
+  await audit(db, { programId, actorId: who.userId, entity: 'supplier_rate', entityId: old.id, action: 'update', before: businessFields(old), after: { ...businessFields(after!), replacedByNewQuote: true } });
+}
+
+/** Retires or restores an item, a mix or a supplier. */
+async function setRetired(db: Db, who: Principal, o: { table: typeof suppliers | typeof mixProfiles | typeof catalogItems; entity: string; programId: string; id: string; version: number; retired: boolean }) {
+  const t = o.table as typeof suppliers;
+  return db.transaction(async (tx) => {
+    const before = await liveRow(tx as Db, o.table, o.programId, o.id, 'Record');
+    const [after] = await tx
+      .update(t)
+      .set({ retiredAt: o.retired ? ((before.retiredAt as Date | null) ?? new Date()) : null, version: sql`${t.version} + 1`, updatedAt: new Date(), updatedBy: who.userId })
+      .where(and(eq(t.id, o.id), eq(t.version, o.version)))
+      .returning();
+    if (!after) throw stale('record');
+    await audit(tx as Db, { programId: o.programId, actorId: who.userId, entity: o.entity, entityId: o.id, action: 'update', before: businessFields(before), after: businessFields(after) });
+    return { id: after.id, retired: !!after.retiredAt, version: after.version };
+  });
 }
 
 // The tables below share program_id, version and soft-delete columns.
@@ -629,10 +856,11 @@ async function createAudited(db: Db, who: Principal, programId: string, entity: 
   });
 }
 
-async function softDelete(db: Db, who: Principal, o: { table: ProgramTable; entity: string; programId: string; id: string; version: number; reason: string }) {
+async function softDelete(db: Db, who: Principal, o: { table: ProgramTable; entity: string; programId: string; id: string; version: number; reason: string; /** Refuses the delete, inside the same transaction, when something uses the record. */ check?: (tx: Db) => Promise<void> }) {
   const t = o.table as typeof suppliers;
   await db.transaction(async (tx) => {
     const before = await liveRow(tx as Db, o.table, o.programId, o.id, 'Record');
+    await o.check?.(tx as Db);
     const [after] = await tx
       .update(t)
       .set({ deletedAt: new Date(), deletedBy: who.userId, deleteReason: o.reason, version: sql`${t.version} + 1` })

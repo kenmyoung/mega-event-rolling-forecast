@@ -55,7 +55,9 @@ describe.each(fixtures.map((f) => [f.version, f] as const))('upgrading a v%s dat
       expect(tables.has(t), `table ${t} was dropped`).toBe(true);
       const ids = rows.map((r) => r.id).filter((x) => x !== undefined);
       const n = (await client.query<{ n: number }>(`select count(*)::int as n from public."${t}"`)).rows[0]!.n;
-      expect(n, `rows in ${t}`).toBe(rows.length);
+      // A list gains the units and disciplines its items named and it lacked; no other table grows on upgrade.
+      if (t === 'reference_items') expect(n, `rows in ${t}`).toBeGreaterThanOrEqual(rows.length);
+      else expect(n, `rows in ${t}`).toBe(rows.length);
       if (ids.length) {
         const kept = (await client.query<{ n: number }>(`select count(*)::int as n from public."${t}" where id::text = any($1)`, [ids.map(String)])).rows[0]!.n;
         expect(kept, `ids kept in ${t}`).toBe(ids.length);
@@ -132,7 +134,27 @@ describe.each(fixtures.map((f) => [f.version, f] as const))('upgrading a v%s dat
       if (old.list === 'subcategory') expect(now.deleted_at).not.toBeNull();
       else expect(now.deleted_at === null).toBe(old.deleted_at === null);
     }
-    expect([...nowItems.values()].some((r) => r.list === 'expense_category' || r.list === 'discipline' || r.list === 'cluster')).toBe(false);
+    expect([...nowItems.values()].some((r) => r.list === 'expense_category' || r.list === 'cluster')).toBe(false);
+
+    // Catalog (pass 5): every item links to the unit and discipline it named, and to its margin. The
+    // Disciplines list gained exactly the names the items used.
+    type OldCatalogItem = { id: string; program_id: string; code: string; unit: string; discipline: string; fallback_margin_key: string };
+    const oldItems = fixture.tables.catalog_items as OldCatalogItem[];
+    for (const old of oldItems) {
+      const [now] = (await client.query<{ unit: string | null; discipline: string | null; margin: string | null }>(
+        `select u.value as unit, d.value as discipline, m.key as margin from catalog_items c
+         left join reference_items u on u.id = c.unit_id and u.list = 'unit' and u.program_id = c.program_id
+         left join reference_items d on d.id = c.discipline_id and d.list = 'discipline' and d.program_id = c.program_id
+         left join assumption_defs m on m.id = c.estimated_margin_id where c.id = $1`,
+        [old.id],
+      )).rows;
+      expect(now, `item ${old.code}`).toEqual({ unit: old.unit, discipline: old.discipline || null, margin: old.fallback_margin_key || null });
+    }
+    expect([...nowItems.values()].filter((r) => r.list === 'discipline').map((r) => r.value).sort()).toEqual([...new Set(oldItems.map((i) => i.discipline).filter(Boolean))].sort());
+    for (const old of fixture.tables.mix_profiles as { id: string; unit: string }[]) {
+      const [now] = (await client.query<{ unit: string | null }>(`select u.value as unit from mix_profiles m left join reference_items u on u.id = m.unit_id where m.id = $1`, [old.id])).rows;
+      expect(now!.unit).toBe(old.unit || null);
+    }
 
     // Assumptions (pass 3): each became one record with its versions beneath. Its purpose comes from where it is used.
     type OldAssumption = { id: string; program_id: string; key: string; description: string; unit: string };
@@ -357,4 +379,82 @@ describe('upgrading day types from before they were records', () => {
       await client.close();
     }
   }, 60_000);
+});
+
+describe('upgrading a catalog from before its fields were links', () => {
+  it('links units, disciplines, margins and parents, adds what the lists lacked, and settles what would break the new rules', async () => {
+    const fixture = fixtures.at(-1)!;
+    const client = new PGlite();
+    const db = drizzle(client, { schema }) as unknown as Db;
+    const upTo = async (n: number) => {
+      const m = migrationsUpTo(n);
+      try {
+        await migrate(db as any, { migrationsFolder: m.folder });
+      } finally {
+        m.cleanup();
+      }
+    };
+    await upTo(fixture.migrations.length);
+    await load(client, fixture);
+    // The schema as it stood just before the catalog changed.
+    await upTo(journal.entries.findIndex((e) => e.tag === '0023_catalog_links'));
+    const programId = (fixture.tables.programs as { id: string }[])[0]!.id;
+    const one = async <T>(sql: string, params: unknown[] = [programId]) => (await client.query<T>(sql, params)).rows[0]!;
+    const count = async (table: string) => (await client.query<{ n: number }>(`select count(*)::int as n from ${table}`)).rows[0]!.n;
+
+    // Units the list lacks (one differing from a list value only by capitals), a unit on a deleted item, a dangling margin key,
+    // a variant, an item with no description, codes and supplier names that differ only by capitals, and two live quotes.
+    const add = (code: string, unit: string, extra: Record<string, string> = {}) => {
+      const cols = ['program_id', 'code', 'unit', ...Object.keys(extra)];
+      return one<{ id: string }>(`insert into catalog_items (${cols.join(', ')}) values (${cols.map((_, i) => `$${i + 1}`).join(', ')}) returning id`, [programId, code, unit, ...Object.values(extra)]);
+    };
+    const roll = await add('UPG-ROLL', 'Roll ', { discipline: 'Finishing', description: '' });
+    const each = await add('UPG-EACH', 'EACH', { fallback_margin_key: 'NO-SUCH-KEY' });
+    const child = await add('UPG-ROLL-B', 'roll', { parent_code: 'UPG-ROLL', variant: 'B', discipline: 'finishing' });
+    const gone = await add('UPG-GONE', 'crate');
+    await client.query(`update catalog_items set deleted_at = now() where id = $1`, [gone.id]);
+    const twin = await add('upg-each', 'each', { side: 'Sell' });
+    await client.query(`update catalog_items set created_at = now() + interval '1 second' where id = $1`, [twin.id]);
+    const line = await one<{ id: string }>(`select id from forecast_lines where program_id = $1 limit 1`);
+    const row = await one<{ id: string }>(`insert into quantity_rows (program_id, line_id, discipline, code, tier, quantity) values ($1, $2, 'print', 'upg-each', 'Estimate', 3) returning id`, [programId, line.id]);
+    await client.query(`insert into mix_profiles (program_id, code, unit) values ($1, 'UPG-MIX', 'bundle')`, [programId]);
+    const sup = await one<{ id: string }>(`insert into suppliers (program_id, name) values ($1, 'Upgrade Supply') returning id`);
+    const sup2 = await one<{ id: string }>(`insert into suppliers (program_id, name, created_at) values ($1, 'upgrade supply ', now() + interval '1 second') returning id`);
+    const quote = (rate: number, at: string) => one<{ id: string }>(`insert into supplier_rates (program_id, supplier_id, item_id, status, rate, share, created_at) values ($1, $2, $3, 'Quoted', $4, 1, now() + $5::interval) returning id`, [programId, sup.id, roll.id, rate, at]);
+    const older = await quote(10, '0 seconds');
+    const newer = await quote(12, '5 seconds');
+    const before = { catalog_items: await count('catalog_items'), mix_profiles: await count('mix_profiles'), suppliers: await count('suppliers'), supplier_rates: await count('supplier_rates'), quantity_rows: await count('quantity_rows') };
+    try {
+      await migrate(db as any, { migrationsFolder: MIGRATIONS });
+      expect({ catalog_items: await count('catalog_items'), mix_profiles: await count('mix_profiles'), suppliers: await count('suppliers'), supplier_rates: await count('supplier_rates'), quantity_rows: await count('quantity_rows') }).toEqual(before);
+
+      const item = (id: string) =>
+        one<{ code: string; description: string; unit: string | null; discipline: string | null; margin: string | null; parent: string | null }>(
+          `select c.code, c.description, u.value as unit, d.value as discipline, m.key as margin, p.code as parent from catalog_items c
+           left join reference_items u on u.id = c.unit_id left join reference_items d on d.id = c.discipline_id
+           left join assumption_defs m on m.id = c.estimated_margin_id left join catalog_items p on p.id = c.parent_id where c.id = $1`,
+          [id],
+        );
+      // "Roll " and "roll" are one new unit; "EACH" is the list's own "each".
+      expect(await item(roll.id)).toEqual({ code: 'UPG-ROLL', description: 'UPG-ROLL', unit: 'Roll', discipline: 'Finishing', margin: null, parent: null });
+      expect(await item(child.id)).toMatchObject({ unit: 'Roll', discipline: 'Finishing', parent: 'UPG-ROLL' });
+      expect(await item(each.id)).toMatchObject({ unit: 'each', margin: null });
+      expect((await item(gone.id)).unit).toBe('crate');
+      const units = (await client.query<{ value: string }>(`select value from reference_items where program_id = $1 and list = 'unit' and deleted_at is null`, [programId])).rows.map((r) => r.value);
+      expect(units.filter((u) => u.toLowerCase() === 'roll')).toEqual(['Roll']);
+      expect(units.filter((u) => u.toLowerCase() === 'each')).toEqual(['each']);
+      expect(units).toEqual(expect.arrayContaining(['crate', 'bundle']));
+      expect((await one<{ unit: string }>(`select u.value as unit from mix_profiles m join reference_items u on u.id = m.unit_id where m.code = 'UPG-MIX'`, [])).unit).toBe('bundle');
+
+      // The later of two codes that differed only by capitals took a number, and its row went with it.
+      expect((await item(twin.id)).code).toBe('upg-each (2)');
+      expect((await one<{ code: string }>(`select code from quantity_rows where id = $1`, [row.id])).code).toBe('upg-each (2)');
+      expect((await one<{ name: string }>(`select name from suppliers where id = $1`, [sup2.id])).name).toBe('upgrade supply (2)');
+      // The newer of two live quotes stays live; the older is kept, Expired.
+      expect((await one<{ status: string }>(`select status from supplier_rates where id = $1`, [newer.id])).status).toBe('Quoted');
+      expect((await one<{ status: string }>(`select status from supplier_rates where id = $1`, [older.id])).status).toBe('Expired');
+    } finally {
+      await client.close();
+    }
+  });
 });

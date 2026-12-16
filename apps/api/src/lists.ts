@@ -4,6 +4,9 @@
 // A field that picks from a list becomes a true link in the pass that owns
 // its record. Until then the record holds the value's name, so "in use" and
 // rename both work by name here, ignoring capitals and spaces at the ends.
+// Fields that are links already (an assumption's unit, a catalog item's unit
+// and discipline, a mix's unit) are counted through the link and need nothing
+// from a rename.
 
 import { and, asc, eq, isNull, sql } from 'drizzle-orm';
 import type { AnyPgColumn, PgTable } from 'drizzle-orm/pg-core';
@@ -31,17 +34,15 @@ const USES: Record<ReferenceList, Use[]> = {
   workstream: [use(forecastLines, forecastLines.workstream, 'forecast line', 'forecast lines'), use(teamPositions, teamPositions.area, 'team position', 'team positions')],
   revenue_category: [use(forecastLines, forecastLines.category, 'forecast line', 'forecast lines')],
   expense_category: [],
-  unit: [
-    use(catalogItems, catalogItems.unit, 'catalog item', 'catalog items'),
-    use(expenseRows, expenseRows.unit, 'expense row', 'expense rows'),
-    use(mixProfiles, mixProfiles.unit, 'mix profile', 'mix profiles'),
-  ],
+  unit: [use(expenseRows, expenseRows.unit, 'expense row', 'expense rows')],
   phase: [use(quantityRows, quantityRows.phase, 'labor row', 'labor rows')],
-  discipline: [use(catalogItems, catalogItems.discipline, 'catalog item', 'catalog items')],
+  discipline: [],
   cluster: [use(venues, venues.cluster, 'venue', 'venues')],
 };
 const WINDOWS: [string, string] = ['venue window', 'venue windows'];
 const ASSUMPTIONS: [string, string] = ['assumption', 'assumptions'];
+const ITEMS: [string, string] = ['catalog item', 'catalog items'];
+const MIX_PROFILES: [string, string] = ['mix profile', 'mix profiles'];
 
 export interface Usage {
   total: number;
@@ -74,17 +75,23 @@ export async function listUsage(db: Db, programId: string, lists: readonly Refer
       for (const r of rows) add(list, r.key, u.what, r.n);
     }
   }
-  if (lists.includes('unit')) {
-    // An assumption links to its unit, so it is counted through the link and a rename needs nothing from it.
-    const key = sql<string>`lower(btrim(${referenceItems.value}))`;
+  // Links: counted through the link, whatever the value is called now.
+  const key = sql<string>`lower(btrim(${referenceItems.value}))`;
+  const linked = async <T extends PgTable & { programId: AnyPgColumn; deletedAt: AnyPgColumn }>(list: ReferenceList, table: T, column: AnyPgColumn, what: [string, string]) => {
     const rows = await db
       .select({ key, n: sql<number>`count(*)::int` })
-      .from(assumptionDefs)
-      .innerJoin(referenceItems, eq(referenceItems.id, assumptionDefs.perUnitId))
-      .where(and(eq(assumptionDefs.programId, programId), isNull(assumptionDefs.deletedAt)))
+      .from(table as PgTable)
+      .innerJoin(referenceItems, eq(referenceItems.id, column))
+      .where(and(eq(table.programId, programId), isNull(table.deletedAt)))
       .groupBy(key);
-    for (const r of rows) add('unit', r.key, ASSUMPTIONS, r.n);
+    for (const r of rows) add(list, r.key, what, r.n);
+  };
+  if (lists.includes('unit')) {
+    await linked('unit', catalogItems, catalogItems.unitId, ITEMS);
+    await linked('unit', mixProfiles, mixProfiles.unitId, MIX_PROFILES);
+    await linked('unit', assumptionDefs, assumptionDefs.perUnitId, ASSUMPTIONS);
   }
+  if (lists.includes('discipline')) await linked('discipline', catalogItems, catalogItems.disciplineId, ITEMS);
   if (lists.includes('phase')) {
     // A venue window is tied to a phase by its label until venues get a true link.
     const vs = await db.select({ windows: venues.windows }).from(venues).where(and(eq(venues.programId, programId), isNull(venues.deletedAt)));
