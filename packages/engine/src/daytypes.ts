@@ -1,15 +1,31 @@
 // Day types and shifts for labor rates. A program can price labor differently
-// on some days (for example weekends and public holidays) and on night shifts.
-// Which days those are, and the uplifts used where a rate card gives no price,
-// are program data. With none set, every day prices at the base rate.
+// on some days (for example weekends and public holidays) and on some shifts
+// (for example nights). Which days and shifts those are, and the uplifts used
+// where a rate card gives no price, are program data. With none set, every day
+// prices at the base rate.
 
 /** The key of the base day type: every day no other day type claims. */
 export const BASE_DAY = '';
-/** The key of the overnight price on a rate. */
+/** The key of the overnight price on a rate, for programs that do not list their own shifts. */
 export const OVERNIGHT = 'overnight';
 
-export type Shift = 'Day' | 'Overnight';
+/**
+ * The shift a labor row works: the code of one of the program's shifts.
+ * Empty or 'Day' is the standard shift, which prices at the day's own price.
+ * 'Overnight' names the built-in overnight shift where the program lists none.
+ */
+export type Shift = string;
 export const SHIFTS: Shift[] = ['Day', 'Overnight'];
+
+/** A shift priced apart from the standard one. */
+export interface ShiftSetting {
+  /** Key used on rates and on labor rows. Not '' and not 'Day'. */
+  code: string;
+  name?: string;
+  /** Assumptions holding the uplift used where a rate has no price for this shift. */
+  clientUpliftId?: string;
+  supplierUpliftId?: string;
+}
 
 export interface DayType {
   /** Key used on rates, e.g. 'sun'. Not '' and not 'overnight'. */
@@ -34,16 +50,33 @@ export interface DayRateSettings {
   /** In order of precedence: a day takes the first type that covers it. */
   dayTypes: DayType[];
   holidays: Holiday[];
-  /** Uplift assumptions for the overnight shift, used where a rate has no overnight price. */
+  /**
+   * The shifts priced apart from the standard one. Left out, the program has
+   * the one built-in overnight shift, with the uplifts in `overnight`.
+   */
+  shifts?: ShiftSetting[];
+  /** Uplift assumptions for the built-in overnight shift, used where a rate has no overnight price. */
   overnight?: { clientUpliftId?: string; supplierUpliftId?: string };
+}
+
+/** The program's shifts apart from the standard one. */
+export function shiftsOf(s: DayRateSettings | undefined): ShiftSetting[] {
+  if (s?.shifts) return s.shifts;
+  return [{ code: OVERNIGHT, ...(s?.overnight?.clientUpliftId ? { clientUpliftId: s.overnight.clientUpliftId } : {}), ...(s?.overnight?.supplierUpliftId ? { supplierUpliftId: s.overnight.supplierUpliftId } : {}) }];
+}
+
+/** The price key of a row's shift, or '' for the standard shift. */
+export function shiftKey(shift: Shift | undefined): string {
+  if (!shift || shift === 'Day') return '';
+  return shift === 'Overnight' ? OVERNIGHT : shift;
 }
 
 /** Day types are set up: day-type pricing applies and the old per-row labor uplift is retired. */
 export const dayTypesActive = (s: DayRateSettings | undefined): s is DayRateSettings => !!s && s.dayTypes.length > 0;
 
-/** Every price key a rate can carry for a program: its day types and overnight. */
+/** Every price key a rate can carry for a program: its day types and its shifts. */
 export function priceKeys(s: DayRateSettings | undefined): string[] {
-  return [...(s?.dayTypes ?? []).map((d) => d.code), OVERNIGHT];
+  return [...(s?.dayTypes ?? []).map((d) => d.code), ...shiftsOf(s).map((x) => x.code)];
 }
 
 const weekdayOf = (iso: string) => new Date(`${iso}T00:00:00Z`).getUTCDay();
@@ -81,11 +114,12 @@ export function splitByDayType(total: number, daily: Record<string, number> | un
 
 /**
  * The price for one day type and shift. A day type with no price of its own
- * uses the base. An overnight shift takes the higher of the day's price and
- * the overnight price.
+ * uses the base. A shift other than the standard one takes the higher of the
+ * day's price and the shift's price.
  */
-export function priceFor(base: number, byKey: Record<string, number> | undefined, dayKey: string, shift: Shift | string | undefined): number {
+export function priceFor(base: number, byKey: Record<string, number> | undefined, dayKey: string, shift: Shift | undefined): number {
   const day = dayKey ? (byKey?.[dayKey] ?? base) : base;
-  if (shift !== 'Overnight') return day;
-  return Math.max(day, byKey?.[OVERNIGHT] ?? base);
+  const key = shiftKey(shift);
+  if (!key) return day;
+  return Math.max(day, byKey?.[key] ?? base);
 }

@@ -9,12 +9,13 @@ import { PGlite } from '@electric-sql/pglite';
 import { drizzle } from 'drizzle-orm/pglite';
 import { migrate } from 'drizzle-orm/pglite/migrator';
 import { describe, expect, it } from 'vitest';
-import { QUANTITY_TIERS, STARTER_BANDS, STARTER_ROLES } from '@rolling-forecast/domain';
+import { dayRatesProblem, QUANTITY_TIERS, STARTER_BANDS, STARTER_ROLES } from '@rolling-forecast/domain';
 import { readBands } from '../src/access.js';
 import { buildApp } from '../src/app.js';
 import type { Db } from '../src/db/client.js';
 import * as schema from '../src/db/schema.js';
 import { seedDemo } from '../src/db/seed.js';
+import { legacyPriceKeys, readDayPrices, readDaySettings } from '../src/rates/day-rates.js';
 import { FIXTURES, load, MIGRATIONS, migrationsUpTo, tableNames, type Fixture } from './upgrade/fixture.js';
 
 const journal = JSON.parse(readFileSync(join(MIGRATIONS, 'meta', '_journal.json'), 'utf8')) as { entries: { tag: string }[] };
@@ -265,6 +266,93 @@ describe('upgrading assumptions from before purposes and owners', () => {
       expect(defs.get('GONE')!.deleted_at).not.toBeNull();
       const many = (await client.query<{ version_no: number; status: string }>(`select version_no, status from assumptions where program_id = $1 and key = 'MANY' order by version_no`, [programId])).rows;
       expect(many).toEqual([{ version_no: 1, status: 'Superseded' }, { version_no: 2, status: 'Active' }, { version_no: 3, status: 'Proposed' }]);
+    } finally {
+      await client.close();
+    }
+  }, 60_000);
+});
+
+describe('upgrading day types from before they were records', () => {
+  it('gives each weekday to the first day type that covered it, links uplifts and prices, and keeps what a removed day type left behind', async () => {
+    const fixture = fixtures.at(-1)!;
+    const client = new PGlite();
+    const db = drizzle(client, { schema }) as unknown as Db;
+    const upTo = async (n: number) => {
+      const m = migrationsUpTo(n);
+      try {
+        await migrate(db as any, { migrationsFolder: m.folder });
+      } finally {
+        m.cleanup();
+      }
+    };
+    await upTo(fixture.migrations.length);
+    await load(client, fixture);
+    // The schema as it stood just before day types changed.
+    await upTo(journal.entries.findIndex((e) => e.tag === '0022_day_types'));
+    const programId = (fixture.tables.programs as { id: string }[])[0]!.id;
+    const one = async <T>(sql: string, params: unknown[] = [programId]) => (await client.query<T>(sql, params)).rows[0]!;
+    const def = await one<{ id: string }>(`insert into assumption_defs (program_id, key, description, purpose, value_type) values ($1, 'UP-SUN', 'Sunday uplift', 'Labor uplift', 'Percentage') returning id`);
+    await client.query(`insert into assumptions (program_id, def_id, key, version_no, status, value) values ($1, $2, 'UP-SUN', 1, 'Active', 0.5)`, [programId, def.id]);
+    await client.query(`update programs set day_rates = $2 where id = $1`, [
+      programId,
+      JSON.stringify({
+        dayTypes: [
+          { code: 'wknd', name: 'Weekend', weekdays: [6, 0], holidays: false },
+          // Sunday was already covered by Weekend, so this one never applied.
+          { code: 'sun', name: 'Sunday', weekdays: [0], holidays: false, clientUpliftId: 'UP-SUN' },
+          { code: 'hol', name: 'Holiday', weekdays: [], holidays: true, supplierUpliftId: 'UP-SUN' },
+          // The same name as the first, and a second claim on holidays.
+          { code: 'mon', name: 'weekend', weekdays: [1], holidays: true },
+        ],
+        holidays: [{ date: '2030-07-04', name: 'Midsummer' }, { date: '2030-12-25', name: '' }],
+        overnight: { clientUpliftId: 'UP-SUN' },
+      }),
+    ]);
+    const rate = await one<{ id: string }>(`select id from client_rates where program_id = $1 and deleted_at is null limit 1`);
+    await client.query(`update client_rates set day_prices = $2 where id = $1`, [rate.id, JSON.stringify({ wknd: 10, gone: 20, overnight: 30 })]);
+    const quote = await one<{ id: string }>(`select id from supplier_rates where program_id = $1 limit 1`);
+    await client.query(`update supplier_rates set day_prices = $2 where id = $1`, [quote.id, JSON.stringify({ hol: 5 })]);
+    const row = await one<{ id: string }>(`select id from quantity_rows where program_id = $1 and discipline = 'labor' limit 1`);
+    await client.query(`update quantity_rows set shift = 'Overnight' where id = $1`, [row.id]);
+    const count = async (table: string) => (await client.query<{ n: number }>(`select count(*)::int as n from ${table}`)).rows[0]!.n;
+    const before = { client_rates: await count('client_rates'), supplier_rates: await count('supplier_rates'), quantity_rows: await count('quantity_rows') };
+    try {
+      await migrate(db as any, { migrationsFolder: MIGRATIONS });
+      expect({ client_rates: await count('client_rates'), supplier_rates: await count('supplier_rates'), quantity_rows: await count('quantity_rows') }).toEqual(before);
+
+      const types = (await client.query<{ id: string; name: string; weekdays: number[]; holidays: boolean; retired: boolean; legacy_code: string; client_uplift_id: string | null; supplier_uplift_id: string | null }>(
+        `select id, name, weekdays, holidays, retired_at is not null as retired, legacy_code, client_uplift_id, supplier_uplift_id from day_types where program_id = $1 order by sort_order`,
+        [programId],
+      )).rows;
+      expect(types.map((t) => [t.name, t.weekdays, t.holidays, t.retired, t.legacy_code])).toEqual([
+        ['Weekend', [0, 6], false, false, 'wknd'],
+        ['Sunday', [], false, true, 'sun'],
+        ['Holiday', [], true, false, 'hol'],
+        ['weekend (mon)', [1], false, false, 'mon'],
+        ['gone (removed earlier)', [], false, true, 'gone'],
+      ]);
+      expect(types[1]!.client_uplift_id).toBe(def.id);
+      expect(types[2]!.supplier_uplift_id).toBe(def.id);
+      // The set that came through passes the rules the app now applies.
+      const settings = await readDaySettings(db, programId);
+      expect(dayRatesProblem(settings)).toBeNull();
+      expect(settings.holidays).toEqual([{ date: '2030-07-04', name: 'Midsummer' }, { date: '2030-12-25', name: '' }]);
+      expect(settings.shifts.map((x) => [x.name, x.standard, x.clientUpliftId ?? null])).toEqual([['Day', true, null], ['Overnight', false, 'UP-SUN']]);
+      const night = settings.shifts[1]!;
+      const id = (code: string) => types.find((t) => t.legacy_code === code)!.id;
+      // Every price is kept, each on its day type or shift.
+      const prices = await readDayPrices(db, programId);
+      expect(prices.client.get(rate.id)).toEqual({ [id('wknd')]: 10, [id('gone')]: 20, [night.id]: 30 });
+      expect(prices.supplier.get(quote.id)).toEqual({ [id('hol')]: 5 });
+      // Labor rows are on a shift; rows of other kinds have none.
+      expect((await one<{ shift_id: string }>(`select shift_id from quantity_rows where id = $1`, [row.id])).shift_id).toBe(night.id);
+      expect(await count(`quantity_rows where discipline = 'labor' and shift_id is null`)).toBe(0);
+      expect(await count(`quantity_rows where discipline <> 'labor' and shift_id is not null`)).toBe(0);
+      // Programs with no day types get their two shifts and nothing else.
+      expect(await count('shifts')).toBe(2 * (await count('programs')));
+      // A layout saved for the import still finds its columns by their old codes.
+      const legacy = await legacyPriceKeys(db, programId);
+      expect([legacy.get('wknd'), legacy.get('overnight')]).toEqual([id('wknd'), night.id]);
     } finally {
       await client.close();
     }

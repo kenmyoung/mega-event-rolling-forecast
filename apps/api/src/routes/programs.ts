@@ -25,6 +25,7 @@ import type { Db } from '../db/client.js';
 import { programMembers, programs, roleRights, roles, users } from '../db/schema.js';
 import { conflict, forbidden, notFound } from '../http.js';
 import { copyAssumptions } from '../assumptions.js';
+import { copyDaySettings, seedShifts } from '../rates/day-rates.js';
 import { copyLists, seedLists } from '../lists.js';
 
 type ProgramRow = typeof programs.$inferSelect;
@@ -124,6 +125,9 @@ export function programRoutes(app: FastifyInstance, db: Db) {
       else await seedLists(t, p!.id, user.id);
       // After the lists, so a per-unit finds its value in the new program.
       if (source && copy?.parts.includes('assumptions')) await copyAssumptions(t, source.id, p!.id, user.id);
+      // After the assumptions, so an uplift finds its assumption in the new program. Without a copy, the starter shifts.
+      if (source && copy?.parts.includes('dayTypes')) await copyDaySettings(t, source.id, p!.id, user.id);
+      await seedShifts(t, p!.id, user.id);
       return p!;
     });
     reply.status(201);

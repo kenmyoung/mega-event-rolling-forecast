@@ -15,9 +15,8 @@ import {
 } from '@rolling-forecast/domain';
 import type { Assumption } from '@rolling-forecast/engine';
 import type { Db } from './db/client.js';
-import { assumptionDefs, assumptions, catalogItems, expenseRows, forecastLines, programMembers, programs, referenceItems, teamOneTimeRules, teamPositions, users } from './db/schema.js';
+import { assumptionDefs, assumptions, catalogItems, dayTypes, expenseRows, forecastLines, programMembers, referenceItems, shifts, teamOneTimeRules, teamPositions, users } from './db/schema.js';
 import { HttpError } from './http.js';
-import { parseDayRates } from './rates/day-rates.js';
 
 const badRequest = (msg: string) => new HttpError(400, msg);
 
@@ -28,23 +27,27 @@ export type AssumptionVersionRow = typeof assumptions.$inferSelect;
 export const SALARY_BASIS = 'Salary %';
 export const oneTimeUse = (basis: string): AssumptionUse => (basis === SALARY_BASIS ? 'oneTimeSalary' : 'oneTimePerPerson');
 
-/** Every key a program's day types and overnight shift name as an uplift, repeats included. */
-export function upliftKeys(dayRates: unknown): string[] {
-  const s = parseDayRates(dayRates);
-  return [...s.dayTypes.flatMap((d) => [d.clientUpliftId, d.supplierUpliftId]), s.overnight?.clientUpliftId, s.overnight?.supplierUpliftId].filter((k): k is string => !!k);
+/** Every key a program's day types and shifts name as an uplift, repeats included. These are links: the key comes from the assumption they point at. */
+export async function upliftKeys(db: Db, programId: string): Promise<string[]> {
+  const [types, shiftRows, defs] = await Promise.all([
+    db.select({ client: dayTypes.clientUpliftId, supplier: dayTypes.supplierUpliftId }).from(dayTypes).where(and(eq(dayTypes.programId, programId), isNull(dayTypes.deletedAt))),
+    db.select({ client: shifts.clientUpliftId, supplier: shifts.supplierUpliftId }).from(shifts).where(and(eq(shifts.programId, programId), isNull(shifts.deletedAt))),
+    db.select({ id: assumptionDefs.id, key: assumptionDefs.key }).from(assumptionDefs).where(eq(assumptionDefs.programId, programId)),
+  ]);
+  const keyOf = new Map(defs.map((d) => [d.id, d.key]));
+  return [...types, ...shiftRows].flatMap((r) => [r.client, r.supplier]).map((id) => (id ? keyOf.get(id) : undefined)).filter((k): k is string => !!k);
 }
 
 /** What uses each assumption, by the field that picks it. */
 export async function assumptionUsage(db: Db, programId: string): Promise<(key: string) => AssumptionUseCounts> {
-  const [lineRefs, itemRefs, positionRefs, ruleRefs, costRefs, program] = await Promise.all([
+  const [lineRefs, itemRefs, positionRefs, ruleRefs, costRefs, uplifts] = await Promise.all([
     db.select({ rev: forecastLines.revenueAssumptionKey, margin: forecastLines.marginAssumptionKey }).from(forecastLines).where(and(eq(forecastLines.programId, programId), isNull(forecastLines.deletedAt))),
     db.select({ key: catalogItems.fallbackMarginKey }).from(catalogItems).where(and(eq(catalogItems.programId, programId), isNull(catalogItems.deletedAt))),
     db.select({ benefits: teamPositions.benefitsAssumptionKey, bonus: teamPositions.bonusAssumptionKey }).from(teamPositions).where(and(eq(teamPositions.programId, programId), isNull(teamPositions.deletedAt))),
     db.select({ key: teamOneTimeRules.assumptionKey, basis: teamOneTimeRules.basis }).from(teamOneTimeRules).where(and(eq(teamOneTimeRules.programId, programId), isNull(teamOneTimeRules.deletedAt))),
     db.select({ key: expenseRows.unitCostAssumptionKey }).from(expenseRows).where(and(eq(expenseRows.programId, programId), isNull(expenseRows.deletedAt))),
-    db.select({ dayRates: programs.dayRates }).from(programs).where(eq(programs.id, programId)),
+    upliftKeys(db, programId),
   ]);
-  const uplifts = upliftKeys(program[0]?.dayRates);
   return (key) => ({
     lineRevenue: lineRefs.filter((l) => l.rev === key).length,
     lineMargin: lineRefs.filter((l) => l.margin === key).length,

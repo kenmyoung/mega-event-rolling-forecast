@@ -68,7 +68,7 @@ units for equipment). Print rows keep a single quantity.
   program with no day types the charge is the crew-days, so the chart marks a changed labor total
   in amber and does not save it. Equipment keeps its unit check. To change a charge, start a new plan version.
 - **Day types.** Holidays from Program setup › Day types are marked on the calendar (the tooltip
-  names the holiday and the day type that prices it). Labor rows marked Overnight say so.
+  names the holiday and the day type that prices it). Labor rows on a shift other than the standard one name it.
 - API: `PUT /programs/:id/venues/:venueId/plan/rows/:rowId/days` with `{ daily: { "YYYY-MM-DD": n },
   version }`. Rows in the plan carry `byDay`, `spreadAssumed` and `chargedOnPeak`. The forecast line
   API refuses crew, units or days changes on a row planned by day.

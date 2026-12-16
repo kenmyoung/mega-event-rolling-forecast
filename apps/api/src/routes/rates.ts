@@ -8,6 +8,7 @@ import { and, asc, desc, eq, inArray, isNull, max, sql } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import {
   can,
+  dayRatesProblem,
   catalogItemCreateSchema,
   catalogItemUpdateSchema,
   clientRateAdoptSchema,
@@ -24,14 +25,14 @@ import {
   type RentalTermsInput,
 } from '@rolling-forecast/domain';
 import { SUPPLIER_TIERS, type ResolvedItem, type ResolvedMix } from '@rolling-forecast/engine';
-import { checkAssumptionPick, checkAssumptionPicks, upliftKeys } from '../assumptions.js';
+import { checkAssumptionPick } from '../assumptions.js';
 import { audit, businessFields } from '../audit.js';
 import { principalFor } from '../auth.js';
 import type { Db } from '../db/client.js';
 import { catalogItems, clientRates, mixComponents, mixProfiles, programs, quantityRows, rateChanges, recipes, supplierRates, suppliers, teamPositions } from '../db/schema.js';
 import { conflict, forbidden, HttpError, notFound } from '../http.js';
 import { resolveProgramRates } from '../rates/book.js';
-import { parseDayRates } from '../rates/day-rates.js';
+import { checkDayPrices, insertDayPrices, laborItems, priceKinds, readDayPrices, readDaySettings, replaceDayPrices, repricedRows, saveDaySettings, type DayPrices } from '../rates/day-rates.js';
 
 type ItemRow = typeof catalogItems.$inferSelect;
 type ClientRateRow = typeof clientRates.$inferSelect;
@@ -43,11 +44,12 @@ function requireCap(who: Principal, cap: Parameters<typeof can>[1]) {
   if (!can(who, cap)) throw forbidden();
 }
 
-const rateVersion = (r: ClientRateRow | undefined) =>
-  r ? { id: r.id, version: r.versionNo, agreement: r.agreement, rate: Number(r.rate), dayPrices: (r.dayPrices ?? {}) as Record<string, number>, rental: (r.rental ?? {}) as RentalTermsInput } : null;
+type DayPriceMap = Map<string, DayPrices>;
+const rateVersion = (r: ClientRateRow | undefined, days: DayPriceMap) =>
+  r ? { id: r.id, version: r.versionNo, agreement: r.agreement, rate: Number(r.rate), dayPrices: days.get(r.id) ?? {}, rental: (r.rental ?? {}) as RentalTermsInput } : null;
 
 /** Catalog row at client rates: the only shape venue roles ever receive. */
-function clientView(item: ItemRow, resolved: ResolvedItem | undefined, active?: ClientRateRow, proposed?: ClientRateRow) {
+function clientView(item: ItemRow, resolved: ResolvedItem | undefined, days: DayPriceMap, active?: ClientRateRow, proposed?: ClientRateRow) {
   return {
     id: item.id,
     code: item.code,
@@ -63,17 +65,17 @@ function clientView(item: ItemRow, resolved: ResolvedItem | undefined, active?: 
     /** The client rate in force for the requested set (Active, or Proposed in preview). */
     clientRate: resolved?.clientRate ?? 0,
     clientAgreement: resolved?.clientAgreement ?? 'None',
-    /** Client prices by day type or overnight, where they differ from the base (card price or program uplift). */
+    /** Client prices by day type or shift id, where they differ from the base (card price or program uplift). */
     clientDay: resolved?.clientDay ?? {},
-    active: rateVersion(active),
-    proposed: rateVersion(proposed),
+    active: rateVersion(active, days),
+    proposed: rateVersion(proposed, days),
   };
 }
 
 /** Adds internal cost fields for roles that can see costs. */
-function costView(item: ItemRow, resolved: ResolvedItem | undefined, active?: ClientRateRow, proposed?: ClientRateRow) {
+function costView(item: ItemRow, resolved: ResolvedItem | undefined, days: DayPriceMap, active?: ClientRateRow, proposed?: ClientRateRow) {
   return {
-    ...clientView(item, resolved, active, proposed),
+    ...clientView(item, resolved, days, active, proposed),
     fallbackMarginKey: item.fallbackMarginKey,
     fallbackMargin: resolved?.fallbackMargin ?? 0,
     supplierRate: resolved?.supplierRate ?? 0,
@@ -104,38 +106,53 @@ function mixView(m: typeof mixProfiles.$inferSelect, comps: { itemId: string; co
 }
 
 export function rateRoutes(app: FastifyInstance, db: Db) {
-  // ---------------------------------------------------------------- day types and holidays
+  // ---------------------------------------------------------------- day types, holidays and shifts
 
-  /** The program's labor day types (in order of precedence), holidays and uplift assumptions. Everyone can read them. */
+  /** The program's labor day types, holidays and shifts. Everyone can read them. */
   app.get('/programs/:programId/day-rates', async (req) => {
     const { programId } = req.params as { programId: string };
     const who = await principalFor(db, req, programId);
-    const [p] = await db.select({ dayRates: programs.dayRates, version: programs.version }).from(programs).where(eq(programs.id, programId));
+    const [p] = await db.select({ version: programs.version }).from(programs).where(eq(programs.id, programId));
     if (!p) throw notFound('Program not found');
-    return { dayRates: parseDayRates(p.dayRates), version: p.version, canEdit: can(who, 'catalog.manage') };
+    return { dayRates: await readDaySettings(db, programId), version: p.version, canEdit: can(who, 'catalog.manage') };
   });
 
+  /** How many labor rows a set of day types and holidays would price differently, before it is saved. */
+  app.post('/programs/:programId/day-rates/preview', async (req) => {
+    const { programId } = req.params as { programId: string };
+    const who = await principalFor(db, req, programId);
+    requireCap(who, 'catalog.manage');
+    const { dayRates } = dayRatesUpdateSchema.pick({ dayRates: true }).parse(req.body);
+    const problem = dayRatesProblem(dayRates);
+    if (problem) throw badRequest(problem);
+    return repricedRows(db, programId, dayRates);
+  });
+
+  /** Saves the whole set. The program's version guards against two people saving over each other. */
   app.put('/programs/:programId/day-rates', async (req) => {
     const { programId } = req.params as { programId: string };
     const who = await principalFor(db, req, programId);
     requireCap(who, 'catalog.manage');
     const { dayRates, version } = dayRatesUpdateSchema.parse(req.body);
-    // An uplift names a live assumption whose purpose is Labor uplift. One already in place can stay as it is.
-    const [stored] = await db.select({ dayRates: programs.dayRates }).from(programs).where(eq(programs.id, programId));
-    const inPlace = new Set(upliftKeys(stored?.dayRates));
-    await checkAssumptionPicks(db, programId, upliftKeys(dayRates).filter((k) => !inPlace.has(k)).map((key) => ({ key, use: 'uplift' as const })));
     const tidy = { ...dayRates, holidays: [...dayRates.holidays].sort((a, b) => a.date.localeCompare(b.date)) };
     return db.transaction(async (tx) => {
-      const [before] = await tx.select({ dayRates: programs.dayRates }).from(programs).where(eq(programs.id, programId));
+      const t = tx as Db;
       const [after] = await tx
         .update(programs)
-        .set({ dayRates: tidy, version: sql`${programs.version} + 1`, updatedAt: new Date(), updatedBy: who.userId })
+        .set({ version: sql`${programs.version} + 1`, updatedAt: new Date(), updatedBy: who.userId })
         .where(and(eq(programs.id, programId), eq(programs.version, version), isNull(programs.deletedAt)))
         .returning();
       if (!after) throw stale('program');
-      await audit(tx as Db, { programId, actorId: who.userId, entity: 'program', entityId: programId, action: 'update', before: { dayRates: before?.dayRates }, after: { dayRates: after.dayRates } });
+      // The client signed off a charge for each labor row on a signed-off venue plan: a change that reprices one waits until that plan is reopened.
+      const moved = await repricedRows(t, programId, tidy);
+      if (moved.signedOff) {
+        throw conflict(
+          `This would reprice ${moved.signedOff} labor ${moved.signedOff === 1 ? 'row' : 'rows'} on venue plans the client has signed off. Reopen those plans first, or leave their days as they are.`,
+        );
+      }
+      await saveDaySettings(t, programId, who.userId, tidy);
       // Day types replace the old per-row labor uplift: clear it, with each change in the audit trail.
-      if (tidy.dayTypes.length) {
+      if (tidy.dayTypes.some((d) => !d.retired)) {
         const uplifted = await tx
           .select()
           .from(quantityRows)
@@ -146,10 +163,10 @@ export function rateRoutes(app: FastifyInstance, db: Db) {
             .set({ uplift: '0', note: [r.note, `Uplift ${+(Number(r.uplift) * 100).toFixed(2)}% retired: day types now price this row.`].filter(Boolean).join(' ').slice(0, 500), version: sql`${quantityRows.version} + 1`, updatedAt: new Date(), updatedBy: who.userId })
             .where(eq(quantityRows.id, r.id))
             .returning();
-          await audit(tx as Db, { programId, actorId: who.userId, entity: 'quantity_row', entityId: r.id, action: 'update', before: businessFields(r), after: businessFields(cleared!) });
+          await audit(t, { programId, actorId: who.userId, entity: 'quantity_row', entityId: r.id, action: 'update', before: businessFields(r), after: businessFields(cleared!) });
         }
       }
-      return { dayRates: parseDayRates(after.dayRates), version: after.version, canEdit: true };
+      return { dayRates: await readDaySettings(t, programId), version: after.version, canEdit: true };
     });
   });
 
@@ -160,7 +177,7 @@ export function rateRoutes(app: FastifyInstance, db: Db) {
     const { programId } = req.params as { programId: string };
     const who = await principalFor(db, req, programId);
     const { set } = req.query as { set?: string };
-    const { book, rows } = await resolveProgramRates(db, programId, set === 'preview' ? 'preview' : 'active');
+    const { book, rows, dayPrices } = await resolveProgramRates(db, programId, set === 'preview' ? 'preview' : 'active');
     const seesCosts = can(who, 'costs.view');
     const active = new Map(rows.clientRates.filter((r) => r.lifecycle === 'Active').map((r) => [r.itemId, r]));
     const proposed = new Map(rows.clientRates.filter((r) => r.lifecycle === 'Proposed').map((r) => [r.itemId, r]));
@@ -168,7 +185,7 @@ export function rateRoutes(app: FastifyInstance, db: Db) {
       // Cost-only components are internal: venue roles never see them.
       .filter((i) => seesCosts || i.side !== 'Cost')
       .sort((a, b) => a.code.localeCompare(b.code))
-      .map((i) => (seesCosts ? costView : clientView)(i, book.items.get(i.code), active.get(i.id), proposed.get(i.id)));
+      .map((i) => (seesCosts ? costView : clientView)(i, book.items.get(i.code), dayPrices.client, active.get(i.id), proposed.get(i.id)));
   });
 
   app.post('/programs/:programId/catalog', async (req, reply) => {
@@ -223,8 +240,11 @@ export function rateRoutes(app: FastifyInstance, db: Db) {
     const who = await principalFor(db, req, programId);
     const item = await liveItem(db, programId, itemId);
     if (item.side === 'Cost' && !can(who, 'costs.view')) throw notFound('Item not found');
-    const rows = await db.select().from(clientRates).where(and(eq(clientRates.itemId, itemId), isNull(clientRates.deletedAt))).orderBy(desc(clientRates.versionNo));
-    return rows.map((r) => ({ id: r.id, version: r.versionNo, lifecycle: r.lifecycle, agreement: r.agreement, rate: Number(r.rate), dayPrices: r.dayPrices ?? {}, rental: r.rental ?? {}, changeId: r.changeId, createdAt: r.createdAt, createdBy: r.createdBy }));
+    const [rows, days] = await Promise.all([
+      db.select().from(clientRates).where(and(eq(clientRates.itemId, itemId), isNull(clientRates.deletedAt))).orderBy(desc(clientRates.versionNo)),
+      readDayPrices(db, programId),
+    ]);
+    return rows.map((r) => ({ id: r.id, version: r.versionNo, lifecycle: r.lifecycle, agreement: r.agreement, rate: Number(r.rate), dayPrices: days.client.get(r.id) ?? {}, rental: r.rental ?? {}, changeId: r.changeId, createdAt: r.createdAt, createdBy: r.createdBy }));
   });
 
   /** Proposes new client rates. An open proposal for the same item is superseded by the new one. */
@@ -244,10 +264,21 @@ export function rateRoutes(app: FastifyInstance, db: Db) {
       const next = await nextVersions(t, ids);
       // A proposal without day prices keeps the item's current ones.
       const current = await t
-        .select({ itemId: clientRates.itemId, dayPrices: clientRates.dayPrices, rental: clientRates.rental })
+        .select({ id: clientRates.id, itemId: clientRates.itemId, rental: clientRates.rental })
         .from(clientRates)
         .where(and(inArray(clientRates.itemId, ids), eq(clientRates.lifecycle, 'Active'), isNull(clientRates.deletedAt)));
-      const currentDays = new Map(current.map((c) => [c.itemId, c.dayPrices ?? {}]));
+      const [stored, kinds] = await Promise.all([readDayPrices(t, programId), priceKinds(t, programId)]);
+      const currentDays = new Map(current.map((c) => [c.itemId, stored.client.get(c.id) ?? {}]));
+      const pricing = new Map(catalog.map((i) => [i.id, i.pricing]));
+      const daysFor = (i: (typeof items)[number]) => i.dayPrices ?? currentDays.get(i.itemId) ?? {};
+      // Prices the item's rate in use or its open proposal already holds can be carried as they are, even for a retired day type.
+      const open = await t
+        .select({ id: clientRates.id, itemId: clientRates.itemId })
+        .from(clientRates)
+        .where(and(inArray(clientRates.itemId, ids), eq(clientRates.lifecycle, 'Proposed'), isNull(clientRates.deletedAt)));
+      const held = new Map<string, DayPrices[]>();
+      for (const r of [...current, ...open]) held.set(r.itemId, [...(held.get(r.itemId) ?? []), stored.client.get(r.id) ?? {}]);
+      for (const i of items) checkDayPrices(kinds, i.dayPrices, { labor: pricing.get(i.itemId) === 'Labor', item: code.get(i.itemId) ?? 'Item', current: held.get(i.itemId) });
       const currentRental = new Map(current.map((c) => [c.itemId, c.rental ?? {}]));
       const replaced = await t
         .update(clientRates)
@@ -257,12 +288,14 @@ export function rateRoutes(app: FastifyInstance, db: Db) {
       const change = await recordChange(t, who, programId, 'propose', note, items.length);
       const created = await t
         .insert(clientRates)
-        .values(items.map((i) => ({ programId, itemId: i.itemId, versionNo: next(i.itemId), lifecycle: 'Proposed', agreement: i.agreement ?? 'Draft', rate: String(i.rate), dayPrices: i.dayPrices ?? currentDays.get(i.itemId) ?? {}, rental: i.rental ?? currentRental.get(i.itemId) ?? {}, changeId: change.id, createdBy: who.userId, updatedBy: who.userId })))
+        .values(items.map((i) => ({ programId, itemId: i.itemId, versionNo: next(i.itemId), lifecycle: 'Proposed', agreement: i.agreement ?? 'Draft', rate: String(i.rate), rental: i.rental ?? currentRental.get(i.itemId) ?? {}, changeId: change.id, createdBy: who.userId, updatedBy: who.userId })))
         .returning();
+      const proposedDays = new Map(items.map((i) => [i.itemId, daysFor(i)]));
+      await insertDayPrices(t, programId, 'client', kinds, created.map((r) => ({ id: r.id, dayPrices: proposedDays.get(r.itemId) })));
       await audit(t, {
         programId, actorId: who.userId, entity: 'rate_change', entityId: change.id, action: 'create',
         before: { proposals: replaced.map((r) => ({ item: code.get(r.itemId), version: r.versionNo, rate: Number(r.rate) })) },
-        after: { kind: 'propose', note, proposals: created.map((r) => ({ item: code.get(r.itemId), version: r.versionNo, rate: Number(r.rate), dayPrices: r.dayPrices, rental: r.rental })) },
+        after: { kind: 'propose', note, proposals: created.map((r) => ({ item: code.get(r.itemId), version: r.versionNo, rate: Number(r.rate), dayPrices: proposedDays.get(r.itemId) ?? {}, rental: r.rental })) },
       });
       return { changeId: change.id, proposed: created.length, replaced: replaced.length };
     });
@@ -334,8 +367,12 @@ export function rateRoutes(app: FastifyInstance, db: Db) {
         .where(inArray(clientRates.id, toChange.map((r) => r.id)));
       const created = await t
         .insert(clientRates)
-        .values(toChange.map((r) => ({ programId, itemId: r.itemId, versionNo: next(r.itemId), lifecycle: 'Active', agreement, rate: r.rate, dayPrices: r.dayPrices ?? {}, rental: r.rental ?? {}, changeId: change.id, createdBy: who.userId, updatedBy: who.userId })))
+        .values(toChange.map((r) => ({ programId, itemId: r.itemId, versionNo: next(r.itemId), lifecycle: 'Active', agreement, rate: r.rate, rental: r.rental ?? {}, changeId: change.id, createdBy: who.userId, updatedBy: who.userId })))
         .returning();
+      // The new version carries the same day prices as the one it replaces.
+      const [stored, kinds] = await Promise.all([readDayPrices(t, programId), priceKinds(t, programId)]);
+      const carried = new Map(toChange.map((r) => [r.itemId, stored.client.get(r.id)]));
+      await insertDayPrices(t, programId, 'client', kinds, created.map((r) => ({ id: r.id, dayPrices: carried.get(r.itemId) })));
       await audit(t, {
         programId, actorId: who.userId, entity: 'rate_change', entityId: change.id, action: 'create',
         before: { active: toChange.map((r) => ({ item: code.get(r.itemId), version: r.versionNo, agreement: r.agreement })) },
@@ -375,16 +412,19 @@ export function rateRoutes(app: FastifyInstance, db: Db) {
   app.get('/programs/:programId/supplier-rates', async (req) => {
     const { programId } = req.params as { programId: string };
     requireCap(await principalFor(db, req, programId), 'costs.view');
-    const rows = await db
-      .select({ r: supplierRates, supplier: suppliers.name, itemCode: catalogItems.code })
-      .from(supplierRates)
-      .innerJoin(suppliers, eq(suppliers.id, supplierRates.supplierId))
-      .innerJoin(catalogItems, eq(catalogItems.id, supplierRates.itemId))
-      .where(and(eq(supplierRates.programId, programId), isNull(supplierRates.deletedAt)))
-      .orderBy(asc(catalogItems.code), asc(suppliers.name));
+    const [rows, days] = await Promise.all([
+      db
+        .select({ r: supplierRates, supplier: suppliers.name, itemCode: catalogItems.code })
+        .from(supplierRates)
+        .innerJoin(suppliers, eq(suppliers.id, supplierRates.supplierId))
+        .innerJoin(catalogItems, eq(catalogItems.id, supplierRates.itemId))
+        .where(and(eq(supplierRates.programId, programId), isNull(supplierRates.deletedAt)))
+        .orderBy(asc(catalogItems.code), asc(suppliers.name)),
+      readDayPrices(db, programId),
+    ]);
     return rows.map(({ r, supplier, itemCode }) => ({
       id: r.id, supplierId: r.supplierId, supplier, itemId: r.itemId, itemCode, status: r.status,
-      rate: Number(r.rate), share: Number(r.share), dayPrices: (r.dayPrices ?? {}) as Record<string, number>, rental: (r.rental ?? {}) as RentalTermsInput, reference: r.reference, version: r.version,
+      rate: Number(r.rate), share: Number(r.share), dayPrices: days.supplier.get(r.id) ?? {}, rental: (r.rental ?? {}) as RentalTermsInput, reference: r.reference, version: r.version,
     }));
   });
 
@@ -392,10 +432,17 @@ export function rateRoutes(app: FastifyInstance, db: Db) {
     const { programId } = req.params as { programId: string };
     const who = await principalFor(db, req, programId);
     requireCap(who, 'catalog.manage');
-    const body = supplierRateCreateSchema.parse(req.body);
-    await liveItem(db, programId, body.itemId);
+    const { dayPrices, ...body } = supplierRateCreateSchema.parse(req.body);
+    const item = await liveItem(db, programId, body.itemId);
     await liveRow(db, suppliers, programId, body.supplierId, 'Supplier');
-    const row = await createAudited(db, who, programId, 'supplier_rate', supplierRates, { ...body, rate: String(body.rate), share: String(body.share) });
+    const kinds = await priceKinds(db, programId);
+    checkDayPrices(kinds, dayPrices, { labor: item.pricing === 'Labor', item: item.code });
+    const row = await db.transaction(async (tx) => {
+      const [made] = await tx.insert(supplierRates).values({ ...body, rate: String(body.rate), share: String(body.share), programId, createdBy: who.userId, updatedBy: who.userId }).returning();
+      await insertDayPrices(tx as Db, programId, 'supplier', kinds, [{ id: made!.id, dayPrices }]);
+      await audit(tx as Db, { programId, actorId: who.userId, entity: 'supplier_rate', entityId: made!.id, action: 'create', after: { ...businessFields(made!), dayPrices } });
+      return made!;
+    });
     reply.status(201);
     return { id: row.id, version: row.version };
   });
@@ -404,17 +451,25 @@ export function rateRoutes(app: FastifyInstance, db: Db) {
     const { programId, rateId } = req.params as { programId: string; rateId: string };
     const who = await principalFor(db, req, programId);
     requireCap(who, 'catalog.manage');
-    const { version, rate, share, ...rest } = supplierRateUpdateSchema.parse(req.body);
+    const { version, rate, share, dayPrices, ...rest } = supplierRateUpdateSchema.parse(req.body);
     const changes = { ...rest, ...(rate !== undefined && { rate: String(rate) }), ...(share !== undefined && { share: String(share) }) };
     return db.transaction(async (tx) => {
       const before = await liveRow(tx as Db, supplierRates, programId, rateId, 'Supplier rate');
+      const [stored, kinds] = await Promise.all([readDayPrices(tx as Db, programId), priceKinds(tx as Db, programId)]);
+      const daysBefore = stored.supplier.get(rateId) ?? {};
+      if (dayPrices !== undefined) {
+        const itemId = (before as typeof supplierRates.$inferSelect).itemId;
+        const item = (await laborItems(tx as Db, programId, [itemId])).get(itemId);
+        checkDayPrices(kinds, dayPrices, { labor: !!item?.labor, item: item?.code ?? 'Item', current: daysBefore });
+      }
       const [after] = await tx
         .update(supplierRates)
         .set({ ...changes, version: sql`${supplierRates.version} + 1`, updatedAt: new Date(), updatedBy: who.userId })
         .where(and(eq(supplierRates.id, rateId), eq(supplierRates.version, version)))
         .returning();
       if (!after) throw stale('supplier rate');
-      await audit(tx as Db, { programId, actorId: who.userId, entity: 'supplier_rate', entityId: rateId, action: 'update', before: businessFields(before), after: businessFields(after) });
+      if (dayPrices !== undefined) await replaceDayPrices(tx as Db, programId, kinds, rateId, dayPrices);
+      await audit(tx as Db, { programId, actorId: who.userId, entity: 'supplier_rate', entityId: rateId, action: 'update', before: { ...businessFields(before), dayPrices: daysBefore }, after: { ...businessFields(after), dayPrices: dayPrices ?? daysBefore } });
       return { id: after.id, version: after.version };
     });
   });

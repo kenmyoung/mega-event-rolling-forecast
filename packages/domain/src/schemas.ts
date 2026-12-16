@@ -116,7 +116,7 @@ export const userCreateSchema = z.object({
 });
 
 /** Parts of an existing program's setup a new program can start from. */
-export const PROGRAM_COPY_PARTS = ['roles', 'bands', 'lists', 'assumptions'] as const;
+export const PROGRAM_COPY_PARTS = ['roles', 'bands', 'lists', 'assumptions', 'dayTypes'] as const;
 export const programCopySchema = z.object({
   programId: z.string().uuid(),
   parts: z.array(z.enum(PROGRAM_COPY_PARTS)).min(1),
@@ -129,50 +129,104 @@ const money = z.number().finite().min(0);
 const share = z.number().min(0).max(1);
 const note = z.string().trim().max(1000).default('');
 
-// ---- Day types, holidays and labor day prices ----
+// ---- Day types, holidays, shifts and labor day prices ----
 
-/** The price key for the overnight shift on a rate. */
-export const OVERNIGHT_KEY = 'overnight';
-export const SHIFTS = ['Day', 'Overnight'] as const;
-const assumptionKey = z.string().trim().max(64).optional();
-const dayTypeCode = z
-  .string()
-  .trim()
-  .min(1)
-  .max(20)
-  .regex(/^[a-z0-9][a-z0-9-]*$/, 'Use lower-case letters, digits and dashes')
-  .refine((c) => c !== OVERNIGHT_KEY, 'That code is kept for the overnight shift');
+/** A weekday belongs to one day type at most and one day type covers holidays, so there can be this many. */
+export const DAY_TYPE_MAX = 8;
+export const SHIFT_MAX = 12;
+/** The shifts a new program starts with. The first is the standard shift, which prices at the day's own price. */
+export const STARTER_SHIFTS = ['Day', 'Overnight'] as const;
+
+const upliftKey = z.string().trim().max(64).optional();
+const recordId = z.string().uuid().optional();
+const dayName = z.string().trim().min(1).max(60);
 
 /**
- * Labor day types (in order of precedence), the program's holiday list and the
- * uplift assumptions used where a rate has no price for a day type or shift.
+ * A program's labor day types, holiday list and shifts as they are edited:
+ * one whole set, saved together. A day type or shift with an id is an
+ * existing one; one without is new; one left out is removed.
+ * The uplift fields hold the key of a Labor uplift assumption.
  */
-export const dayRatesSchema = z
-  .object({
-    dayTypes: z
-      .array(
-        z.object({
-          code: dayTypeCode,
-          name: z.string().trim().min(1).max(60),
-          weekdays: z.array(z.number().int().min(0).max(6)).max(7).default([]),
-          holidays: z.boolean().default(false),
-          clientUpliftId: assumptionKey,
-          supplierUpliftId: assumptionKey,
-        }),
-      )
-      .max(10)
-      .default([]),
-    holidays: z.array(z.object({ date: isoDate, name: z.string().trim().max(100).default('') })).max(500).default([]),
-    overnight: z.object({ clientUpliftId: assumptionKey, supplierUpliftId: assumptionKey }).default({}),
-  })
-  .refine((s) => new Set(s.dayTypes.map((d) => d.code)).size === s.dayTypes.length, { message: 'Each day type needs its own code', path: ['dayTypes'] })
-  .refine((s) => new Set(s.holidays.map((h) => h.date)).size === s.holidays.length, { message: 'A date is listed twice', path: ['holidays'] })
-  .refine((s) => s.dayTypes.every((d) => d.holidays || d.weekdays.length > 0), { message: 'Each day type needs days of the week or the holiday list', path: ['dayTypes'] });
+export const dayRatesSchema = z.object({
+  dayTypes: z
+    .array(
+      z.object({
+        id: recordId,
+        name: dayName,
+        weekdays: z.array(z.number().int().min(0).max(6)).max(7).default([]),
+        holidays: z.boolean().default(false),
+        clientUpliftId: upliftKey,
+        supplierUpliftId: upliftKey,
+        retired: z.boolean().default(false),
+      }),
+    )
+    .max(60)
+    .default([]),
+  holidays: z.array(z.object({ date: isoDate, name: z.string().trim().max(100).default('') })).max(500).default([]),
+  shifts: z
+    .array(z.object({ id: recordId, name: dayName, clientUpliftId: upliftKey, supplierUpliftId: upliftKey, retired: z.boolean().default(false) }))
+    .max(60)
+    .default([]),
+});
 export type DayRatesInput = z.infer<typeof dayRatesSchema>;
 export const dayRatesUpdateSchema = z.object({ dayRates: dayRatesSchema, version: z.number().int() });
 
-/** Prices by day type code or 'overnight'. */
-export const dayPricesSchema = z.record(z.string().trim().min(1).max(20), money).refine((r) => Object.keys(r).length <= 20, 'Too many day prices');
+const WEEKDAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'] as const;
+const sameName = (v: string) => v.trim().toLowerCase();
+
+interface DayTypeLike {
+  name: string;
+  weekdays: readonly number[];
+  holidays: boolean;
+  retired?: boolean;
+}
+
+/**
+ * The first thing wrong with a set of day types, holidays and shifts, or null.
+ * A day of the week belongs to one day type at most and one day type at most
+ * covers holidays, so no order is needed: a holiday always wins over its weekday.
+ * Retired day types cover nothing and are left out of those checks.
+ */
+export function dayRatesProblem(s: { dayTypes: readonly DayTypeLike[]; holidays: readonly { date: string }[]; shifts?: readonly { name: string; retired?: boolean }[] }): string | null {
+  const names = new Set<string>();
+  for (const t of s.dayTypes) {
+    if (!t.name.trim()) return 'Every day type needs a name';
+    if (names.has(sameName(t.name))) return `Two day types are named ${t.name.trim()}`;
+    names.add(sameName(t.name));
+  }
+  const live = s.dayTypes.filter((t) => !t.retired);
+  if (live.length > DAY_TYPE_MAX) return `A program can have up to ${DAY_TYPE_MAX} day types`;
+  const taken = new Map<number, string>();
+  let holidays = '';
+  for (const t of live) {
+    if (!t.weekdays.length && !t.holidays) return `${t.name} covers no days`;
+    for (const d of t.weekdays) {
+      if (taken.has(d) && taken.get(d) !== t.name) return `${WEEKDAY_NAMES[d]} is covered by both ${taken.get(d)} and ${t.name}`;
+      taken.set(d, t.name);
+    }
+    if (t.holidays) {
+      if (holidays) return `Holidays are covered by both ${holidays} and ${t.name}`;
+      holidays = t.name;
+    }
+  }
+  if (new Set(s.holidays.map((h) => h.date)).size !== s.holidays.length) return 'A holiday date is listed twice';
+  const shiftNames = new Set<string>();
+  for (const x of s.shifts ?? []) {
+    if (!x.name.trim()) return 'Every shift needs a name';
+    if (shiftNames.has(sameName(x.name))) return `Two shifts are named ${x.name.trim()}`;
+    shiftNames.add(sameName(x.name));
+  }
+  if ((s.shifts ?? []).filter((x) => !x.retired).length > SHIFT_MAX) return `A program can have up to ${SHIFT_MAX} shifts`;
+  return null;
+}
+
+/** Day types in the order the calculation reads them: the one that covers holidays first, so a holiday wins over its weekday. */
+export function holidaysFirst<T extends { holidays: boolean }>(dayTypes: readonly T[]): T[] {
+  return [...dayTypes.filter((t) => t.holidays), ...dayTypes.filter((t) => !t.holidays)];
+}
+
+/** Prices by the id of a day type or of a shift. */
+export const dayPricesSchema = z.record(z.string().uuid(), money).refine((r) => Object.keys(r).length <= DAY_TYPE_MAX + SHIFT_MAX, 'Too many day prices');
 
 export const ITEM_SIDES = ['Sell', 'Cost', 'Both'] as const;
 
@@ -361,7 +415,7 @@ export const rateCardSheetMappingSchema = z
            * Load this column as the main item's price for these day types (codes from
            * Program setup) or 'overnight', instead of as a variant item.
            */
-          dayTypes: z.array(z.string().trim().min(1).max(20)).max(10).optional(),
+          dayTypes: z.array(z.string().trim().min(1).max(64)).max(20).optional(),
           /** Load this column as a rental period on the main item (name as the card has it, length in days). */
           period: z.object({ name: z.string().trim().min(1).max(40), days: z.number().int().min(1).max(366) }).optional(),
           /** Load this column as the main item's drop-off or pick-up charge, per unit. */
@@ -451,7 +505,8 @@ export const quantityRowSchema = z.discriminatedUnion('discipline', [
     phase: z.string().trim().max(60).default(''),
     billable: z.boolean().default(true),
     uplift: z.number().min(0).max(5).default(0),
-    shift: z.enum(SHIFTS).default('Day'),
+    /** One of the program's shifts. Left out, the row is on the standard shift. */
+    shiftId: z.string().uuid().optional(),
     note: z.string().trim().max(500).default(''),
   }),
   z.object({ discipline: z.literal('equipment'), code, units: qty, days: qty, tier, note: z.string().trim().max(500).default('') }),
@@ -462,7 +517,7 @@ export type QuantityRowInput = z.infer<typeof quantityRowSchema>;
 export const quantityRowUpdateSchema = z
   .object({
     code, quantity: qty, crew: qty, days: qty, units: qty, tier,
-    phase: z.string().trim().max(60), billable: z.boolean(), uplift: z.number().min(0).max(5), shift: z.enum(SHIFTS), note: z.string().trim().max(500),
+    phase: z.string().trim().max(60), billable: z.boolean(), uplift: z.number().min(0).max(5), shiftId: z.string().uuid(), note: z.string().trim().max(500),
   })
   .partial()
   .extend({ version: z.number().int() });

@@ -30,9 +30,8 @@ function instructions(model: PricingTemplate, dayTypes: DayTypeRef[]): string[][
   ];
   if (model === 'labor') {
     rows.push(['Price', 'The standard rate.']);
-    for (const d of dayTypes) rows.push([d.name, `The rate on ${d.name} days. Leave blank where it is the standard rate (or the program's uplift applies).`]);
-    rows.push(['Overnight', 'The overnight shift rate, if different.']);
-    if (!dayTypes.length) rows.push(['', 'Day types such as weekends and holidays appear here as columns once they are set up in Program setup.']);
+    for (const d of dayTypes) rows.push([d.name, `The rate for ${d.name}. Leave blank where it is the standard rate (or the program's uplift applies).`]);
+    rows.push(['', 'Each day type and shift set up in Program setup has a column here.']);
   } else if (model === 'rental') {
     rows.push(
       [periodHeading(TEMPLATE_PERIODS[0]!), 'The price for one day of hire.'],

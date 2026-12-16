@@ -11,7 +11,7 @@ import { ErrorBox, Kpi, Skeletons } from '../components/ui';
 import { AddRowForm, DeleteWithReason, LineForm } from '../components/LineEditing';
 import { ExpenseLineBody } from '../components/ExpenseRows';
 import { QtyInput, ShiftSelect } from '../components/QtyInput';
-import { dayTypeName } from '../day-types-view';
+import { dayTypeName, shiftNote } from '../day-types-view';
 import { mixWords } from '../rental-view';
 import { cellColors, cellFirmness } from '../firmness-grid';
 import { money, monthRange, number, pct, rateStatusLabel } from '../format';
@@ -33,6 +33,7 @@ export function LineDetailPage() {
   const q = useLine(programId, lineId, preview);
   const seesCosts = can('costs.view');
   const cur = program?.currency ?? 'USD';
+  const dayRates = useDayRates(programId).data?.dayRates;
   const [cell, setCell] = useState<{ tier: string; status: string } | null>(null);
   const [picked, setPicked] = useState<string | null>(null);
   const line = q.data;
@@ -266,7 +267,7 @@ export function LineDetailPage() {
                             <span className="sub">
                               {r.code} · {DISCIPLINE[r.discipline]}
                               {r.phase ? ` · ${r.phase}` : ''}
-                              {r.shift === 'Overnight' ? ' · Overnight' : ''}
+                              {shiftNote(dayRates, r.shiftId) ? ` · ${shiftNote(dayRates, r.shiftId)} shift` : ''}
                             </span>
                           </button>
                         </td>
@@ -380,7 +381,7 @@ function Trace({ r, currency, seesCosts, bands, programId }: { r: LineRow; curre
             <br />
             <span className="muted">
               {r.code} on the client rate card · {rateStatusLabel(r.clientStatus, 'no rate yet')} (band {band(rBand)})
-              {r.shift === 'Overnight' ? ' · overnight shift' : ''}
+              {shiftNote(days.data?.dayRates, r.shiftId) ? ` · ${shiftNote(days.data?.dayRates, r.shiftId)} shift` : ''}
             </span>
             {r.dayMix && (
               <table className="data compact day-mix">

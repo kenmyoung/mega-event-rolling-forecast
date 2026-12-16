@@ -3,7 +3,8 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
 import { api } from '../api';
-import { FORECAST_KEYS } from '../queries';
+import { FORECAST_KEYS, useDayRates } from '../queries';
+import { shiftChoices, standardShift } from '../day-types-view';
 
 export interface EditableRow {
   id: string;
@@ -69,11 +70,13 @@ export function QtyInput({ row, field, label, step, programId, disabled, compact
   );
 }
 
-/** A labor row's shift: Day, or Overnight (priced at the higher of the day's and the overnight price). Saves on change. */
-export function ShiftSelect({ row, programId, disabled }: { row: EditableRow & { shift?: 'Day' | 'Overnight' }; programId: string; disabled: boolean }) {
+/** A labor row's shift, from the program's shifts. A row off the standard shift takes the higher of the day's price and the shift's price. Saves on change. */
+export function ShiftSelect({ row, programId, disabled }: { row: EditableRow & { shiftId?: string | null }; programId: string; disabled: boolean }) {
   const qc = useQueryClient();
+  const dayRates = useDayRates(programId).data?.dayRates;
+  const choices = shiftChoices(dayRates, row.shiftId);
   const save = useMutation({
-    mutationFn: (shift: string) => api(`/programs/${programId}/lines/${row.lineId}/rows/${row.id}`, { method: 'PATCH', body: { shift, version: row.version } }),
+    mutationFn: (shiftId: string) => api(`/programs/${programId}/lines/${row.lineId}/rows/${row.id}`, { method: 'PATCH', body: { shiftId, version: row.version } }),
     onSettled: async () => {
       await Promise.all(FORECAST_KEYS.map((k) => qc.invalidateQueries({ queryKey: [k] })));
     },
@@ -82,13 +85,16 @@ export function ShiftSelect({ row, programId, disabled }: { row: EditableRow & {
     <select
       className={`field shift-select${save.isError ? ' bad' : ''}`}
       aria-label="Shift"
-      title={save.error instanceof Error ? save.error.message : 'Overnight rows take the overnight price, or the day’s price when that is higher'}
-      value={row.shift ?? 'Day'}
-      disabled={disabled || save.isPending}
+      title={save.error instanceof Error ? save.error.message : 'A row on another shift takes that shift’s price, or the day’s price when that is higher'}
+      value={row.shiftId ?? standardShift(dayRates)?.id ?? ''}
+      disabled={disabled || save.isPending || !choices.length}
       onChange={(e) => save.mutate(e.target.value)}
     >
-      <option value="Day">Day shift</option>
-      <option value="Overnight">Overnight</option>
+      {choices.map((c) => (
+        <option key={c.id} value={c.id}>
+          {c.name}
+        </option>
+      ))}
     </select>
   );
 }

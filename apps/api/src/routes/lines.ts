@@ -21,6 +21,7 @@ import {
 } from '@rolling-forecast/domain';
 import { calculateProgram, type LineResult, type PricedRow } from '@rolling-forecast/engine';
 import { checkAssumptionPick, checkAssumptionPicks } from '../assumptions.js';
+import { pickShift } from '../rates/day-rates.js';
 import { audit, businessFields } from '../audit.js';
 import { principalFor } from '../auth.js';
 import type { Db } from '../db/client.js';
@@ -96,7 +97,7 @@ export function rowFields(q: QtyRow) {
   const base = { id: q.id, discipline: q.discipline, code: q.code, tier: q.tier, note: q.note, version: q.version };
   if (q.discipline === 'print') return { ...base, quantity: Number(q.quantity) };
   const daily = (q.daily as Daily | null) ?? null;
-  if (q.discipline === 'labor') return { ...base, crew: Number(q.count), days: Number(q.days), phase: q.phase, billable: q.billable, uplift: Number(q.uplift), shift: q.shift, daily };
+  if (q.discipline === 'labor') return { ...base, crew: Number(q.count), days: Number(q.days), phase: q.phase, billable: q.billable, uplift: Number(q.uplift), shiftId: q.shiftId, daily };
   return { ...base, units: Number(q.count), days: Number(q.days), daily };
 }
 
@@ -356,7 +357,7 @@ export function lineRoutes(app: FastifyInstance, db: Db) {
       body.discipline === 'print'
         ? { quantity: String(body.quantity) }
         : body.discipline === 'labor'
-          ? { count: String(body.crew), days: String(body.days), phase: body.phase, billable: body.billable, uplift: String(body.uplift), shift: body.shift }
+          ? { count: String(body.crew), days: String(body.days), phase: body.phase, billable: body.billable, uplift: String(body.uplift), shiftId: await pickShift(db, programId, body.shiftId) }
           : { count: String(body.units), days: String(body.days) };
     const created = await db.transaction(async (tx) => {
       const [{ next }] = (await tx
@@ -387,7 +388,9 @@ export function lineRoutes(app: FastifyInstance, db: Db) {
     if (before.daily && (crew !== undefined || units !== undefined || days !== undefined)) {
       throw badRequest('This row is planned day by day. Change its days on the venue plan.');
     }
-    const changes: Partial<typeof quantityRows.$inferInsert> = { ...rest };
+    const { shiftId, ...plain } = rest;
+    const changes: Partial<typeof quantityRows.$inferInsert> = { ...plain };
+    if (shiftId !== undefined && before.discipline === 'labor') changes.shiftId = await pickShift(db, programId, shiftId, before.shiftId);
     if (code !== undefined) changes.code = code;
     if (quantity !== undefined) changes.quantity = String(quantity);
     const count = before.discipline === 'labor' ? crew : units;

@@ -263,16 +263,20 @@ describe('maintaining assumptions', () => {
 
     // An uplift named by a day type or the overnight shift counts as a use.
     const uplift = (await director('POST', url('/assumptions'), { value: 0.5, purpose: 'Labor uplift', description: 'Sunday uplift' })).json().key;
-    const { version } = (await director('GET', url('/day-rates'))).json();
+    const { version, dayRates } = (await director('GET', url('/day-rates'))).json();
     const saved = await director('PUT', url('/day-rates'), {
       version,
-      dayRates: { dayTypes: [{ code: 'sun', name: 'Sunday', weekdays: [0], holidays: false, clientUpliftId: uplift }], holidays: [], overnight: { supplierUpliftId: uplift } },
+      dayRates: {
+        dayTypes: [{ name: 'Sunday', weekdays: [0], holidays: false, clientUpliftId: uplift }],
+        holidays: [],
+        shifts: dayRates.shifts.map((x: any) => (x.standard ? x : { ...x, supplierUpliftId: uplift })),
+      },
     });
     expect(saved.statusCode, saved.body).toBe(200);
     expect(byKey((await director('GET', url('/assumptions'))).json()).get(uplift).uses.uplift).toBe(2);
     const inDayType = await director('POST', url(`/assumptions/${uplift}/retire`), { note: 'Try' });
     expect(inDayType.statusCode).toBe(409);
-    expect(inDayType.json().error).toMatch(/2 day type or overnight uplifts/);
+    expect(inDayType.json().error).toMatch(/2 day type or shift uplifts/);
 
     const open = (await director('POST', url('/assumptions'), { value: 1, purpose: 'Other', valueType: 'Number', description: 'Open' })).json().key;
     const production = await ctx.as('production@example.com');

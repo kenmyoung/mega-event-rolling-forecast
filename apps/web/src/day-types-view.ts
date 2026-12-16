@@ -1,18 +1,9 @@
 // Day types, holidays and day prices on screen. Pure: no React.
 
+import { holidaysFirst } from '@rolling-forecast/domain';
 import type { DayRates, DayTypeSetting } from './api';
 
 export const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const;
-export const OVERNIGHT = 'overnight';
-
-/** A short code from a name: "Public holiday" → "public-holiday". */
-export function codeFrom(name: string, taken: readonly string[] = []): string {
-  let base = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 16) || 'day';
-  if (base === OVERNIGHT) base = 'overnight-day';
-  let code = base;
-  for (let i = 2; taken.includes(code); i++) code = `${base}-${i}`;
-  return code;
-}
 
 /** What a day type covers, in words: "Sat, Sun and holidays". */
 export function coverage(t: Pick<DayTypeSetting, 'weekdays' | 'holidays'>): string {
@@ -55,41 +46,48 @@ export function mergeHolidays(current: readonly { date: string; name: string }[]
   return [...by.values()].sort((a, b) => a.date.localeCompare(b.date));
 }
 
-/** The first problem with a set of day types, or null. */
-export function dayRatesError(s: DayRates): string | null {
-  const codes = new Set<string>();
-  for (const t of s.dayTypes) {
-    if (!t.name.trim()) return 'Every day type needs a name';
-    if (!t.weekdays.length && !t.holidays) return `${t.name} covers no days`;
-    if (codes.has(t.code)) return `Two day types share the code ${t.code}`;
-    codes.add(t.code);
-  }
-  if (new Set(s.holidays.map((h) => h.date)).size !== s.holidays.length) return 'A holiday date is listed twice';
-  return null;
+/** A name no other entry of the list has: "Day type 3", or the next number that is free. */
+export function nextName(base: string, taken: readonly string[]): string {
+  const used = new Set(taken.map((t) => t.trim().toLowerCase()));
+  for (let n = taken.length + 1; ; n++) if (!used.has(`${base} ${n}`.toLowerCase())) return `${base} ${n}`;
 }
 
-/** Day types that can never apply because an earlier one already covers all of their days. */
-export function shadowed(s: DayRates): string[] {
-  const out: string[] = [];
-  const days = new Set<number>();
-  let holidays = false;
-  for (const t of s.dayTypes) {
-    if (t.weekdays.every((d) => days.has(d)) && (!t.holidays || holidays) && (t.weekdays.length || t.holidays)) out.push(t.name);
-    for (const d of t.weekdays) days.add(d);
-    holidays ||= t.holidays;
-  }
-  return out;
+/** The live day type, other than this one, that already covers a day of the week or the holiday list. */
+export function coveredBy(s: DayRates, index: number, day: number | 'holidays'): string | undefined {
+  return s.dayTypes.find((t, i) => i !== index && !t.retired && (day === 'holidays' ? t.holidays : t.weekdays.includes(day)))?.name;
 }
 
-/** Price columns for a program: each day type, then overnight. */
+/** The shifts a labor row can be put on: the live ones, and the row's own if it is retired. */
+export function shiftChoices(s: DayRates | undefined, current?: string | null): { id: string; name: string }[] {
+  return (s?.shifts ?? []).filter((x) => x.id && (!x.retired || x.id === current)).map((x) => ({ id: x.id!, name: x.retired ? `${x.name} (retired)` : x.name }));
+}
+
+/** The standard shift, which rows are on unless another is picked. */
+export const standardShift = (s: DayRates | undefined) => s?.shifts.find((x) => x.standard);
+
+/** The name of a row's shift when it is not the standard one, else ''. */
+export function shiftNote(s: DayRates | undefined, shiftId: string | null | undefined): string {
+  const shift = s?.shifts.find((x) => x.id === shiftId);
+  return shift && !shift.standard ? shift.name : '';
+}
+
+/** Price columns for a program: each live day type, then each live shift apart from the standard one. Keyed by id. */
 export function priceColumns(s: DayRates | undefined): { key: string; label: string }[] {
-  return [...(s?.dayTypes ?? []).map((t) => ({ key: t.code, label: t.name })), { key: OVERNIGHT, label: 'Overnight' }];
+  return [
+    ...(s?.dayTypes ?? []).filter((t) => t.id && !t.retired).map((t) => ({ key: t.id!, label: t.name })),
+    ...(s?.shifts ?? []).filter((x) => x.id && !x.standard && !x.retired).map((x) => ({ key: x.id!, label: `${x.name} shift` })),
+  ];
 }
 
-/** The day type's name for a code ('' = the base day). */
-export function dayTypeName(s: DayRates | undefined, code: string): string {
-  if (!code) return 'Other days';
-  return s?.dayTypes.find((t) => t.code === code)?.name ?? code;
+/** The name of a day type or shift from its id ('' = the base day). Old snapshots name day types by code, shown as it is. */
+export function dayTypeName(s: DayRates | undefined, key: string): string {
+  if (!key) return 'Other days';
+  return s?.dayTypes.find((t) => t.id === key)?.name ?? s?.shifts.find((x) => x.id === key)?.name ?? key;
+}
+
+/** Every price key the rates of an item hold, so prices for a retired day type or shift are carried through an edit. */
+export function heldPriceKeys(prices: readonly (Record<string, number> | undefined)[]): string[] {
+  return [...new Set(prices.flatMap((p) => Object.keys(p ?? {})))];
 }
 
 /**
@@ -108,12 +106,13 @@ export function readDayPrices(typed: Record<string, string>): { prices: Record<s
   return { prices };
 }
 
-/** The day type of an ISO date ('' = base day): the first type that covers it, as the engine works it out. */
+/** The day type of an ISO date ('' = base day), as the calculation works it out: a holiday wins over its weekday, and retired day types cover nothing. */
 export function dayTypeResolver(s: DayRates | undefined): (iso: string) => string {
-  if (!s?.dayTypes.length) return () => '';
-  const holidays = new Set(s.holidays.map((h) => h.date));
+  const live = holidaysFirst((s?.dayTypes ?? []).filter((t) => !t.retired));
+  if (!live.length) return () => '';
+  const holidays = new Set(s!.holidays.map((h) => h.date));
   return (iso) => {
     const wd = new Date(`${iso}T00:00:00Z`).getUTCDay();
-    return s.dayTypes.find((t) => (t.holidays && holidays.has(iso)) || t.weekdays.includes(wd))?.code ?? '';
+    return live.find((t) => (t.holidays && holidays.has(iso)) || t.weekdays.includes(wd))?.id ?? '';
   };
 }

@@ -18,7 +18,7 @@ import {
   type SupplierRate,
 } from '@rolling-forecast/engine';
 import type { Db } from '../db/client.js';
-import { readDayRates } from './day-rates.js';
+import { insertDayPrices, priceKinds, readDayPrices, readDayRates, seedShifts } from './day-rates.js';
 import { loadAssumptions } from '../assumptions.js';
 import { assumptions, catalogItems, clientRates, mixComponents, mixProfiles, rateChanges, recipes, supplierRates, suppliers } from '../db/schema.js';
 
@@ -33,11 +33,8 @@ export interface RateData {
 }
 
 const num = (v: string) => Number(v);
-/** A rate's day-type prices for the engine, left out when it has none. */
-const dayPricesOf = (v: unknown) => {
-  const d = (v ?? {}) as Record<string, number>;
-  return Object.keys(d).length ? { dayPrices: d } : {};
-};
+/** A rate's prices by day type or shift for the engine, left out when it has none. */
+const dayPricesOf = (d: Record<string, number> | undefined) => (d && Object.keys(d).length ? { dayPrices: d } : {});
 /** A rate's rental terms for the engine, left out when it has none. */
 const rentalOf = (v: unknown) => {
   const r = (v ?? {}) as RentalTerms;
@@ -49,7 +46,7 @@ const dec = (v: number) => String(v);
 /** Loads the live (not deleted) rate data for a program, keyed by item code as the engine expects. */
 export async function readRateData(db: Db, programId: string) {
   const live = <T extends { programId: any; deletedAt: any }>(t: T) => and(eq(t.programId, programId), isNull(t.deletedAt));
-  const [items, crs, sups, srs, rcs, mixes, asms] = await Promise.all([
+  const [items, crs, sups, srs, rcs, mixes, asms, dayPrices] = await Promise.all([
     db.select().from(catalogItems).where(live(catalogItems)),
     db.select().from(clientRates).where(live(clientRates)),
     db.select().from(suppliers).where(live(suppliers)),
@@ -57,6 +54,7 @@ export async function readRateData(db: Db, programId: string) {
     db.select().from(recipes).where(live(recipes)),
     db.select().from(mixProfiles).where(live(mixProfiles)),
     db.select().from(assumptions).where(live(assumptions)),
+    readDayPrices(db, programId),
   ]);
   const comps = mixes.length ? await db.select().from(mixComponents).where(inArray(mixComponents.mixId, mixes.map((m) => m.id))) : [];
 
@@ -81,10 +79,10 @@ export async function readRateData(db: Db, programId: string) {
     })),
     clientRates: crs
       .filter((r) => codeOf.has(r.itemId))
-      .map((r) => ({ itemCode: codeOf.get(r.itemId)!, version: r.versionNo, lifecycle: r.lifecycle as ClientRate['lifecycle'], agreement: r.agreement as ClientRate['agreement'], rate: num(r.rate), ...dayPricesOf(r.dayPrices), ...rentalOf(r.rental) })),
+      .map((r) => ({ itemCode: codeOf.get(r.itemId)!, version: r.versionNo, lifecycle: r.lifecycle as ClientRate['lifecycle'], agreement: r.agreement as ClientRate['agreement'], rate: num(r.rate), ...dayPricesOf(dayPrices.client.get(r.id)), ...rentalOf(r.rental) })),
     supplierRates: srs
       .filter((r) => codeOf.has(r.itemId) && supplierName.has(r.supplierId))
-      .map((r) => ({ supplier: supplierName.get(r.supplierId)!, itemCode: codeOf.get(r.itemId)!, status: r.status as SupplierRate['status'], rate: num(r.rate), share: num(r.share), ...dayPricesOf(r.dayPrices), ...rentalOf(r.rental) })),
+      .map((r) => ({ supplier: supplierName.get(r.supplierId)!, itemCode: codeOf.get(r.itemId)!, status: r.status as SupplierRate['status'], rate: num(r.rate), share: num(r.share), ...dayPricesOf(dayPrices.supplier.get(r.id)), ...rentalOf(r.rental) })),
     recipes: rcs
       .filter((r) => codeOf.has(r.clientItemId) && codeOf.has(r.componentItemId))
       .map((r) => ({ clientItem: codeOf.get(r.clientItemId)!, component: codeOf.get(r.componentItemId)!, factor: num(r.factor) })),
@@ -93,14 +91,14 @@ export async function readRateData(db: Db, programId: string) {
       .filter((c) => codeOf.has(c.itemId))
       .map((c) => ({ mixCode: mixCode.get(c.mixId)!, itemCode: codeOf.get(c.itemId)!, share: num(c.share) })),
   };
-  return { data, rows: { items, clientRates: crs, suppliers: sups, supplierRates: srs, recipes: rcs, mixes, mixComponents: comps } };
+  return { data, rows: { items, clientRates: crs, suppliers: sups, supplierRates: srs, recipes: rcs, mixes, mixComponents: comps }, dayPrices };
 }
 
 /** Resolves every item and mix with the engine, in Active or preview mode. */
 export async function resolveProgramRates(db: Db, programId: string, set: AssumptionSet) {
-  const [{ data, rows }, dayRates] = await Promise.all([readRateData(db, programId), readDayRates(db, programId)]);
-  const book = resolveRates({ ...data, assumptionSet: set, ...(dayRates ? { dayRates } : {}) });
-  return { book, data, rows };
+  const [{ data, rows, dayPrices }, dayRates] = await Promise.all([readRateData(db, programId), readDayRates(db, programId)]);
+  const book = resolveRates({ ...data, assumptionSet: set, dayRates });
+  return { book, data, rows, dayPrices };
 }
 
 const CHUNK = 500;
@@ -142,22 +140,45 @@ export async function loadRateData(tx: Db, programId: string, actorId: string | 
     return id;
   };
 
-  await insertChunked(data.clientRates, (c) =>
-    tx.insert(clientRates).values(
-      c.map((r) => ({ programId, itemId: idFor(r.itemCode), versionNo: r.version, lifecycle: r.lifecycle, agreement: r.agreement, rate: dec(r.rate), dayPrices: r.dayPrices ?? {}, rental: r.rental ?? {}, changeId: change!.id, ...by })),
-    ),
-  );
+  // Day prices arrive filed under a day type's or shift's id, its name, or the code it had before it was a row.
+  await seedShifts(tx, programId, actorId);
+  const kinds = await priceKinds(tx, programId);
+  const priceKey = new Map<string, string>();
+  for (const r of [...kinds.dayTypes.values(), ...kinds.shifts.values()]) {
+    priceKey.set(r.name.trim().toLowerCase(), r.id);
+    if (r.legacyCode) priceKey.set(r.legacyCode, r.id);
+    priceKey.set(r.id, r.id);
+  }
+  const keyed = (prices: Record<string, number> | undefined) => {
+    const out: Record<string, number> = {};
+    for (const [k, v] of Object.entries(prices ?? {})) {
+      const id = priceKey.get(k) ?? priceKey.get(k.trim().toLowerCase());
+      if (!id) throw new Error(`Unknown day type or shift ${k}`);
+      out[id] = v;
+    }
+    return out;
+  };
+
+  await insertChunked(data.clientRates, async (c) => {
+    const made = await tx
+      .insert(clientRates)
+      .values(c.map((r) => ({ programId, itemId: idFor(r.itemCode), versionNo: r.version, lifecycle: r.lifecycle, agreement: r.agreement, rate: dec(r.rate), rental: r.rental ?? {}, changeId: change!.id, ...by })))
+      .returning({ id: clientRates.id });
+    await insertDayPrices(tx, programId, 'client', kinds, made.map((m, i) => ({ id: m.id, dayPrices: keyed(c[i]!.dayPrices) })));
+  });
 
   const supplierId = new Map<string, string>();
   for (const name of new Set(data.supplierRates.map((s) => s.supplier))) {
     const [s] = await tx.insert(suppliers).values({ programId, name, ...by }).returning();
     supplierId.set(name, s!.id);
   }
-  await insertChunked(data.supplierRates, (c) =>
-    tx.insert(supplierRates).values(
-      c.map((r) => ({ programId, supplierId: supplierId.get(r.supplier)!, itemId: idFor(r.itemCode), status: r.status, rate: dec(r.rate), share: dec(r.share), dayPrices: r.dayPrices ?? {}, rental: r.rental ?? {}, ...by })),
-    ),
-  );
+  await insertChunked(data.supplierRates, async (c) => {
+    const made = await tx
+      .insert(supplierRates)
+      .values(c.map((r) => ({ programId, supplierId: supplierId.get(r.supplier)!, itemId: idFor(r.itemCode), status: r.status, rate: dec(r.rate), share: dec(r.share), rental: r.rental ?? {}, ...by })))
+      .returning({ id: supplierRates.id });
+    await insertDayPrices(tx, programId, 'supplier', kinds, made.map((m, i) => ({ id: m.id, dayPrices: keyed(c[i]!.dayPrices) })));
+  });
 
   await insertChunked(data.recipes, (c) =>
     tx.insert(recipes).values(c.map((r) => ({ programId, clientItemId: idFor(r.clientItem), componentItemId: idFor(r.component), factor: dec(r.factor), ...by }))),

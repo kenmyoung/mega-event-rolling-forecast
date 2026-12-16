@@ -108,3 +108,43 @@ describe('labor priced by day type', () => {
     expect(r.cost).toBeCloseTo(r.revenue * 0.7);
   });
 });
+
+describe('shifts listed by the program', () => {
+  const shifts: DayRateSettings = {
+    ...calendar,
+    overnight: undefined,
+    shifts: [
+      { code: 'night', supplierUpliftId: 'SUP-NIGHT' },
+      { code: 'evening', clientUpliftId: 'UP-SAT' },
+    ],
+  };
+  const priced = (shift: string | undefined, rates: Partial<ProgramInput> = {}) => {
+    const out = calculateProgram(input([row({ daily: { '2030-06-04': 2 }, days: 1, ...(shift ? { shift } : {}) })], { dayRates: shifts, ...rates }));
+    return out.rows[0]!;
+  };
+
+  it('prices a row on its shift: the card price, then the shift uplift, then the base', () => {
+    const cards: Partial<ProgramInput> = { clientRates: [{ itemCode: 'CREW', version: 1, lifecycle: 'Active', agreement: 'Agreed', rate: 1000, dayPrices: { night: 1500 } }] };
+    // Night: 1500 on the card; supplier 600 x 1.4.
+    expect(priced('night', cards)).toMatchObject({ revenue: 2 * 1500, cost: 2 * 840 });
+    // Evening: no card price, client uplift 25%; no supplier uplift.
+    expect(priced('evening', cards)).toMatchObject({ revenue: 2 * 1250, cost: 2 * 600 });
+    // The standard shift, however it is written, is the day's own price.
+    expect(priced(undefined, cards)).toMatchObject({ revenue: 2 * 1000, cost: 2 * 600 });
+    expect(priced('Day', cards)).toMatchObject({ revenue: 2 * 1000, cost: 2 * 600 });
+  });
+
+  it('takes the higher of the day and the shift price, and ignores a shift the program does not list', () => {
+    expect(priceFor(1000, { sun: 1600, evening: 1200 }, 'sun', 'evening')).toBe(1600);
+    expect(priceFor(1000, { sun: 1100, evening: 1200 }, 'sun', 'evening')).toBe(1200);
+    // The built-in overnight key means nothing once the program lists its own shifts.
+    const cards: Partial<ProgramInput> = { clientRates: [{ itemCode: 'CREW', version: 1, lifecycle: 'Active', agreement: 'Agreed', rate: 1000, dayPrices: { overnight: 1600 } }] };
+    expect(priced('Overnight', cards).revenue).toBe(2 * 1000);
+  });
+
+  it('gives the same result with no shifts listed as before shifts were program data', () => {
+    const a = calculateProgram(input([row({ shift: 'Overnight' })]));
+    const b = calculateProgram(input([row({ shift: 'overnight' })], { dayRates: { ...calendar, overnight: undefined, shifts: [{ code: 'overnight', supplierUpliftId: 'SUP-NIGHT' }] } }));
+    expect(b.rows.map((r) => [r.revenue, r.cost])).toEqual(a.rows.map((r) => [r.revenue, r.cost]));
+  });
+});

@@ -12,6 +12,7 @@ A program is configured entirely through data (CLAUDE.md). Setting one up:
    - tier percentages;
    - lists: the names in each list and their order, without retired values (instead of the starter units);
    - assumptions that are not retired, at their adopted values. The person creating the program becomes their owner.
+   - day types and holidays: its day types, holidays and shifts, without retired ones. Their uplifts come across only when assumptions are copied too.
 
    Venues, team, rate cards, lines, commitments and risks are never copied. The creator is put in charge: they get the first role that can manage both roles and members.
 2. **Program setup** screen, tab by tab. Each tab shows only to people with the right to change it:
@@ -20,7 +21,7 @@ A program is configured entirely through data (CLAUDE.md). Setting one up:
    - **Team** (`members.manage`): add people by name and work email, and give them one or more of the program's roles. People are matched by email when Microsoft sign-in arrives. Until then, the developer sign-in lists them in development.
    - **Roles & Rights** (`roles.manage`): the program's roles and what each may do. See below.
    - **Tiers and phasing** (`program.manage`): the low and high percentages of every tier, the phasing window and currency. Tier names and order cannot be changed.
-   - **Day types** (`catalog.manage`): the days that price labor differently, in order of precedence (each covers days of the week and/or the holiday list), the program's holiday list (typed or pasted as date and name), and the uplift assumptions used where a client card or supplier quote has no price for a day type or for the overnight shift. Days no type covers use each rate's base price. Day prices themselves are kept on Rate cards, per item and per supplier quote, or loaded by the importer. Saving day types retires the per-row labor uplift. See [CALCULATIONS.md](CALCULATIONS.md#day-type-labor-rates).
+   - **Day types** (`catalog.manage`): the days and shifts that price labor differently, the holiday list, and the uplift assumptions used where a client card or supplier quote has no price for a day type or shift. See [Day types, holidays and shifts](#day-types-holidays-and-shifts).
 3. **Program settings**: name, short code (can be changed; everything the program holds is linked by a hidden id, not the code), client, stage, as-of date, contingency budget, management reserve and drawdown approval limit.
 4. **Imports**: rate cards, then POs, invoices and commitments as they arrive.
 
@@ -113,7 +114,7 @@ Which field takes which purpose (`ASSUMPTION_USES`):
 |---|---|---|
 | Revenue estimate | Money | A forecast line's Revenue assumption |
 | Margin | Percentage | A forecast line's Margin assumption; a catalog item's Fallback margin |
-| Labor uplift | Percentage | Day type and overnight uplifts |
+| Labor uplift | Percentage | Day type and shift uplifts |
 | Team cost rate | Percentage | A team position's Benefits and Bonus; a one-time team cost based on salary |
 | Unit cost | Money | An expense row's unit cost; a one-time team cost per person |
 | Other | Percentage, Money or Number | Nowhere. A figure kept on record |
@@ -125,13 +126,33 @@ Rules, enforced by the API and the database:
 - **A value changes by a proposal that is then adopted** (`assumptions.propose`, `assumptions.adopt`, both with `costs.view`). Someone who may adopt adds a new assumption Active; someone who may only propose adds it Proposed. An assumption with only a proposal can be picked; it counts as zero until adopted and the picker says so.
 - **Description, owner and Per** are changed directly by someone who may adopt, and the change is kept in the assumption's history.
 - **Purpose and value type** can change only while nothing uses the assumption, and only to a purpose its values fit.
-- **Retire, never delete.** Retiring is refused while anything uses the assumption (lines, catalog items, day types and the overnight shift, team positions, one-time team costs, expense rows) or a proposal is open. A retired assumption can be restored with its value.
+- **Retire, never delete.** Retiring is refused while anything uses the assumption (lines, catalog items, day types and shifts, team positions, one-time team costs, expense rows) or a proposal is open. A retired assumption can be restored with its value.
 - **Paste several** on the Assumptions page: one per line as description, purpose, value. The rows are read and shown first, and nothing is added until every row is right. The person pasting owns them.
 - A new program starts with no assumptions. Copying them from another program takes every assumption that is not retired, at its adopted value, as version 1 with the same key, description and purpose; the person making the copy owns them.
 
-Fields that pick an assumption still store its key as text. Each becomes a stored link when its own record type is reworked (day types, catalog items, forecast lines and expense rows, team plan). Keys never change, so the text stays right until then.
+Day type and shift uplifts are stored links to the assumption. The other fields that pick an assumption still store its key as text; each becomes a stored link when its own record type is reworked (catalog items, forecast lines and expense rows, team plan). Keys never change, so the text stays right until then.
 
 API: `GET /programs/:id/assumptions` (`?include=retired`), `POST /programs/:id/assumptions`, `POST /programs/:id/assumptions/bulk`, `POST /programs/:id/assumptions/proposals`, `/adopt`, `/discard`, `PATCH /programs/:id/assumptions/:key`, `POST /programs/:id/assumptions/:key/retire`, `/reactivate`, and `GET /programs/:id/assumptions/:key/history`, `/events`.
+
+## Day types, holidays and shifts
+
+Program setup › **Day types** holds three sets of records. Each is the program's own, each has a hidden id that everything links to, and every change is one entry in the audit log per day type, holiday or shift.
+
+- **Day types.** A name (unique in the program, ignoring capitals), the days of the week it covers, whether it covers the holiday list, and an optional client and supplier uplift. There is no code and no order: a day of the week belongs to one day type at most, one day type at most covers holidays, and a holiday always prices as a holiday. A program can have up to eight. Days no day type covers use each rate's base price.
+- **Holidays.** One record per date, with an optional name. Type them or paste two columns (date, name).
+- **Shifts.** The list a labor row's Shift is picked from. Every program starts with the two in `STARTER_SHIFTS`: the first is the **standard shift**, which prices at each day's own price and takes no uplift; the other prices at the higher of the day's price and its own. A program can add shifts, each with its own uplifts and its own price column on rates. The standard shift can be renamed, not retired or removed.
+- **Uplifts** are picked from the live assumptions with the purpose Labor uplift and stored as links.
+
+Rules, enforced by the API and the database:
+
+- **Renaming is free**: rates and rows hold the id, so the new name shows everywhere.
+- **Changing what a day type covers, or the holiday list, reprices labor rows.** Saving first shows how many rows in the forecast would change and asks before it goes ahead. If any of them is on a venue plan the client has signed off, the save is refused until that plan is reopened, so a signed-off charge never moves.
+- **Removing.** A day type can be removed only while no client rate or supplier quote holds a price for it. Otherwise it is **retired**: it covers no days (they go back to the base price or another day type), its prices are kept, and restoring it brings them back. A shift can be removed only while no labor row is on it and no rate holds a price for it; otherwise it is retired: it is no longer offered for new rows, and rows already on it keep it and its price.
+- **Prices** by day type or shift live on Rate cards, per item and per supplier quote, or come from the importer. A price is accepted only on an item priced as Labor and only for a live day type or shift of the same program. A price already held for a retired one is carried through later versions as it is.
+- A new program starts with no day types and no holidays. Copying **Day types and holidays** from another program takes its day types, holidays and shifts, without the retired ones; their uplifts come across only when assumptions are copied too.
+- Saving a program's first day type retires the per-row labor uplift. See [CALCULATIONS.md](CALCULATIONS.md#day-type-labor-rates).
+
+API: `GET /programs/:id/day-rates`, `POST /programs/:id/day-rates/preview` (how many rows a set would reprice), `PUT /programs/:id/day-rates` (the whole set with the program version; a day type or shift with an `id` is an existing one, one without is new, one left out is removed).
 
 ## Starting from a blank database
 
