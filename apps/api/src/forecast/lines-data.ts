@@ -3,9 +3,10 @@
 
 import { and, eq, isNull } from 'drizzle-orm';
 import { assumedDaily, timelineWindows, type Daily, type PhaseWindow, type VenueWindow } from '@rolling-forecast/domain';
-import type { EquipmentRow, ExpenseRow, ForecastLine, LaborRow, PrintRow, Shift, SupplierBasis } from '@rolling-forecast/engine';
+import type { EquipmentRow, ExpenseRow, ForecastLine, LaborRow, PrintRow, SupplierBasis } from '@rolling-forecast/engine';
 import type { Db } from '../db/client.js';
-import { expenseRows, forecastLines, quantityRows, venues } from '../db/schema.js';
+import { expenseRows, forecastLines, quantityRows, shifts, venues } from '../db/schema.js';
+import { seedShifts } from '../rates/day-rates.js';
 
 export interface ForecastData {
   lines: ForecastLine[];
@@ -18,12 +19,15 @@ export interface ForecastData {
 const num = (v: string | null) => (v === null ? 0 : Number(v));
 
 export async function readForecastData(db: Db, programId: string) {
-  const [lineRows, rows, venueRows, costRows] = await Promise.all([
+  const [lineRows, rows, venueRows, costRows, shiftRows] = await Promise.all([
     db.select().from(forecastLines).where(and(eq(forecastLines.programId, programId), isNull(forecastLines.deletedAt))),
     db.select().from(quantityRows).where(and(eq(quantityRows.programId, programId), isNull(quantityRows.deletedAt))),
     db.select().from(venues).where(eq(venues.programId, programId)),
     db.select().from(expenseRows).where(and(eq(expenseRows.programId, programId), isNull(expenseRows.deletedAt))),
+    db.select({ id: shifts.id, standard: shifts.standard }).from(shifts).where(eq(shifts.programId, programId)),
   ]);
+  // A row on the standard shift prices at the day's own price; any other shift is named by its id.
+  const standardShift = new Set(shiftRows.filter((x) => x.standard).map((x) => x.id));
   const venueName = new Map(venueRows.map((v) => [v.id, v.name]));
   const lineCode = new Map(lineRows.map((l) => [l.id, l.code]));
   // Labor days split crew-days across day types: the days entered, or the assumed spread from the venue's windows.
@@ -53,7 +57,7 @@ export async function readForecastData(db: Db, programId: string) {
         const daily = laborDaily(r);
         return {
           lineId: lineCode.get(r.lineId)!, phase: r.phase, roleCode: r.code, crew: num(r.count), days: num(r.days), billable: r.billable, uplift: num(r.uplift), tier: r.tier,
-          ...(r.shift === 'Overnight' ? { shift: 'Overnight' as Shift } : {}),
+          ...(r.shiftId && !standardShift.has(r.shiftId) ? { shift: r.shiftId } : {}),
           ...(daily ? { daily } : {}),
         };
       }),
@@ -96,11 +100,14 @@ export async function loadForecastData(tx: Db, programId: string, actorId: strin
       .returning();
     lineId.set(l.id, row!.id);
   }
+  // Labor rows go on the program's standard shift.
+  await seedShifts(tx, programId, actorId);
+  const [standard] = await tx.select({ id: shifts.id }).from(shifts).where(and(eq(shifts.programId, programId), eq(shifts.standard, true), isNull(shifts.deletedAt)));
   const rows = [
     ...data.printRows.map((r) => ({ discipline: 'print', lineId: lineId.get(r.lineId)!, code: r.code, tier: String(r.tier), quantity: String(r.quantity) })),
     ...data.laborRows.map((r) => ({
       discipline: 'labor', lineId: lineId.get(r.lineId)!, code: r.roleCode, tier: String(r.tier), count: String(r.crew), days: String(r.days),
-      phase: r.phase ?? '', billable: r.billable, uplift: String(r.uplift),
+      phase: r.phase ?? '', billable: r.billable, uplift: String(r.uplift), shiftId: standard!.id,
     })),
     ...data.equipmentRows.map((r) => ({ discipline: 'equipment', lineId: lineId.get(r.lineId)!, code: r.code, tier: String(r.tier), count: String(r.units), days: String(r.days) })),
   ].filter((r) => r.lineId);

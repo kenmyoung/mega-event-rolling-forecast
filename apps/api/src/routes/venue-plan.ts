@@ -15,7 +15,7 @@ import { catalogItems, forecastLines, quantityRows, users, venues } from '../db/
 import { conflict, forbidden, HttpError, notFound } from '../http.js';
 import { hiresOf, priceFor, priceHires, splitByDayType } from '@rolling-forecast/engine';
 import { resolveProgramRates } from '../rates/book.js';
-import { readDayRates } from '../rates/day-rates.js';
+import { readDayRates, rowShifts } from '../rates/day-rates.js';
 import { clientRow, describeCodes, priced, rowFields, venueScope } from './lines.js';
 import { serializeVenue } from './venues.js';
 
@@ -82,9 +82,11 @@ export function venuePlanRoutes(app: FastifyInstance, db: Db) {
       const item = book.items.get(before.code);
       if (item && item.clientRate > 0) {
         chargeChecked = true;
+        // The standard shift prices at the day's own price; any other is named by its id.
+        const shift = before.shiftId && before.shiftId !== (await rowShifts(db, programId)).standard.id ? before.shiftId : undefined;
         const charge = (crewDays: number, d: Daily | null) => {
           let total = 0;
-          for (const [dayType, q] of splitByDayType(crewDays, d, dayRates)) total += q * priceFor(item.clientRate, item.clientDay, dayType, before.shift);
+          for (const [dayType, q] of splitByDayType(crewDays, d, dayRates)) total += q * priceFor(item.clientRate, item.clientDay, dayType, shift);
           return total;
         };
         const was = charge(Number(before.count) * Number(before.days), wasDaily);

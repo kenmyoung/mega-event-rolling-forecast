@@ -31,7 +31,7 @@ import { principalFor } from '../auth.js';
 import type { Db } from '../db/client.js';
 import { catalogItems, imports, programs } from '../db/schema.js';
 import { readLists } from '../lists.js';
-import { readDayRates } from '../rates/day-rates.js';
+import { legacyPriceKeys, priceRefs } from '../rates/day-rates.js';
 import { rateCardTemplate, templateFileName } from '../imports/rate-card-template.js';
 import { conflict, forbidden, HttpError, notFound } from '../http.js';
 import { applyPlan, currentRates } from '../imports/apply.js';
@@ -160,15 +160,19 @@ export function importRoutes(app: FastifyInstance, db: Db) {
     const oldFiles = [...new Set((last.sheets as Sheet[]).map((s) => s.file))];
     const newFiles = [...new Set(sheets.map((s) => s.file))];
     const previous = last.mapping as RateCardMapping;
-    const mapped = previous.sheets.map((m) => ({ ...m, file: m.file === undefined ? undefined : newFiles[oldFiles.indexOf(m.file)] }));
+    // A layout saved before day types and shifts were records names them by their old codes.
+    const legacy = await legacyPriceKeys(db, programId);
+    const mapped = previous.sheets.map((m) => ({
+      ...m,
+      file: m.file === undefined ? undefined : newFiles[oldFiles.indexOf(m.file)],
+      rates: m.rates.map((r) => (r.dayTypes ? { ...r, dayTypes: r.dayTypes.map((k) => legacy.get(k) ?? k) } : r)),
+    }));
     const ok = mapped.every((m) => sheets.some((s) => s.name === m.sheet && (m.file === undefined || s.file === m.file)));
     return ok ? { ...previous, sheets: mapped } : null;
   }
 
-  /** The program's day types, which name the day-price columns of labor cards. */
-  async function dayTypesOf(programId: string): Promise<DayTypeRef[]> {
-    return ((await readDayRates(db, programId))?.dayTypes ?? []).map((d) => ({ code: d.code, name: d.name }));
-  }
+  /** The program's day types and shifts, which name the day-price columns of labor cards. */
+  const dayTypesOf = (programId: string): Promise<DayTypeRef[]> => priceRefs(db, programId);
 
   /** Sheets as the column picker shows them, each marked when it is laid out as an upload template. */
   const sheetsFor = (sheets: Sheet[], dayTypes: DayTypeRef[]) =>

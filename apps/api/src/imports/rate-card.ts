@@ -7,7 +7,7 @@ import { listKey, type PricingModel, type RateCardMapping, type RentalTermsInput
 import { columnIndex, type Cell, type Sheet } from './workbook.js';
 
 export interface CurrentRates {
-  items: Map<string, { side: string }>;
+  items: Map<string, { side: string; pricing?: string }>;
   activeClient: Map<string, number>;
   proposedClient: Map<string, number>;
   /** Live, non-expired supplier rates keyed by "supplier|code". */
@@ -19,7 +19,7 @@ export interface CurrentRates {
   /** Rental periods and charges on the Active and Proposed client rates, by code. */
   activeClientRental?: Map<string, RentalTermsInput>;
   proposedClientRental?: Map<string, RentalTermsInput>;
-  /** The program's day type codes; a mapping can load prices for these and 'overnight'. */
+  /** The ids of the program's day types and shifts that a rate can carry a price for. */
   dayTypeCodes?: Set<string>;
   /** Names already in the program's Units and Disciplines lists, as name keys (see listKey). */
   units?: Set<string>;
@@ -74,7 +74,7 @@ export interface PlannedClientRate {
   from: number | null;
   /** An open proposal this replaces. */
   replacesProposal: number | null;
-  /** Prices by day type or overnight, from the mapping's day-type columns. */
+  /** Prices by day type or shift, from the mapping's day-type columns. */
   dayPrices?: Record<string, number>;
   /** Rental periods and charges, from the mapping's period and charge columns. */
   rental?: RentalTermsInput;
@@ -107,7 +107,7 @@ export interface RateCardPlan {
     proposedRates: number;
     unchanged: number;
     supplierRates: number;
-    /** Rates loaded with day-type or overnight prices. */
+    /** Rates loaded with day-type or shift prices. */
     dayPriced: number;
     /** Rates loaded with rental periods or charges. */
     rentalPriced: number;
@@ -139,7 +139,6 @@ const sameDays = (a: Record<string, number> | undefined, b: Record<string, numbe
   const kb = Object.keys(b ?? {});
   return ka.length === kb.length && ka.every((k) => b?.[k] !== undefined && same(a![k]!, b[k]!));
 };
-const OVERNIGHT = 'overnight';
 /** Same periods (by length and price) and the same charges. */
 const sameRental = (a: RentalTermsInput | undefined, b: RentalTermsInput | undefined) => {
   const pa = [...(a?.periods ?? [])].sort((x, y) => x.days - y.days);
@@ -182,12 +181,12 @@ export function planRateCard(sheets: Sheet[], mapping: RateCardMapping, current:
     const cDisc = col(m.columns.discipline);
     const cShare = col(m.columns.share);
     const cTier = col(m.columns.tier);
-    // Day-type columns must name the program's day types (or overnight).
+    // Day-type columns must name the program's day types or shifts.
     const unknownDayTypes = new Set<string>();
     for (const spec of m.rates) {
       for (const k of spec.dayTypes ?? []) {
-        if (k === OVERNIGHT || current.dayTypeCodes?.has(k)) continue;
-        if (!unknownDayTypes.has(k)) log.push({ level: 'error', type: 'mapping', sheet: label, row: null, code: '', message: `Column ${spec.column} is mapped to day type '${k}', which is not set up in Program setup – not loaded` });
+        if (current.dayTypeCodes?.has(k)) continue;
+        if (!unknownDayTypes.has(k)) log.push({ level: 'error', type: 'mapping', sheet: label, row: null, code: '', message: `Column ${spec.column} is mapped to a day type or shift that is not set up in Program setup – not loaded` });
         unknownDayTypes.add(k);
       }
     }
@@ -302,7 +301,13 @@ export function planRateCard(sheets: Sheet[], mapping: RateCardMapping, current:
         let finalCode = code + spec.suffix;
         if (onMain(spec)) continue;
         if (consumed.has(spec.column.toUpperCase())) continue;
-        const days = i === mainIndex && hasDays ? dayPrices : undefined;
+        let days = i === mainIndex && hasDays ? dayPrices : undefined;
+        // Only labor items take a price by day type or shift.
+        const pricedAs = current.items.get(finalCode)?.pricing ?? (current.items.has(finalCode) ? undefined : m.defaults.pricing);
+        if (days && pricedAs && pricedAs !== 'Labor') {
+          log.push({ level: 'warning', type: 'invalid', sheet: label, row: rowNo, code: finalCode, message: `${finalCode} is not priced as labor, so its day-type prices were not loaded` });
+          days = undefined;
+        }
         const hire = i === mainIndex ? rentalLoaded : undefined;
         const nonEmpty = (d: Record<string, number> | undefined) => (d && Object.keys(d).length ? d : undefined);
         const { tiers } = prices[i]!;

@@ -591,7 +591,7 @@ function dayPricesSummary(d: Record<string, number> | undefined, dayRates: DayRa
 
 /**
  * Day prices, read only: what the item charges and costs on each day type and
- * on the overnight shift, and where each client price comes from.
+ * on each shift, and where each client price comes from.
  */
 function DayPrices({ item, supplierRates }: { item: CatalogItem; supplierRates: SupplierRate[] }) {
   const { programId, program, can } = useProgram();
@@ -609,7 +609,7 @@ function DayPrices({ item, supplierRates }: { item: CatalogItem; supplierRates: 
   return (
     <div style={{ gridColumn: '1 / -1' }}>
       <h3 className="mini-head">Day prices in use</h3>
-      <p className="hint">Labor rows on these days, or marked Overnight, use these prices; an overnight shift takes the higher of the day's price and the overnight price. A day with no price on the card or quote uses the base price, plus the program's uplift for that day where one is set.</p>
+      <p className="hint">Labor rows on these days, or on these shifts, use these prices; a row on a shift takes the higher of the day's price and the shift's price. A day with no price on the card or quote uses the base price, plus the program's uplift for that day where one is set.</p>
       <table className="data compact" style={{ maxWidth: 760 }}>
         <thead>
           <tr>

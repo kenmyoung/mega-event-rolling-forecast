@@ -9,7 +9,7 @@ import { PRICING_MODELS, SUPPLIER_RATE_STATUSES } from '@rolling-forecast/domain
 import { useMutation } from '@tanstack/react-query';
 import { useId, useState, type ReactNode } from 'react';
 import { api, type CatalogItem, type PricingModel, type SupplierRate } from '../api';
-import { priceColumns } from '../day-types-view';
+import { heldPriceKeys, priceColumns } from '../day-types-view';
 import { planSave, startDraft, type ClientStatus, type ItemDraft, type PricesDraft, type QuoteStatus } from '../item-edit';
 import { useDayRates } from '../queries';
 import { AssumptionSelect, useAssumptionRows } from './AssumptionSelect';
@@ -20,7 +20,7 @@ import { ErrorBox, Skeletons } from './ui';
 
 export const PRICING_LABEL: Record<string, string> = { Labor: 'Labor (day-type prices)', Rental: 'Rental (hire periods)', Unit: 'Unit (one price per unit)' };
 export const PRICING_HINT: Record<string, string> = {
-  Labor: 'Labor items can take prices for weekends, holidays and overnight, set up under Day types.',
+  Labor: 'Labor items can take prices for the program’s day types and shifts, set up under Day types.',
   Rental: 'Rental items are hired by the day: cards can add longer periods (a week, four weeks) and drop-off and pick-up per unit.',
   Unit: 'Unit items charge one price per unit, however long they are used.',
 };
@@ -43,7 +43,8 @@ function Form({ item, supplierRates, onDone, onSaved, dayCols }: { item: Catalog
   const margins = useAssumptionRows(programId, costs);
   // Quotes that were live when the form opened; one set to Expired here stays on screen until saved.
   const [quotes] = useState(() => (costs ? supplierRates.filter((r) => r.status !== 'Expired') : []));
-  const [start] = useState(() => startDraft(item, quotes, dayCols.map((c) => c.key)));
+  // Prices held for a retired day type or shift have no column here; they are carried through the save as they are.
+  const [start] = useState(() => startDraft(item, quotes, [...new Set([...dayCols.map((c) => c.key), ...heldPriceKeys([item.proposed?.dayPrices ?? item.active?.dayPrices, ...quotes.map((q) => q.dayPrices)])])]));
   const [d, setD] = useState<ItemDraft>(start);
   const { dirty } = useUnsavedChanges(d, { baseline: start });
   const plan = planSave(item, quotes, start, d, { costs });
@@ -173,7 +174,7 @@ function Form({ item, supplierRates, onDone, onSaved, dayCols }: { item: Catalog
         )}
         <p className="hint">
           {model === 'Labor'
-            ? `Leave a day blank to use the base price, plus the program's uplift for that day where one is set.${dayCols.length ? '' : ' Weekend, holiday and overnight prices appear here once day types are set up in Program setup.'} `
+            ? `Leave a day blank to use the base price, plus the program's uplift for that day where one is set.${dayCols.length ? '' : ' Prices for weekends, holidays and other shifts appear here once day types or shifts are set up in Program setup.'} `
             : ''}
           {costs && !quotes.length ? 'No supplier quote yet: add one on the Supplier rates tab.' : ''}
         </p>

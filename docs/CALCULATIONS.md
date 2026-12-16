@@ -103,15 +103,15 @@ In the GP bridge, expense lines move under their own step, **Expenses**, and tea
 
 ## Day-type labor rates
 
-Labor can price differently on some days (for example weekends and public holidays) and on night shifts. This is not in the v3 workbook, which prices every crew-day at one rate.
+Labor can price differently on some days (for example weekends and public holidays) and on some shifts. This is not in the v3 workbook, which prices every crew-day at one rate.
 
-- **Day types** are program data (`ProgramInput.dayRates`): an ordered list of types, each covering days of the week and/or the program's holiday list. A date takes the first type that covers it; dates no type covers are the base day.
-- **Prices.** A client or supplier rate can carry prices by day type code and `overnight` (`dayPrices`). Where it has none for a day type, the program's uplift assumption for that type and side applies to the rate's base price; with no uplift, the base price applies. Supplier prices are blended by volume share per day type, as the base is. Items costed on a fallback margin use the client day price less the margin. Recipe costs have no day types.
+- **Day types** are program data (`ProgramInput.dayRates`): a list of types, each covering days of the week and/or the program's holiday list. A day of the week belongs to one day type at most, and one day type at most covers holidays, so there is no order to set: **a holiday always prices as a holiday**, whatever day of the week it falls on. Dates no type covers are the base day. The engine still takes the first type in the list that covers a date; the API hands it the holiday day type first, which is all the rule needs. A retired day type covers nothing and is not handed over.
+- **Shifts** are program data too (`dayRates.shifts`). One is the standard shift, which prices at each day's own price. A row on any other shift takes, on each day, the higher of that day's price and the shift's price. Every program starts with a standard shift and one other; a program can add more. A row on a retired shift keeps pricing on it.
+- **Prices.** A client or supplier rate can carry prices by day type and by shift (`dayPrices`, keyed by the day type's or shift's id). Where it has none, the program's uplift assumption for that day type or shift and side applies to the rate's base price; with no uplift, the base price applies. Supplier prices are blended by volume share per day type, as the base is. Items costed on a fallback margin use the client day price less the margin. Recipe costs have no day types. Only items priced as Labor take these prices.
 - **Labor rows** split their crew-days across day types in proportion to their days (entered, or the assumed spread from the venue's windows). Revenue and cost are the sum of crew-days × the day type's price. The row's client and cost rate are the averages, so quantity × rate still gives the amount, and `dayMix` lists each day type.
-- **Overnight.** A row with shift Overnight takes, on each day, the higher of that day's price and the overnight price.
 - **Per-row uplift** is retired once a program has day types: the engine ignores it, and saving day types clears it on existing rows with a note.
 - **Confidence.** A day price carries the status of the rate it belongs to (client agreement, supplier basis).
-- **Sign-off.** After client sign-off a labor row's days can move only while its client charge (money) stays as approved, since moving a day to a premium day changes the charge with the same crew-days.
+- **Sign-off.** After client sign-off a labor row's days can move only while its client charge (money) stays as approved, since moving a day to a premium day changes the charge with the same crew-days. The same holds for the calendar: a change to day types or holidays that would reprice a billable labor row on a signed-off plan is refused until that plan is reopened.
 
 With no day types and no day prices, every crew-day prices at the base rate, so the reference cases are unchanged.
 

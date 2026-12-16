@@ -10,7 +10,7 @@ import { api, type PlanRow, type VenuePlan } from '../api';
 import { byWeek, calendar, copyScaled, fillWindow, isWeekend, onSite, pasteFrom, ramp, setDays, shiftDays, weekOf, type Pattern } from '../day-plan';
 import { date, number } from '../format';
 import { FORECAST_KEYS, useDayRates } from '../queries';
-import { dayTypeResolver } from '../day-types-view';
+import { dayTypeResolver, shiftNote } from '../day-types-view';
 import { UnsavedNote } from './Unsaved';
 
 const COL = 30;
@@ -36,10 +36,10 @@ export function DayPlanCard({ plan, programId }: { plan: VenuePlan; programId: s
   const signedOff = plan.venue.planStatus === 'signed_off';
   const dayRates = useDayRates(programId).data?.dayRates;
   // With day types, moving a day can change a row's charge, so the server checks the charge; without, crew-days are the charge.
-  const dayTyped = (dayRates?.dayTypes.length ?? 0) > 0;
+  const dayTyped = (dayRates?.dayTypes ?? []).some((t) => !t.retired);
   const holidays = useMemo(() => new Map((dayRates?.holidays ?? []).map((h) => [h.date, h.name])), [dayRates]);
   const typeOf = useMemo(() => dayTypeResolver(dayRates), [dayRates]);
-  const typeName = useMemo(() => new Map((dayRates?.dayTypes ?? []).map((t) => [t.code, t.name])), [dayRates]);
+  const typeName = useMemo(() => new Map((dayRates?.dayTypes ?? []).map((t) => [t.id ?? '', t.name])), [dayRates]);
   /** Shading for a day, and its name and day type for the tooltip. */
   const dayClass = (d: string) => `${isWeekend(d) ? ' we' : ''}${holidays.has(d) ? ' hol' : ''}`;
   const dayTitle = (d: string) => {
@@ -167,7 +167,7 @@ export function DayPlanCard({ plan, programId }: { plan: VenuePlan; programId: s
           {r.spreadAssumed && !drafts[r.id] ? ' · spread assumed' : ''}
           {noDays ? ' · days not set' : ''}
           {r.discipline === 'labor' && r.billable === false ? ' · not billable' : ''}
-          {r.discipline === 'labor' && r.shift === 'Overnight' ? ' · overnight' : ''}
+          {r.discipline === 'labor' && shiftNote(dayRates, r.shiftId) ? ` · ${shiftNote(dayRates, r.shiftId)} shift` : ''}
         </span>
       </span>
     );

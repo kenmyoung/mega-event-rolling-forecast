@@ -14,7 +14,7 @@ import { date, money, number } from '../format';
 import { rentalSummary } from '../rental-view';
 import { missingFields, recordPreviewBody, startingMapping } from '../import-mapping';
 import { guessedPicks, headingsAt, initialPicker, marginChoices, previewBody, roleFor, samplesAt, setPick, type PickerState } from '../rate-card-picker';
-import { CLIENT_AGREEMENTS, COLUMN_ROLE_LABELS, LIST_LABELS, OVERNIGHT_CODE, picksProblems, PRICING_TEMPLATES, type PricingTemplate, type ColumnPick, type ColumnRole, type DayTypeRef, type RoleKind, type SheetPicks } from '@rolling-forecast/domain';
+import { CLIENT_AGREEMENTS, COLUMN_ROLE_LABELS, LIST_LABELS, picksProblems, PRICING_TEMPLATES, type PricingTemplate, type ColumnPick, type ColumnRole, type DayTypeRef, type RoleKind, type SheetPicks } from '@rolling-forecast/domain';
 import { FORECAST_KEYS, useCatalog } from '../queries';
 import { importsRoute } from '../router';
 
@@ -737,7 +737,7 @@ function SheetPicker({ info, picks, dayTypes, many, onChange }: { info: SheetInf
 function PickRow({ letter, heading, sample, pick, dayTypes, onChange }: { letter: string; heading: string; sample: string[]; pick: ColumnPick; dayTypes: DayTypeRef[]; onChange: (r: ColumnRole) => void }) {
   const id = useId();
   const r = pick.role;
-  const days = [...dayTypes, { code: OVERNIGHT_CODE, name: 'Overnight' }];
+  const days = dayTypes;
   return (
     <tr className={r.role === 'ignore' ? 'unused' : undefined}>
       <th scope="row">

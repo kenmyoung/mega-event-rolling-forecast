@@ -6,6 +6,7 @@ import { readFileSync } from 'node:fs';
 import { eq } from 'drizzle-orm';
 import { STARTER_BANDS, STARTER_ROLES, type BandLists } from '@rolling-forecast/domain';
 import { seedRoles, writeBands } from '../access.js';
+import { seedShifts } from '../rates/day-rates.js';
 import { config } from '../config.js';
 import { loadForecastData } from '../forecast/lines-data.js';
 import { loadRiskData } from '../forecast/risks-data.js';
@@ -37,6 +38,7 @@ export async function seedDemo(db: Db, file = new URL('../../seed/demo.json', im
     .returning();
   await writeBands(db, program!.id, ids.admin ?? null, { ...STARTER_BANDS, ...(data.bands as Partial<BandLists> | undefined) });
   const roles = await seedRoles(db, program!.id, ids.admin ?? null);
+  await seedShifts(db, program!.id, ids.admin ?? null);
   for (const m of data.members) await db.insert(programMembers).values({ programId: program!.id, userId: ids[m.user]!, roleId: roles.find((r) => r.name === m.role)!.id });
   for (const v of data.venues) {
     await db.insert(venues).values({

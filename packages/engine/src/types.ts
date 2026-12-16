@@ -145,7 +145,7 @@ export interface LaborRow {
   /** Per-row uplift. Retired once the program has day types; ignored then. */
   uplift: number;
   tier: QuantityTier | string;
-  /** 'Overnight' prices at the overnight rate (or the day's, if higher). Default 'Day'. */
+  /** The code of one of the program's shifts: priced at the shift's rate, or the day's if higher. Left out or 'Day' is the standard shift. */
   shift?: Shift;
   /** Crew on each date, 'YYYY-MM-DD'. Splits the crew-days across day types. */
   daily?: Record<string, number>;

@@ -21,7 +21,7 @@ name is a misspelling, fix the file and upload it again before committing.
 
 | Template | Headings |
 |---|---|
-| Labor | Code, Description, Unit, Discipline, Price, one column per program day type (its name), Overnight |
+| Labor | Code, Description, Unit, Discipline, Price, one column per program day type (its name), one per shift other than the standard one (its name) |
 | Rental | Code, Description, Unit, Discipline, Day (1 day), Week (7 days), 4 weeks (28 days), Drop-off charge, Pick-up charge |
 | Unit | Code, Description, Unit, Discipline, Price |
 
@@ -73,14 +73,18 @@ Per sheet:
 
 ### Day-type price columns
 
-A price column with `dayTypes` loads as the main item's price on those days instead of as a variant
-item, for example `{ "column": "G", "dayTypes": ["sun", "hol"] }` for a "Sunday and public holiday"
-column, or `["overnight"]` for an overnight column. Codes are the program's day types (Program setup ›
-Day types) plus `overnight`; an unknown code is an error in the load log and that column is not
-loaded. Such a column takes no `suffix`. `onlyIfDifferent` skips a day price equal to the base price.
-A day type with no column keeps the base price (or the program's uplift). Supplier cards work the
-same way. A mapping with no day-type columns leaves items' day prices as they are. The preview counts
-rates loaded with day prices and lists them beside each rate.
+A price column with `dayTypes` loads as the main item's price on those days or shifts instead of as
+a variant item, for example a "Sunday and public holiday" column that names both day types, or a
+column for the night shift. The mapping form lists the program's live day types and its shifts other
+than the standard one (Program setup › Day types); a saved mapping remembers the day type or shift
+itself, so renaming one does not break it (a mapping saved before day types were records is read
+across by its old codes). In the stored mapping each entry of `dayTypes` is the id of a day type or
+shift. One the program does not have, or a retired one, is an error in the load log and that column
+is not loaded. Such a column takes no `suffix`. `onlyIfDifferent` skips a day price equal
+to the base price. A day type with no column keeps the base price (or the program's uplift). Supplier
+cards work the same way. A mapping with no day-type columns leaves items' day prices as they are.
+Only items priced as Labor take these prices: for any other item the price is left out with a warning
+in the log. The preview counts rates loaded with day prices and lists them beside each rate.
 
 ### Rental period and charge columns
 

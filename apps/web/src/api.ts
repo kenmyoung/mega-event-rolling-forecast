@@ -205,7 +205,8 @@ export interface LineRow {
   billable?: boolean;
   uplift?: number;
   /** Labor: Day or Overnight. */
-  shift?: 'Day' | 'Overnight';
+  /** Labor: the shift worked, one of the program's shifts. */
+  shiftId?: string | null;
   /** Labor priced by day type ('' = base day): crew-days and prices. Present only when some days price differently. */
   dayMix?: { dayType: string; quantity: number; clientRate: number; costRate?: number }[];
   /** Rental rows: unit-days charged and the hire periods and charges on each side (cost side only for roles that see costs). */
@@ -340,7 +341,7 @@ export interface CatalogItem {
   version: number;
   clientRate: number;
   clientAgreement: string;
-  /** Client price by day type or overnight where it differs from the base (card price or program uplift). */
+  /** Client price by day type or shift id where it differs from the base (card price or program uplift). */
   clientDay?: Record<string, number>;
   active: RateVersionRef | null;
   proposed: RateVersionRef | null;
@@ -547,19 +548,40 @@ export interface VenuePlan {
 
 // ---- Day types and holidays ----
 
+/** A labor day type. One with no id has not been saved yet. */
 export interface DayTypeSetting {
-  code: string;
+  id?: string;
   name: string;
   weekdays: number[];
   holidays: boolean;
+  /** Keys of Labor uplift assumptions. */
   clientUpliftId?: string;
   supplierUpliftId?: string;
+  /** A retired day type covers nothing; the prices rates hold for it are kept. */
+  retired: boolean;
+  /** Rates that hold a price for it. With any, it can be retired but not removed. */
+  prices?: number;
+}
+
+/** A shift a labor row can be worked on. One with no id has not been saved yet. */
+export interface ShiftSetting {
+  id?: string;
+  name: string;
+  /** The standard shift prices at the day's own price. */
+  standard?: boolean;
+  clientUpliftId?: string;
+  supplierUpliftId?: string;
+  /** A retired shift is not offered for new rows; rows already on it keep it. */
+  retired: boolean;
+  prices?: number;
+  /** Labor rows on it. */
+  rows?: number;
 }
 
 export interface DayRates {
   dayTypes: DayTypeSetting[];
   holidays: { date: string; name: string }[];
-  overnight: { clientUpliftId?: string; supplierUpliftId?: string };
+  shifts: ShiftSetting[];
 }
 
 export interface DayRatesView {

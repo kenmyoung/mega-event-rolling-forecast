@@ -4,14 +4,15 @@
 // app's own upload templates, which need no mapping at all. Pure, shared by the
 // API and the web app.
 
-/** A day type as Program setup has it. */
+/**
+ * A price column a labor card can carry beside its base price: one of the
+ * program's day types, or one of its shifts apart from the standard one.
+ * The code is the record's id, which is what a rate's day prices are filed under.
+ */
 export interface DayTypeRef {
   code: string;
   name: string;
 }
-
-/** The day-type code for the overnight shift. */
-export const OVERNIGHT_CODE = 'overnight';
 
 /** What one column of a card holds. */
 export type ColumnRole =
@@ -84,16 +85,16 @@ export interface SheetPicks {
 const norm = (s: string) => s.toLowerCase().replace(/[‐-―]/g, '-').replace(/[^a-z0-9()&/+-]+/g, ' ').replace(/\s+/g, ' ').trim();
 const words = (s: string) => norm(s).split(/[^a-z0-9]+/).filter(Boolean);
 
-/** Words in day-type names that say nothing about which day is meant. */
+/** Words in day type and shift names that say nothing about which one is meant. */
 const GENERIC = new Set(['day', 'days', 'rate', 'rates', 'price', 'prices', 'public', 'and', 'or', 'the', 'of', 'per', 'shift', 'work', 'working', 'premium']);
 
-/** Day types a heading names: by code, by a word of the name, or by its first three letters or more ("Sun", "Hol"). */
+/** Day types and shifts a heading names: by a word of the name, or by its first three letters or more ("Sun", "Hol"). */
 function dayTypesIn(heading: string, dayTypes: DayTypeRef[]): string[] {
   const hw = words(heading).filter((w) => !GENERIC.has(w));
   const out: string[] = [];
   for (const d of dayTypes) {
     const nameWords = words(d.name).filter((w) => !GENERIC.has(w));
-    const hit = hw.some((w) => w === d.code || nameWords.some((n) => w === n || (w.length >= 3 && n.startsWith(w))));
+    const hit = hw.some((w) => nameWords.some((n) => w === n || (w.length >= 3 && n.startsWith(w))));
     if (hit) out.push(d.code);
   }
   return out;
@@ -133,7 +134,6 @@ export function suggestRole(heading: string, dayTypes: DayTypeRef[] = []): Colum
   if (drop && pick) return { role: 'dropOffPickUp' };
   if (drop) return { role: 'dropOff' };
   if (pick) return { role: 'pickUp' };
-  if (has(/\bover ?night\b|\bnight\b/)) return { role: 'dayPrice', dayTypes: [OVERNIGHT_CODE] };
   const days = dayTypesIn(heading, dayTypes);
   if (days.length) return { role: 'dayPrice', dayTypes: days };
   const period = periodIn(heading);
@@ -195,10 +195,10 @@ export const TEMPLATE_LABELS = {
 /** How the template writes a period heading, e.g. "Week (7 days)". */
 export const periodHeading = (p: { name: string; days: number }) => `${p.name} (${p.days} ${p.days === 1 ? 'day' : 'days'})`;
 
-/** A template's column headings, in order. Day types come from the program. */
+/** A template's column headings, in order. Day types and shifts come from the program. */
 export function templateHeadings(model: PricingTemplate, dayTypes: DayTypeRef[] = []): string[] {
   const head = ['Code', 'Description', 'Unit', 'Discipline'];
-  if (model === 'labor') return [...head, 'Price', ...dayTypes.map((d) => d.name), 'Overnight'];
+  if (model === 'labor') return [...head, 'Price', ...dayTypes.map((d) => d.name)];
   if (model === 'rental') return [...head, ...TEMPLATE_PERIODS.map(periodHeading), TEMPLATE_LABELS.dropOff, TEMPLATE_LABELS.pickUp];
   return [...head, 'Price'];
 }
@@ -224,7 +224,6 @@ function templateRole(heading: string, dayTypes: DayTypeRef[]): ColumnRole | nul
     unit: { role: 'unit' },
     discipline: { role: 'discipline' },
     price: { role: 'price' },
-    overnight: { role: 'dayPrice', dayTypes: [OVERNIGHT_CODE] },
     [TEMPLATE_LABELS.dropOff.toLowerCase()]: { role: 'dropOff' },
     [TEMPLATE_LABELS.pickUp.toLowerCase()]: { role: 'pickUp' },
   };

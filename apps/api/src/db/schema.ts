@@ -70,8 +70,6 @@ export const programs = pgTable(
     teamWorkingDaysPerYear: numeric('team_working_days_per_year', { precision: 6, scale: 2 }).notNull().default('260'),
     /** Team plan: weeks a seat stays empty after a departure, or after it fell due unfilled. */
     teamTimeToFillWeeks: numeric('team_time_to_fill_weeks', { precision: 6, scale: 2 }).notNull().default('4'),
-    /** Labor day types, holidays and uplift assumptions: { dayTypes: [], holidays: [], overnight: {} }. Empty = one rate every day. */
-    dayRates: jsonb('day_rates').notNull().default({}),
     ...audited(),
   },
   (t) => [uniqueIndex('programs_code_live').on(t.code).where(sql`${t.deletedAt} is null`), check('programs_stage_listed', sql`${t.stage} in (${oneOf(PROGRAM_STAGES)})`)],
@@ -345,8 +343,6 @@ export const clientRates = pgTable(
     /** How firm the rate is: a client rate tier. */
     agreement: text('agreement').notNull(),
     rate: numeric('rate').notNull(),
-    /** Prices by day type code or 'overnight', where the card gives them. */
-    dayPrices: jsonb('day_prices').notNull().default({}),
     /** Rental items: hire periods and drop-off / pick-up charges (the rate is the one-day price). */
     rental: jsonb('rental').notNull().default({}),
     changeId: uuid('change_id').references(() => rateChanges.id),
@@ -383,14 +379,108 @@ export const supplierRates = pgTable(
     rate: numeric('rate').notNull(),
     /** Volume share, 0 to 1. */
     share: numeric('share').notNull(),
-    /** Prices by day type code or 'overnight', where the quote gives them. */
-    dayPrices: jsonb('day_prices').notNull().default({}),
     /** Rental items: hire periods and drop-off / pick-up charges (the rate is the one-day price). */
     rental: jsonb('rental').notNull().default({}),
     reference: text('reference').notNull().default(''),
     ...audited(),
   },
   (t) => [index('supplier_rates_item').on(t.itemId), index('supplier_rates_program').on(t.programId)],
+);
+
+/**
+ * Labor day types: the days of the week and holidays a program prices apart
+ * from the rest. A day of the week belongs to one live day type at most and one
+ * at most covers holidays, which the API checks; a holiday wins over its weekday.
+ */
+export const dayTypes = pgTable(
+  'day_types',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    programId: uuid('program_id').notNull().references(() => programs.id),
+    name: text('name').notNull(),
+    /** Days of the week it covers, 0 = Sunday … 6 = Saturday. */
+    weekdays: jsonb('weekdays').notNull().default([]),
+    /** Covers the program's holiday list. */
+    holidays: boolean('holidays').notNull().default(false),
+    /** The uplift used where a rate has no price for this day type. */
+    clientUpliftId: uuid('client_uplift_id').references(() => assumptionDefs.id),
+    supplierUpliftId: uuid('supplier_uplift_id').references(() => assumptionDefs.id),
+    /** A retired day type covers nothing; the prices rates hold for it are kept. */
+    retiredAt: timestamp('retired_at', { withTimezone: true }),
+    sortOrder: integer('sort_order').notNull().default(0),
+    /** The code it had while day types were program settings. Old snapshots and saved import layouts name it. */
+    legacyCode: text('legacy_code'),
+    ...audited(),
+  },
+  (t) => [
+    uniqueIndex('day_types_name_live').on(t.programId, sql`lower(btrim(${t.name}))`).where(sql`${t.deletedAt} is null`),
+    check('day_types_cover', sql`${t.retiredAt} is not null or ${t.holidays} or jsonb_array_length(${t.weekdays}) > 0`),
+  ],
+);
+
+/** A program's holidays: one row per date. */
+export const holidays = pgTable(
+  'holidays',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    programId: uuid('program_id').notNull().references(() => programs.id),
+    date: date('date').notNull(),
+    name: text('name').notNull().default(''),
+    ...audited(),
+  },
+  (t) => [uniqueIndex('holidays_date_live').on(t.programId, t.date).where(sql`${t.deletedAt} is null`)],
+);
+
+/**
+ * The shifts a labor row can be worked on. One per program is the standard
+ * shift, which prices at the day's own price; the others can carry a price on
+ * each rate and an uplift.
+ */
+export const shifts = pgTable(
+  'shifts',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    programId: uuid('program_id').notNull().references(() => programs.id),
+    name: text('name').notNull(),
+    standard: boolean('standard').notNull().default(false),
+    /** The uplift used where a rate has no price for this shift. */
+    clientUpliftId: uuid('client_uplift_id').references(() => assumptionDefs.id),
+    supplierUpliftId: uuid('supplier_uplift_id').references(() => assumptionDefs.id),
+    /** A retired shift is not offered for new rows; rows already on it keep it. */
+    retiredAt: timestamp('retired_at', { withTimezone: true }),
+    sortOrder: integer('sort_order').notNull().default(0),
+    /** 'overnight' on the shift that was built in before shifts were a list. Old snapshots and saved import layouts name it. */
+    legacyCode: text('legacy_code'),
+    ...audited(),
+  },
+  (t) => [
+    uniqueIndex('shifts_name_live').on(t.programId, sql`lower(btrim(${t.name}))`).where(sql`${t.deletedAt} is null`),
+    uniqueIndex('shifts_one_standard').on(t.programId).where(sql`${t.standard} and ${t.deletedAt} is null`),
+    check('shifts_standard_plain', sql`not ${t.standard} or (${t.clientUpliftId} is null and ${t.supplierUpliftId} is null and ${t.retiredAt} is null and ${t.deletedAt} is null)`),
+  ],
+);
+
+/** A price a client rate or a supplier quote carries for one day type or one shift. */
+export const rateDayPrices = pgTable(
+  'rate_day_prices',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    programId: uuid('program_id').notNull().references(() => programs.id),
+    clientRateId: uuid('client_rate_id').references(() => clientRates.id),
+    supplierRateId: uuid('supplier_rate_id').references(() => supplierRates.id),
+    dayTypeId: uuid('day_type_id').references(() => dayTypes.id),
+    shiftId: uuid('shift_id').references(() => shifts.id),
+    price: numeric('price').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    check('rate_day_prices_one_rate', sql`(${t.clientRateId} is null) <> (${t.supplierRateId} is null)`),
+    check('rate_day_prices_one_key', sql`(${t.dayTypeId} is null) <> (${t.shiftId} is null)`),
+    uniqueIndex('rate_day_prices_once').on(sql`coalesce(${t.clientRateId}, ${t.supplierRateId})`, sql`coalesce(${t.dayTypeId}, ${t.shiftId})`),
+    index('rate_day_prices_program').on(t.programId),
+    index('rate_day_prices_day_type').on(t.dayTypeId),
+    index('rate_day_prices_shift').on(t.shiftId),
+  ],
 );
 
 /** Component recipes for client items (RCT-05). */
@@ -506,8 +596,8 @@ export const quantityRows = pgTable(
     daily: jsonb('daily'),
     billable: boolean('billable').notNull().default(true),
     uplift: numeric('uplift').notNull().default('0'),
-    /** Labor: Day or Overnight. */
-    shift: text('shift').notNull().default('Day'),
+    /** Labor: the shift worked, one of the program's shifts. */
+    shiftId: uuid('shift_id').references(() => shifts.id),
     note: text('note').notNull().default(''),
     sortOrder: integer('sort_order').notNull().default(0),
     ...audited(),
@@ -516,6 +606,7 @@ export const quantityRows = pgTable(
     index('quantity_rows_line').on(t.lineId),
     index('quantity_rows_program').on(t.programId),
     check('quantity_rows_tier_listed', sql`${t.tier} in (${oneOf(QUANTITY_TIERS)})`),
+    check('quantity_rows_labor_shift', sql`${t.discipline} <> 'labor' or ${t.shiftId} is not null`),
   ],
 );
 

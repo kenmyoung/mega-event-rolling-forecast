@@ -16,6 +16,7 @@ const DAY_TYPES = [
   { code: 'sat', name: 'Saturday' },
   { code: 'sun', name: 'Sunday' },
   { code: 'hol', name: 'Public holiday' },
+  { code: 'night', name: 'Overnight' },
 ];
 const cols = (...headings: string[]) => headings.map((heading, i) => ({ letter: String.fromCharCode(65 + i), heading }));
 const roles = (headings: string[]) => suggestColumns(cols(...headings), DAY_TYPES).map((p) => p.role);
@@ -32,7 +33,9 @@ describe('suggesting what a column holds', () => {
   it('reads day-type headings from the program, including short forms and several days in one', () => {
     expect(suggestRole('Sunday rate', DAY_TYPES)).toEqual({ role: 'dayPrice', dayTypes: ['sun'] });
     expect(suggestRole('Sun & Hol', DAY_TYPES)).toEqual({ role: 'dayPrice', dayTypes: ['sun', 'hol'] });
-    expect(suggestRole('Overnight')).toEqual({ role: 'dayPrice', dayTypes: ['overnight'] });
+    // A shift is matched by its name, like a day type; with none set up the heading means nothing.
+    expect(suggestRole('Overnight rate', DAY_TYPES)).toEqual({ role: 'dayPrice', dayTypes: ['night'] });
+    expect(suggestRole('Overnight')).toEqual({ role: 'ignore' });
     expect(suggestRole('Day rate', DAY_TYPES)).toEqual({ role: 'price' });
   });
 
@@ -86,7 +89,7 @@ describe('templates', () => {
       { role: 'dayPrice', dayTypes: ['sat'] },
       { role: 'dayPrice', dayTypes: ['sun'] },
       { role: 'dayPrice', dayTypes: ['hol'] },
-      { role: 'dayPrice', dayTypes: ['overnight'] },
+      { role: 'dayPrice', dayTypes: ['night'] },
     ]);
   });
 });

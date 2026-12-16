@@ -29,7 +29,7 @@ export const PURPOSE_VALUE_TYPE: Record<AssumptionPurpose, ValueType | null> = {
 export const PURPOSE_HINTS: Record<AssumptionPurpose, string> = {
   'Revenue estimate': "A forecast line's revenue while it has no quantities",
   Margin: 'The margin on a forecast line or a catalog item with no supplier cost',
-  'Labor uplift': 'The uplift for a day type or the overnight shift where a rate has no price for it',
+  'Labor uplift': 'The uplift for a day type or a shift where a rate has no price for it',
   'Team cost rate': 'Benefits, bonus, or a one-time team cost based on salary',
   'Unit cost': 'The cost of one unit on an expense row, or a one-time team cost per person',
   Other: 'A figure kept on record that no calculation reads',
@@ -56,7 +56,7 @@ const USE_NOUNS: Record<AssumptionUse, [string, string]> = {
   lineRevenue: ['line as a revenue estimate', 'lines as a revenue estimate'],
   lineMargin: ['line as a margin', 'lines as a margin'],
   fallbackMargin: ['catalog item as a fallback margin', 'catalog items as a fallback margin'],
-  uplift: ['day type or overnight uplift', 'day type or overnight uplifts'],
+  uplift: ['day type or shift uplift', 'day type or shift uplifts'],
   teamRate: ['team position', 'team positions'],
   oneTimeSalary: ['one-time team cost based on salary', 'one-time team costs based on salary'],
   oneTimePerPerson: ['one-time team cost per person', 'one-time team costs per person'],

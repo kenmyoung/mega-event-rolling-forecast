@@ -46,7 +46,7 @@ describe('what uses an assumption', () => {
   const uses = { ...NO_ASSUMPTION_USES, lineRevenue: 2, teamRate: 1, uplift: 1 };
   it('reads in words', () => {
     expect(describeAssumptionUse(NO_ASSUMPTION_USES)).toBe('');
-    expect(describeAssumptionUse(uses)).toBe('2 lines as a revenue estimate, 1 day type or overnight uplift, 1 team position');
+    expect(describeAssumptionUse(uses)).toBe('2 lines as a revenue estimate, 1 day type or shift uplift, 1 team position');
     expect(assumptionUseTotal(uses)).toBe(4);
   });
   it('names the uses a purpose does not cover', () => {

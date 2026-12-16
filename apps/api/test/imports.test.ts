@@ -333,7 +333,8 @@ describe('day-type price columns', () => {
       }],
     });
   const sheets = async () => readWorkbook(await workbook({ Labor: CARD }), 'days.xlsx');
-  const withDays = (): CurrentRates => ({ ...empty(), dayTypeCodes: new Set(['sun', 'hol', 'sat']) });
+  // The program's day types and its overnight shift, each a price column a labor card can carry.
+  const withDays = (): CurrentRates => ({ ...empty(), dayTypeCodes: new Set(['sun', 'hol', 'sat', 'overnight']) });
 
   it('loads day-type columns onto the main item, not as variant items', async () => {
     const plan = planRateCard(await sheets(), dayMapping(), withDays());
@@ -348,8 +349,8 @@ describe('day-type price columns', () => {
   });
 
   it('refuses day types the program has not set up', async () => {
-    const plan = planRateCard(await sheets(), dayMapping(), { ...empty(), dayTypeCodes: new Set(['sun']) });
-    expect(plan.log.filter((l) => l.level === 'error').map((l) => l.message)).toEqual([expect.stringMatching(/day type 'hol'.*not set up/)]);
+    const plan = planRateCard(await sheets(), dayMapping(), { ...empty(), dayTypeCodes: new Set(['sun', 'overnight']) });
+    expect(plan.log.filter((l) => l.level === 'error').map((l) => l.message)).toEqual([expect.stringMatching(/Column D is mapped to a day type or shift that is not set up/)]);
     expect(plan.clientRates[0]!.dayPrices).toEqual({ sun: 1500, overnight: 1500 });
   });
 
@@ -484,8 +485,8 @@ describe('upload templates', () => {
 
   it('builds labor templates from the program day types and refuses unknown models and other roles', async () => {
     const director = await ctx.as('director@example.com');
-    const v = (await director('GET', url('/day-rates'))).json().version;
-    const put = await director('PUT', url('/day-rates'), { dayRates: { dayTypes: [{ code: 'sun', name: 'Sunday', weekdays: [0] }], holidays: [] }, version: v });
+    const now = (await director('GET', url('/day-rates'))).json();
+    const put = await director('PUT', url('/day-rates'), { dayRates: { ...now.dayRates, dayTypes: [{ name: 'Sunday', weekdays: [0] }] }, version: now.version });
     expect(put.statusCode).toBe(200);
     const res = await download('finance@example.com', 'labor');
     expect(res.statusCode).toBe(200);
@@ -533,6 +534,8 @@ describe('upload templates', () => {
     const d = (await upload(await workbook({ Fleet: { rows: [['Code', 'Vehicle', 'Daily'], ['X-1', 'Van', 100]] } }))).json();
     expect(d.status).toBe('uploaded');
     expect(d.sheets[0].template).toBe(false);
-    expect(d.dayTypes).toEqual([{ code: 'sun', name: 'Sunday' }]);
+    // The price columns a labor card can carry: the day types, then the shifts apart from the standard one.
+    expect(d.dayTypes.map((x: any) => x.name)).toEqual(['Sunday', 'Overnight']);
+    expect(d.dayTypes.every((x: any) => /^[0-9a-f-]{36}$/.test(x.code))).toBe(true);
   });
 });

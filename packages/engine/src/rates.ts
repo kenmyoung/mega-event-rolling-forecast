@@ -13,7 +13,7 @@ import type {
   SupplierBasis,
   SupplierRate,
 } from './types.js';
-import { dayTypesActive, OVERNIGHT, priceKeys, type DayRateSettings } from './daytypes.js';
+import { dayTypesActive, priceKeys, shiftsOf, type DayRateSettings } from './daytypes.js';
 import { headlineDayRate, pricingOf, rentalSide, type PricingModel, type RentalSide } from './rental.js';
 
 /** 0 = Draft (or none), 1 = Submitted, 2 = Agreed. */
@@ -142,15 +142,14 @@ export function resolveRates(input: {
   // program's uplift for that day type, else the base. Kept only where they differ.
   const keys = priceKeys(input.dayRates);
   const active = dayTypesActive(input.dayRates);
+  const shifts = new Map(shiftsOf(input.dayRates).map((x) => [x.code, x]));
   const upliftId = (side: 'client' | 'supplier', key: string) => {
-    const s = input.dayRates;
-    if (key === OVERNIGHT) return side === 'client' ? s?.overnight?.clientUpliftId : s?.overnight?.supplierUpliftId;
-    const t = s?.dayTypes.find((d) => d.code === key);
+    const t = shifts.get(key) ?? input.dayRates?.dayTypes.find((d) => d.code === key);
     return side === 'client' ? t?.clientUpliftId : t?.supplierUpliftId;
   };
   const dayPrice = (side: 'client' | 'supplier', base: number, own: Record<string, number> | undefined, key: string) => {
-    // Day-type keys only count once the program has day types; overnight always can.
-    if (key !== OVERNIGHT && !active) return base;
+    // Day-type keys only count once the program has day types; shifts always can.
+    if (!shifts.has(key) && !active) return base;
     const explicit = own?.[key];
     if (explicit !== undefined && Number.isFinite(explicit)) return explicit;
     const id = upliftId(side, key);

@@ -5,7 +5,7 @@ import { and, eq, inArray, isNull, max, sql } from 'drizzle-orm';
 import type { Db } from '../db/client.js';
 import { catalogItems, clientRates, rateChanges, supplierRates, suppliers } from '../db/schema.js';
 import { readRateData } from '../rates/book.js';
-import { readDayRates } from '../rates/day-rates.js';
+import { insertDayPrices, priceKinds, priceRefs } from '../rates/day-rates.js';
 import type { CurrentRates, RateCardPlan } from './rate-card.js';
 import { listKey, type RentalTermsInput } from '@rolling-forecast/domain';
 import { liveAssumptionKeys } from '../assumptions.js';
@@ -13,7 +13,7 @@ import { audit, businessFields } from '../audit.js';
 import { addListValues, readLists } from '../lists.js';
 
 export async function currentRates(db: Db, programId: string): Promise<CurrentRates> {
-  const { data, rows } = await readRateData(db, programId);
+  const { data, rows, dayPrices } = await readRateData(db, programId);
   const supplierRateMap: CurrentRates['supplierRates'] = new Map();
   const codeOf = new Map(rows.items.map((i) => [i.id, i.code]));
   const nameOf = new Map(rows.suppliers.map((s) => [s.id, s.name]));
@@ -21,11 +21,11 @@ export async function currentRates(db: Db, programId: string): Promise<CurrentRa
     if (r.status === 'Expired') continue;
     const key = `${nameOf.get(r.supplierId)}|${codeOf.get(r.itemId)}`;
     const list = supplierRateMap.get(key) ?? [];
-    list.push({ id: r.id, rate: Number(r.rate), status: r.status, share: Number(r.share), dayPrices: (r.dayPrices ?? {}) as Record<string, number>, rental: (r.rental ?? {}) as RentalTermsInput });
+    list.push({ id: r.id, rate: Number(r.rate), status: r.status, share: Number(r.share), dayPrices: dayPrices.supplier.get(r.id) ?? {}, rental: (r.rental ?? {}) as RentalTermsInput });
     supplierRateMap.set(key, list);
   }
   return {
-    items: new Map(data.catalog.map((i) => [i.code, { side: i.side }])),
+    items: new Map(data.catalog.map((i) => [i.code, { side: i.side, pricing: i.pricing }])),
     activeClient: new Map(data.clientRates.filter((r) => r.lifecycle === 'Active').map((r) => [r.itemCode, r.rate])),
     proposedClient: new Map(data.clientRates.filter((r) => r.lifecycle === 'Proposed').map((r) => [r.itemCode, r.rate])),
     supplierRates: supplierRateMap,
@@ -34,7 +34,7 @@ export async function currentRates(db: Db, programId: string): Promise<CurrentRa
     proposedClientDays: new Map(data.clientRates.filter((r) => r.lifecycle === 'Proposed').map((r) => [r.itemCode, r.dayPrices ?? {}])),
     activeClientRental: new Map(data.clientRates.filter((r) => r.lifecycle === 'Active').map((r) => [r.itemCode, (r.rental ?? {}) as RentalTermsInput])),
     proposedClientRental: new Map(data.clientRates.filter((r) => r.lifecycle === 'Proposed').map((r) => [r.itemCode, (r.rental ?? {}) as RentalTermsInput])),
-    dayTypeCodes: new Set((await readDayRates(db, programId))?.dayTypes.map((d) => d.code) ?? []),
+    dayTypeCodes: new Set((await priceRefs(db, programId)).map((d) => d.code)),
     units: new Set((await readLists(db, programId, 'unit')).map((r) => listKey(r.value))),
     disciplines: new Set((await readLists(db, programId, 'discipline')).map((r) => listKey(r.value))),
     marginKeys: await liveAssumptionKeys(db, programId, 'Margin'),
@@ -90,10 +90,14 @@ export async function applyPlan(
         programId, itemId, versionNo: (top.get(itemId) ?? 0) + 1,
         lifecycle: r.mode === 'active' ? 'Active' : 'Proposed',
         agreement: r.mode === 'active' ? o.agreement : 'Draft',
-        rate: String(r.rate), dayPrices: r.dayPrices ?? {}, rental: r.rental ?? {}, changeId: change!.id, ...by,
+        rate: String(r.rate), rental: r.rental ?? {}, changeId: change!.id, ...by,
       };
     });
-    for (let i = 0; i < values.length; i += 500) await tx.insert(clientRates).values(values.slice(i, i + 500));
+    const kinds = await priceKinds(tx, programId);
+    for (let i = 0; i < values.length; i += 500) {
+      const made = await tx.insert(clientRates).values(values.slice(i, i + 500)).returning({ id: clientRates.id });
+      await insertDayPrices(tx, programId, 'client', kinds, made.map((m, j) => ({ id: m.id, dayPrices: plan.clientRates[i + j]!.dayPrices })));
+    }
   }
 
   if (plan.supplierRates.length) {
@@ -108,9 +112,11 @@ export async function applyPlan(
         .set({ status: 'Expired', version: sql`${supplierRates.version} + 1`, updatedAt: new Date(), updatedBy: actorId })
         .where(inArray(supplierRates.id, expire));
     }
-    await tx.insert(supplierRates).values(
-      plan.supplierRates.map((r) => ({ programId, supplierId: supplierId.get(r.supplier)!, itemId: idOf.get(r.code)!, status: r.status, rate: String(r.rate), share: String(r.share), dayPrices: r.dayPrices ?? {}, rental: r.rental ?? {}, ...by })),
-    );
+    const made = await tx
+      .insert(supplierRates)
+      .values(plan.supplierRates.map((r) => ({ programId, supplierId: supplierId.get(r.supplier)!, itemId: idOf.get(r.code)!, status: r.status, rate: String(r.rate), share: String(r.share), rental: r.rental ?? {}, ...by })))
+      .returning({ id: supplierRates.id });
+    await insertDayPrices(tx, programId, 'supplier', await priceKinds(tx, programId), made.map((m, j) => ({ id: m.id, dayPrices: plan.supplierRates[j]!.dayPrices })));
   }
   return change!;
 }
