@@ -502,6 +502,8 @@ table.data tr.retired input.field, table.data tr.retired select.field { color: v
 .shift-table input.field { width: 180px; }
 .shift-table select.field { width: 220px; }
 .shift-select { margin-top: 4px; font-size: 12px; min-height: 28px; padding: 2px 6px; }
+.item-select { display: block; margin-top: 4px; font-size: 12px; min-height: 28px; padding: 2px 6px; max-width: 260px; }
+td > .link-button.small { display: block; margin-top: 2px; }
 .day-mix { margin-top: 6px; font-size: 12px; }
 .day-mix td { padding: 2px 6px; }
 .dp-day.hol, .dp-cell.hol { background: #f6e9e2; }

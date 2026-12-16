@@ -68,12 +68,15 @@ to its venue.
 
 ## Plan by day
 
-Labor and equipment rows are planned day by day: one number per calendar day (people for labor,
-units for equipment). Print rows keep a single quantity.
+Labor rows and rental rows are planned day by day: one number per calendar day (people for labor,
+units for a rental). A row takes its shape from the pricing model of its catalog item, so these
+are the rows on Labor items and on Rental items. A row on an item priced per unit, or on a mix,
+keeps a single quantity and is not on the plan by day. The Quantities card groups rows the same
+way: Labor, Rental, Per unit.
 
 - **Chart.** The Plan by day card shows the venue's windows on top, then every labor row and every
-  equipment row on the same calendar, then two bar strips: **Crew on site** (people per day, all
-  labor rows added) and **Equipment on site** (units per day, kept apart from crew). Weekends are
+  rental row on the same calendar, then two bar strips: **Crew on site** (people per day, all
+  labor rows added) and **Rented units on site** (units per day, kept apart from crew). Weekends are
   shaded. **Weeks** shows crew-days and unit-days per week, with the busiest day of each week in
   the bars.
 - **Entry.** **Edit days** turns the tiles into cells (Venue Owner, venue roles on their own venue,
@@ -84,13 +87,13 @@ units for equipment). Print rows keep a single quantity.
   clear the selected days. A row saves when you leave it. Days are only edited here; the line page
   shows the row's total and "planned by day".
 - **How days are priced.** The calculation engine is unchanged; the API turns the days into the
-  row's crew and days. Labor and Rental equipment: days = days with a quantity, crew (or
+  row's crew and days. Labor and rental rows: days = days with a quantity, crew (or
   units) = total ÷ those days, so the charge is the total crew-days or unit-days. Rental items are
   priced per unit hire from the days (see Pricing models in CALCULATIONS.md), with the minimum hire
-  applied to each unit. Equipment priced per unit is charged on the most units on site at once.
+  applied to each unit.
 - **Rows with no days yet** (including rows from before this change) show an **assumed spread**
   with dashed tiles. A labor row's crew starts on the first day of the window it is placed on, for
-  its number of days; a labor row placed on no window shows "days not set". An equipment row
+  its number of days; a labor row placed on no window shows "days not set". A rental row
   starts on the first day of the venue's earliest window that has a phase. Entering days replaces
   the assumed spread.
 - **Sign-off.** The client signs off the cost of the plan, not the spread. After sign-off, days can

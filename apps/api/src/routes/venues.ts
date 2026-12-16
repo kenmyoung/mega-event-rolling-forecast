@@ -151,7 +151,7 @@ async function windowsEffect(db: Db, programId: string, venue: VenueRow, incomin
       .from(quantityRows)
       .innerJoin(forecastLines, eq(forecastLines.id, quantityRows.lineId))
       .where(
-        and(eq(quantityRows.programId, programId), eq(quantityRows.discipline, 'labor'), isNull(quantityRows.deletedAt), isNull(forecastLines.deletedAt), eq(forecastLines.venueId, venue.id), sql`${quantityRows.windowId} is not null`),
+        and(eq(quantityRows.programId, programId), isNull(quantityRows.deletedAt), isNull(forecastLines.deletedAt), eq(forecastLines.venueId, venue.id), sql`${quantityRows.windowId} is not null`),
       ),
   ]);
   const was = timelineWindows(current.get(venue.id) ?? []);
@@ -166,7 +166,7 @@ async function windowsEffect(db: Db, programId: string, venue: VenueRow, incomin
   let signedOff = 0;
   for (const { row: r } of rows) {
     if (r.daily) continue; // Days entered by hand do not follow the window.
-    const size = { discipline: 'labor', count: Number(r.count ?? 0), days: Number(r.days ?? 0), windowId: r.windowId };
+    const size = { shape: 'labor' as const, count: Number(r.count ?? 0), days: Number(r.days ?? 0), windowId: r.windowId };
     if (split(assumedDaily(size, was)) === split(assumedDaily(size, now))) continue;
     moved += 1;
     if (venue.planStatus === 'signed_off' && r.billable) signedOff += 1;
@@ -197,21 +197,10 @@ async function saveWindows(tx: Db, programId: string, venue: VenueRow, actorId: 
   // Two windows can trade names in one save: step the renamed ones aside first so the names never collide part-way.
   const renamed = changed.filter(({ before, next }) => venueKey(before.label) !== venueKey(next.label));
   for (const { before } of renamed) await tx.update(venueWindows).set({ label: before.id }).where(eq(venueWindows.id, before.id));
-  const phaseName = new Map(
-    (await tx.select({ id: referenceItems.id, value: referenceItems.value }).from(referenceItems).where(and(eq(referenceItems.programId, programId), eq(referenceItems.list, 'phase')))).map((p) => [p.id, p.value]),
-  );
   for (const { before, next } of changed) {
     const [after] = await tx.update(venueWindows).set({ ...next, ...stamp, version: sql`${venueWindows.version} + 1` }).where(eq(venueWindows.id, before.id)).returning();
     await record('update', before.id, before, after);
-    // A window that had no phase and gets one gives it to the rows already placed on it.
-    if (!before.phaseId && next.phaseId && onWindow.get(before.id)) {
-      const name = phaseName.get(next.phaseId) ?? '';
-      const placed = await tx.select().from(quantityRows).where(and(eq(quantityRows.windowId, before.id), isNull(quantityRows.deletedAt), ne(quantityRows.phase, name)));
-      for (const r of placed) {
-        const [row] = await tx.update(quantityRows).set({ phase: name, ...stamp, version: sql`${quantityRows.version} + 1` }).where(eq(quantityRows.id, r.id)).returning();
-        await audit(tx, { programId, actorId, entity: 'quantity_row', entityId: r.id, action: 'update', before: businessFields(r), after: businessFields(row!) });
-      }
-    }
+    // A row placed on the window shows the window's phase, so a window that gets a phase gives it to its rows with nothing to write.
   }
 
   for (const [sortOrder, w] of incoming.entries()) {

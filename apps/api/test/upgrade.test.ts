@@ -381,8 +381,8 @@ describe('upgrading day types from before they were records', () => {
       expect(prices.supplier.get(quote.id)).toEqual({ [id('hol')]: 5 });
       // Labor rows are on a shift; rows of other kinds have none.
       expect((await one<{ shift_id: string }>(`select shift_id from quantity_rows where id = $1`, [row.id])).shift_id).toBe(night.id);
-      expect(await count(`quantity_rows where discipline = 'labor' and shift_id is null`)).toBe(0);
-      expect(await count(`quantity_rows where discipline <> 'labor' and shift_id is not null`)).toBe(0);
+      // (A row's kind is now the pricing model of its item: a row on a Labor item is a labor row.)
+      expect(await count(`quantity_rows q join catalog_items i on i.id = q.item_id where (i.pricing = 'Labor') <> (q.shift_id is not null)`)).toBe(0);
       // Programs with no day types get their two shifts and nothing else.
       expect(await count('shifts')).toBe(2 * (await count('programs')));
       // A layout saved for the import still finds its columns by their old codes.
@@ -461,7 +461,7 @@ describe('upgrading a catalog from before its fields were links', () => {
 
       // The later of two codes that differed only by capitals took a number, and its row went with it.
       expect((await item(twin.id)).code).toBe('upg-each (2)');
-      expect((await one<{ code: string }>(`select code from quantity_rows where id = $1`, [row.id])).code).toBe('upg-each (2)');
+      expect((await one<{ code: string }>(`select i.code from quantity_rows q join catalog_items i on i.id = q.item_id where q.id = $1`, [row.id])).code).toBe('upg-each (2)');
       expect((await one<{ name: string }>(`select name from suppliers where id = $1`, [sup2.id])).name).toBe('upgrade supply (2)');
       // The newer of two live quotes stays live; the older is kept, Expired.
       expect((await one<{ status: string }>(`select status from supplier_rates where id = $1`, [newer.id])).status).toBe('Quoted');
@@ -592,6 +592,171 @@ describe('upgrading venues from before clusters and windows were links', () => {
         const rows = plan.json().rows as { id: string; byDay: Record<string, number> | null }[];
         expect(Object.keys(rows.find((r) => r.id === onInstall.id)!.byDay!)).toEqual(['2030-05-02', '2030-05-03', '2030-05-04']);
         expect(rows.find((r) => r.id === nowhere.id)!.byDay).toBeNull();
+      } finally {
+        await app.close();
+      }
+    } finally {
+      await client.close();
+    }
+  }, 60_000);
+});
+
+describe('upgrading lines and quantity rows from before their fields were links', () => {
+  it('links lines, rows and cost rows to what they named, gives each row the shape of its item, and settles what would break the new rules', async () => {
+    const fixture = fixtures.at(-1)!;
+    const client = new PGlite();
+    const db = drizzle(client, { schema }) as unknown as Db;
+    const upTo = async (n: number) => {
+      const m = migrationsUpTo(n);
+      try {
+        await migrate(db as any, { migrationsFolder: m.folder });
+      } finally {
+        m.cleanup();
+      }
+    };
+    await upTo(fixture.migrations.length);
+    await load(client, fixture);
+    // The schema as it stood just before lines and rows changed.
+    await upTo(journal.entries.findIndex((e) => e.tag === '0025_line_links'));
+    const programId = (fixture.tables.programs as { id: string }[])[0]!.id;
+    const one = async <T>(sql: string, params: unknown[] = [programId]) => (await client.query<T>(sql, params)).rows[0]!;
+    const count = async (table: string) => (await client.query<{ n: number }>(`select count(*)::int as n from ${table}`)).rows[0]!.n;
+
+    const venue = await one<{ id: string }>(`select id from venues where program_id = $1 and not is_shared and deleted_at is null limit 1`);
+    const member = await one<{ id: string; name: string }>(`select u.id, u.display_name as name from program_members m join users u on u.id = m.user_id where m.program_id = $1 limit 1`);
+    const key = (await one<{ key: string }>(`select key from assumption_defs where program_id = $1 limit 1`)).key;
+    const shift = await one<{ id: string }>(`select id from shifts where program_id = $1 and standard`);
+    await client.query(`insert into reference_items (program_id, list, value) values ($1, 'revenue_category', 'Upgrade Works')`, [programId]);
+    const each = await one<{ id: string }>(`insert into reference_items (program_id, list, value) values ($1, 'unit', 'upgrade each') returning id`);
+
+    const line = (code: string, extra: Record<string, unknown>) => {
+      const cols = ['program_id', 'venue_id', 'code', ...Object.keys(extra)];
+      return one<{ id: string }>(`insert into forecast_lines (${cols.join(', ')}) values (${cols.map((_, i) => `$${i + 1}`).join(', ')}) returning id`, [programId, venue.id, code, ...Object.values(extra)]);
+    };
+    // A line whose workstream the list lacks, whose category the list has under other capitals, and whose owner is on the team.
+    const a = await line('UPG7-A', { workstream: ' Upgrade stream', category: 'upgrade works ', subcategory: 'Dropped', owner: member.name.toUpperCase(), revenue_assumption_key: key, margin_assumption_key: 'NO-SUCH-KEY' });
+    // An Expense line with nothing filled in, an owner nobody on the team has, and a code that differs only by capitals.
+    const b = await line('upg7-a ', { workstream: '', category: '', owner: 'Nobody Here', model: 'Expense', created_at: new Date(Date.now() + 1000).toISOString() });
+    // A commercial model the list does not have.
+    const c = await line('UPG7-C', { workstream: 'upgrade stream', category: 'Upgrade works', model: 'Lump sum' });
+
+    const item = (code: string, pricing: string) => one<{ id: string }>(`insert into catalog_items (program_id, code, description, unit_id, pricing) values ($1, $2, $2, $3, $4) returning id`, [programId, code, each.id, pricing]);
+    const [unit, role, hire] = [await item('UPG7-UNIT', 'Unit'), await item('UPG7-ROLE', 'Unit'), await item('UPG7-HIRE', 'Rental')];
+    const mix = await one<{ id: string }>(`insert into mix_profiles (program_id, code) values ($1, 'UPG7-MIX') returning id`);
+    let order = 100;
+    const row = (discipline: string, code: string, extra: Record<string, unknown>) => {
+      const cols = ['program_id', 'line_id', 'discipline', 'code', 'tier', 'sort_order', ...Object.keys(extra)];
+      return one<{ id: string }>(`insert into quantity_rows (${cols.join(', ')}) values (${cols.map((_, i) => `$${i + 1}`).join(', ')}) returning id`, [programId, a.id, discipline, code, 'Estimate', order++, ...Object.values(extra)]);
+    };
+    const rows = {
+      print: await row('print', 'UPG7-UNIT', { quantity: 5 }),
+      mixed: await row('print', 'UPG7-MIX', { quantity: 6 }),
+      // Rows were priced by the exact code, so one that differs by capitals was not priced and still is not.
+      loose: await row('print', 'upg7-unit', { quantity: 7 }),
+      labor: await row('labor', 'UPG7-ROLE', { count: 2, days: 3, phase: ' Upgrade phase', shift_id: shift.id, uplift: 0.25, billable: false }),
+      perUnit: await row('equipment', 'UPG7-UNIT', { count: 4, days: 2, daily: JSON.stringify({ '2030-05-01': 4, '2030-05-02': 3 }) }),
+      hired: await row('equipment', 'UPG7-HIRE', { count: 2, days: 3 }),
+      // An equipment row on an item that labor rows use: the item becomes a Labor item and the row takes its shape.
+      odd: await row('equipment', 'UPG7-ROLE', { count: 3, days: 5 }),
+      unknown: await row('equipment', 'UPG7-NOPE', { count: 8, days: 2 }),
+    };
+    const cost = (description: string, extra: Record<string, unknown>) => {
+      const cols = ['program_id', 'line_id', 'description', ...Object.keys(extra)];
+      return one<{ id: string }>(`insert into expense_rows (${cols.join(', ')}) values (${cols.map((_, i) => `$${i + 1}`).join(', ')}) returning id`, [programId, b.id, description, ...Object.values(extra)]);
+    };
+    const trips = await cost('Trips', { unit: 'Upgrade trip ', unit_cost_assumption_key: key });
+    // A key that names no assumption costed its row at nothing, whatever unit cost was typed beside it.
+    const plain = await cost('Plain', { unit: 'UPGRADE EACH', unit_cost: 12, unit_cost_assumption_key: 'NO-SUCH-KEY' });
+    const bare = await cost('Bare', { unit_cost: 5 });
+
+    const tables = ['forecast_lines', 'quantity_rows', 'expense_rows', 'catalog_items', 'mix_profiles'];
+    const counts = async () => Object.fromEntries(await Promise.all(tables.map(async (t) => [t, await count(t)])));
+    const before = await counts();
+    try {
+      await migrate(db as any, { migrationsFolder: MIGRATIONS });
+      expect(await counts()).toEqual(before);
+
+      const l = (id: string) =>
+        one<{ code: string; model: string; workstream: string; revenue: string | null; expense: string | null; owner: string | null; rev: string | null; margin: string | null }>(
+          `select l.code, l.model, w.value as workstream, r.value as revenue, e.value as expense, l.owner_id as owner, ra.key as rev, ma.key as margin from forecast_lines l
+           join reference_items w on w.id = l.workstream_id and w.list = 'workstream' left join reference_items r on r.id = l.revenue_category_id and r.list = 'revenue_category'
+           left join reference_items e on e.id = l.expense_category_id and e.list = 'expense_category'
+           left join assumption_defs ra on ra.id = l.revenue_assumption_id left join assumption_defs ma on ma.id = l.margin_assumption_id where l.id = $1`, [id],
+        );
+      // The workstream the list lacked is added once; the category links to the value the list had; the owner is the team member; a key that named nothing is cleared.
+      expect(await l(a.id)).toEqual({ code: 'UPG7-A', model: 'Rate card', workstream: 'Upgrade stream', revenue: 'Upgrade Works', expense: null, owner: member.id, rev: key, margin: null });
+      // An Expense line's category is an Expense category. A line with nothing gets "Unassigned"; the later of two codes takes a number.
+      expect(await l(b.id)).toEqual({ code: 'upg7-a (2)', model: 'Expense', workstream: 'Unassigned', revenue: null, expense: 'Unassigned', owner: null, rev: null, margin: null });
+      expect(await l(c.id)).toMatchObject({ model: 'Rate card', workstream: 'Upgrade stream', revenue: 'Upgrade Works' });
+      const listed = async (list: string, like: string) =>
+        (await client.query<{ value: string }>(`select value from reference_items where program_id = $1 and list = $2 and deleted_at is null and lower(value) like $3 order by value`, [programId, list, like])).rows.map((r) => r.value);
+      expect(await listed('workstream', 'upgrade%')).toEqual(['Upgrade stream']);
+      expect(await listed('revenue_category', 'upgrade%')).toEqual(['Upgrade Works']);
+      expect(await listed('expense_category', 'unassigned')).toEqual(['Unassigned']);
+      // Codes are now unique whatever their capitals.
+      await expect(client.query(`update forecast_lines set code = 'UPG7-a' where id = $1`, [c.id])).rejects.toThrow(/forecast_lines_code_live/);
+
+      const q = (id: string) =>
+        one<{ item: string | null; mix: string | null; legacy: string | null; quantity: string | null; count: string | null; days: string | null; daily: unknown; shift: string | null; phase: string | null; uplift: string; billable: boolean }>(
+          `select i.code as item, m.code as mix, q.legacy_code as legacy, q.quantity, q.count, q.days, q.daily, q.shift_id as shift, p.value as phase, q.uplift, q.billable from quantity_rows q
+           left join catalog_items i on i.id = q.item_id left join mix_profiles m on m.id = q.mix_id left join reference_items p on p.id = q.phase_id and p.list = 'phase' where q.id = $1`, [id],
+        );
+      const n = (v: string | null) => (v === null ? null : Number(v));
+      const shape = async (id: string) => {
+        const r = await q(id);
+        return { item: r.item, mix: r.mix, legacy: r.legacy, quantity: n(r.quantity), count: n(r.count), days: n(r.days), daily: r.daily, labor: r.shift === shift.id, phase: r.phase };
+      };
+      const none = { item: null, mix: null, legacy: null, quantity: null, count: null, days: null, daily: null, labor: false, phase: null };
+      expect(await shape(rows.print.id)).toEqual({ ...none, item: 'UPG7-UNIT', quantity: 5 });
+      expect(await shape(rows.mixed.id)).toEqual({ ...none, mix: 'UPG7-MIX', quantity: 6 });
+      expect(await shape(rows.loose.id)).toEqual({ ...none, legacy: 'upg7-unit', quantity: 7 });
+      // The labor row keeps everything it had, its old uplift included, and links to its phase, which the list gains.
+      expect(await shape(rows.labor.id)).toEqual({ ...none, item: 'UPG7-ROLE', count: 2, days: 3, labor: true, phase: 'Upgrade phase' });
+      expect(await q(rows.labor.id)).toMatchObject({ uplift: '0.25', billable: false });
+      expect((await one<{ pricing: string }>(`select pricing from catalog_items where id = $1`, [role.id])).pricing).toBe('Labor');
+      expect((await one<{ pricing: string }>(`select pricing from catalog_items where id = $1`, [unit.id])).pricing).toBe('Unit');
+      // Equipment priced per unit was charged once per unit: it becomes a plain quantity of its units, with no days.
+      expect(await shape(rows.perUnit.id)).toEqual({ ...none, item: 'UPG7-UNIT', quantity: 4 });
+      expect(await shape(rows.hired.id)).toEqual({ ...none, item: 'UPG7-HIRE', count: 2, days: 3 });
+      // Charged once per unit before, so as a labor row it is that many people for one day.
+      expect(await shape(rows.odd.id)).toEqual({ ...none, item: 'UPG7-ROLE', count: 3, days: 1, labor: true });
+      expect(await shape(rows.unknown.id)).toEqual({ ...none, legacy: 'UPG7-NOPE', quantity: 8 });
+      expect(await count(`quantity_rows where (item_id is not null)::int + (mix_id is not null)::int + (legacy_code is not null)::int <> 1`)).toBe(0);
+
+      const e = (id: string) =>
+        one<{ unit: string | null; key: string | null; cost: number }>(
+          `select u.value as unit, d.key, x.unit_cost::float as cost from expense_rows x left join reference_items u on u.id = x.unit_id and u.list = 'unit' left join assumption_defs d on d.id = x.unit_cost_assumption_id where x.id = $1`, [id],
+        );
+      expect(await e(trips.id)).toEqual({ unit: 'Upgrade trip', key, cost: 0 });
+      // The dangling key is cleared and the row stays costed at nothing, as it was.
+      expect(await e(plain.id)).toEqual({ unit: 'upgrade each', key: null, cost: 0 });
+      expect(await e(bare.id)).toEqual({ unit: null, key: null, cost: 5 });
+
+      // The app reads the upgraded line: names through the links, each row in the shape of its item.
+      const app = await buildApp({ db, authMode: 'dev', sessionSecret: 'test-secret' });
+      try {
+        const admin = (await client.query<{ id: string }>(`select id from users where is_system_admin limit 1`)).rows[0]!;
+        const login = await app.inject({ method: 'POST', url: '/auth/dev-login', payload: { userId: admin.id } });
+        const cookies = { rf_session: login.cookies.find((x) => x.name === 'rf_session')!.value };
+        const got = await app.inject({ url: `/programs/${programId}/lines/${a.id}`, cookies });
+        expect(got.statusCode, got.body).toBe(200);
+        expect(got.json()).toMatchObject({ code: 'UPG7-A', workstream: 'Upgrade stream', revenueCategory: 'Upgrade Works', owner: member.name, ownerLeft: false, revenueAssumptionKey: key, marginAssumptionKey: '' });
+        expect((got.json().rows as { code: string; shape: string; inCatalog: boolean }[]).map((r) => [r.code, r.shape, r.inCatalog])).toEqual([
+          ['UPG7-UNIT', 'quantity', true], ['UPG7-MIX', 'quantity', true], ['upg7-unit', 'quantity', false], ['UPG7-ROLE', 'labor', true],
+          ['UPG7-UNIT', 'quantity', true], ['UPG7-HIRE', 'rental', true], ['UPG7-ROLE', 'labor', true], ['UPG7-NOPE', 'quantity', false],
+        ]);
+        // A row whose code matched nothing can be given its item, and is then priced.
+        const loose = (got.json().rows as { id: string; version: number }[])[2]!;
+        const fixed = await app.inject({ method: 'PATCH', url: `/programs/${programId}/lines/${a.id}/rows/${loose.id}`, payload: { itemId: unit.id, version: loose.version }, cookies });
+        expect(fixed.json()).toMatchObject({ code: 'UPG7-UNIT', inCatalog: true, quantity: 7 });
+        // The next line the app adds takes the next number after the codes it handed out before, whatever other codes there are.
+        const lists = (await app.inject({ url: `/programs/${programId}/reference`, cookies })).json() as { id: string; list: string; value: string }[];
+        const idOf = (list: string, value: string) => lists.find((r) => r.list === list && r.value === value)!.id;
+        const made = await app.inject({ method: 'POST', url: `/programs/${programId}/lines`, payload: { venueId: venue.id, workstreamId: idOf('workstream', 'Upgrade stream'), revenueCategoryId: idOf('revenue_category', 'Upgrade Works') }, cookies });
+        expect(made.statusCode, made.body).toBe(201);
+        const top = Math.max(0, ...(fixture.tables.forecast_lines as { code: string }[]).map((x) => Number(/^L-(\d+)$/i.exec(x.code)?.[1] ?? 0)));
+        expect(made.json().code).toBe(`L-${String(top + 1).padStart(3, '0')}`);
+        expect((await app.inject({ url: `/programs/${programId}/cockpit`, cookies })).statusCode).toBe(200);
       } finally {
         await app.close();
       }

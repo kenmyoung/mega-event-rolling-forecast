@@ -157,14 +157,14 @@ describe('removing an item', () => {
 
     // Not for a new row, a new mix or a new recipe line.
     const line = lines.find((l) => l.model === 'Rate card');
-    const row = await send('POST', url(`/lines/${line.id}/rows`), { discipline: 'print', code: 'PRN-002', tier: 'Estimate', quantity: 5 });
+    const row = await send('POST', url(`/lines/${line.id}/rows`), { ...(await ctx.pick('PRN-002')), tier: 'Estimate', quantity: 5 });
     expect(row.statusCode).toBe(400);
     expect(row.json().error).toMatch(/retired item/);
     const panel = await item(send, 'PRN-001');
     expect((await send('POST', url('/mixes'), { code: 'MIX-RET', components: [{ itemId: panel.id, share: 0.5 }, { itemId: now.id, share: 0.5 }] })).statusCode).toBe(400);
 
     expect((await send('POST', url(`/catalog/${now.id}/retire`), { retired: false, version: now.version })).json()).toMatchObject({ retired: false });
-    expect((await send('POST', url(`/lines/${line.id}/rows`), { discipline: 'print', code: 'PRN-002', tier: 'Estimate', quantity: 5 })).statusCode).toBe(201);
+    expect((await send('POST', url(`/lines/${line.id}/rows`), { ...(await ctx.pick('PRN-002')), tier: 'Estimate', quantity: 5 })).statusCode).toBe(201);
   });
 
   it('changes the pricing model only while no quantity row or team position uses the item', async () => {
@@ -278,7 +278,7 @@ describe('recipes and mixes', () => {
     expect(noCost.json().error).toMatch(/no cost side/);
   });
 
-  it('changes a mix, carries a new code to its rows, and deletes it only when no row uses it', async () => {
+  it('changes a mix, shows a new code on its rows, and deletes it only when no row uses it', async () => {
     const send = await finance();
     const mixes = async () => (await send('GET', url('/mixes'))).json() as any[];
     const std = (await mixes()).find((m) => m.code === 'MIX-STD');
@@ -288,7 +288,10 @@ describe('recipes and mixes', () => {
     expect(bad.statusCode).toBe(400);
     const changed = await send('PATCH', url(`/mixes/${std.id}`), { code: 'MIX-STANDARD', description: 'Standard mix, two ways', components: [{ itemId: p1.id, share: 0.5 }, { itemId: p2.id, share: 0.5 }], version: std.version });
     expect(changed.statusCode).toBe(200);
-    expect(changed.json().recoded).toMatchObject({ from: 'MIX-STD', to: 'MIX-STANDARD', quantityRows: 1 });
+    expect(changed.json().recoded).toEqual({ from: 'MIX-STD', to: 'MIX-STANDARD' });
+    // The row links to the mix, so it shows the new code and prices as before with nothing carried.
+    const l3 = ((await send('GET', url('/lines'))).json() as any[]).find((l) => l.code === 'L-003');
+    expect((await send('GET', url(`/lines/${l3.id}`))).json().rows.map((r: any) => [r.code, r.inCatalog])).toEqual([['MIX-STANDARD', true]]);
     const now = (await mixes()).find((m) => m.code === 'MIX-STANDARD');
     expect(now.components.map((c: any) => c.code).sort()).toEqual(['PRN-001', 'PRN-003']);
     expect(now.uses).toBe(1);
@@ -299,7 +302,7 @@ describe('recipes and mixes', () => {
     expect(retired.json()).toMatchObject({ retired: true });
     const lines = (await send('GET', url('/lines'))).json() as any[];
     const line = lines.find((l) => l.model === 'Rate card');
-    const row = await send('POST', url(`/lines/${line.id}/rows`), { discipline: 'print', code: 'MIX-STANDARD', tier: 'Estimate', quantity: 5 });
+    const row = await send('POST', url(`/lines/${line.id}/rows`), { ...(await ctx.pick('MIX-STANDARD')), tier: 'Estimate', quantity: 5 });
     expect(row.statusCode).toBe(400);
     expect(row.json().error).toMatch(/retired mix/);
 

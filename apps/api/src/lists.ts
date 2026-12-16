@@ -4,9 +4,11 @@
 // A field that picks from a list becomes a true link in the pass that owns
 // its record. Until then the record holds the value's name, so "in use" and
 // rename both work by name here, ignoring capitals and spaces at the ends.
-// Fields that are links already (an assumption's unit, a catalog item's unit
-// and discipline, a mix's unit, a venue's cluster, a venue window's phase) are
-// counted through the link and need nothing from a rename.
+// Only a team position's area still does. Every other field is a link (a
+// forecast line's workstream and categories, a labor row's phase, a cost
+// row's unit, an assumption's unit, a catalog item's unit and discipline, a
+// mix's unit, a venue's cluster, a venue window's phase): it is counted
+// through the link and needs nothing from a rename.
 
 import { and, asc, eq, isNull, sql } from 'drizzle-orm';
 import type { AnyPgColumn, PgTable } from 'drizzle-orm/pg-core';
@@ -29,16 +31,19 @@ const use = <T extends PgTable & { programId: AnyPgColumn; deletedAt: AnyPgColum
   table, programId: table.programId, deletedAt: table.deletedAt, column, what: [one, many],
 });
 
-/** The text fields that carry each list's values. Expense categories have none until forecast lines get the field. */
+/** The text fields that still carry a list's values by name. */
 const USES: Record<ReferenceList, Use[]> = {
-  workstream: [use(forecastLines, forecastLines.workstream, 'forecast line', 'forecast lines'), use(teamPositions, teamPositions.area, 'team position', 'team positions')],
-  revenue_category: [use(forecastLines, forecastLines.category, 'forecast line', 'forecast lines')],
+  workstream: [use(teamPositions, teamPositions.area, 'team position', 'team positions')],
+  revenue_category: [],
   expense_category: [],
-  unit: [use(expenseRows, expenseRows.unit, 'expense row', 'expense rows')],
-  phase: [use(quantityRows, quantityRows.phase, 'labor row', 'labor rows')],
+  unit: [],
+  phase: [],
   discipline: [],
   cluster: [],
 };
+const LINES: [string, string] = ['forecast line', 'forecast lines'];
+const LABOR_ROWS: [string, string] = ['labor row', 'labor rows'];
+const COST_ROWS: [string, string] = ['cost row', 'cost rows'];
 const VENUES: [string, string] = ['venue', 'venues'];
 const WINDOWS: [string, string] = ['venue window', 'venue windows'];
 const ASSUMPTIONS: [string, string] = ['assumption', 'assumptions'];
@@ -87,14 +92,21 @@ export async function listUsage(db: Db, programId: string, lists: readonly Refer
       .groupBy(key);
     for (const r of rows) add(list, r.key, what, r.n);
   };
+  if (lists.includes('workstream')) await linked('workstream', forecastLines, forecastLines.workstreamId, LINES);
+  if (lists.includes('revenue_category')) await linked('revenue_category', forecastLines, forecastLines.revenueCategoryId, LINES);
+  if (lists.includes('expense_category')) await linked('expense_category', forecastLines, forecastLines.expenseCategoryId, LINES);
   if (lists.includes('unit')) {
+    await linked('unit', expenseRows, expenseRows.unitId, COST_ROWS);
     await linked('unit', catalogItems, catalogItems.unitId, ITEMS);
     await linked('unit', mixProfiles, mixProfiles.unitId, MIX_PROFILES);
     await linked('unit', assumptionDefs, assumptionDefs.perUnitId, ASSUMPTIONS);
   }
   if (lists.includes('discipline')) await linked('discipline', catalogItems, catalogItems.disciplineId, ITEMS);
   if (lists.includes('cluster')) await linked('cluster', venues, venues.clusterId, VENUES);
-  if (lists.includes('phase')) await linked('phase', venueWindows, venueWindows.phaseId, WINDOWS);
+  if (lists.includes('phase')) {
+    await linked('phase', venueWindows, venueWindows.phaseId, WINDOWS);
+    await linked('phase', quantityRows, quantityRows.phaseId, LABOR_ROWS);
+  }
   return out;
 }
 

@@ -173,7 +173,7 @@ export function rateRoutes(app: FastifyInstance, db: Db) {
         const uplifted = await tx
           .select()
           .from(quantityRows)
-          .where(and(eq(quantityRows.programId, programId), eq(quantityRows.discipline, 'labor'), isNull(quantityRows.deletedAt), sql`${quantityRows.uplift} <> 0`));
+          .where(and(eq(quantityRows.programId, programId), isNull(quantityRows.deletedAt), sql`${quantityRows.uplift} <> 0`));
         for (const r of uplifted) {
           const [cleared] = await tx
             .update(quantityRows)
@@ -702,15 +702,11 @@ export function rateRoutes(app: FastifyInstance, db: Db) {
       const held = await t.select().from(mixComponents).where(eq(mixComponents.mixId, mixId));
       await checkListPick(t, programId, 'unit', changes.unitId, before.unitId);
       if (components) await checkComponents(t, programId, components, held.map((c) => c.itemId));
-      let recoded: { from: string; to: string; quantityRows: number } | undefined;
+      let recoded: { from: string; to: string } | undefined;
       if (changes.code !== undefined && changes.code !== before.code) {
         await checkCodeFree(t, programId, changes.code, { mix: mixId });
-        const rows = await t
-          .update(quantityRows)
-          .set({ code: changes.code, version: sql`version + 1`, updatedAt: new Date(), updatedBy: who.userId })
-          .where(and(eq(quantityRows.programId, programId), eq(quantityRows.code, before.code), isNull(quantityRows.deletedAt)))
-          .returning({ id: quantityRows.id });
-        recoded = { from: before.code, to: changes.code, quantityRows: rows.length };
+        // Quantity rows link to the mix, so they show the new code with nothing to carry.
+        recoded = { from: before.code, to: changes.code };
       }
       const [after] = await tx
         .update(mixProfiles)
@@ -752,24 +748,19 @@ export function rateRoutes(app: FastifyInstance, db: Db) {
 // ------------------------------------------------------------------ helpers
 
 /**
- * Gives an item a new code. Quantity rows and team positions refer to the item
- * by its code until they link to it, so their live rows move with it; snapshots
- * keep the old one. Variants link to the item and need nothing.
+ * Gives an item a new code. Team positions refer to the item by its code until
+ * they link to it, so the live ones move with it; snapshots keep the old one.
+ * Quantity rows and variants link to the item and need nothing.
  */
 async function recode(db: Db, programId: string, itemId: string, from: string, to: string, userId: string) {
   await checkCodeFree(db, programId, to, { item: itemId });
   const touched = { version: sql`version + 1`, updatedAt: new Date(), updatedBy: userId };
-  const rows = await db
-    .update(quantityRows)
-    .set({ code: to, ...touched })
-    .where(and(eq(quantityRows.programId, programId), eq(quantityRows.code, from), isNull(quantityRows.deletedAt)))
-    .returning({ id: quantityRows.id });
   const positions = await db
     .update(teamPositions)
     .set({ roleCode: to, ...touched })
     .where(and(eq(teamPositions.programId, programId), eq(teamPositions.roleCode, from), isNull(teamPositions.deletedAt)))
     .returning({ id: teamPositions.id });
-  return { from, to, quantityRows: rows.length, teamPositions: positions.length };
+  return { from, to, teamPositions: positions.length };
 }
 
 /** An item's fields for the audit trail: the row, with the names of what it links to. */

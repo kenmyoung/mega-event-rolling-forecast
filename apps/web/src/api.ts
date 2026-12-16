@@ -153,13 +153,26 @@ export interface Cockpit {
 /** A line as the list returns it. Cost fields are absent for venue roles. */
 export interface Line {
   id: string;
+  /** Given by the app (L-001 and up); it never changes. */
   code: string;
+  /** What the line is, in a few words; '' when none was given. */
+  description: string;
   venueId: string;
   venue: string;
+  /** Links to the Workstreams, Revenue categories and Expense categories lists, with each value's name as it is now. */
+  workstreamId: string;
   workstream: string;
-  category: string;
-  subcategory: string;
+  /** Rate card and Fixed lines have one; an Expense line has none. */
+  revenueCategoryId: string | null;
+  revenueCategory: string;
+  /** Expense lines have one; other lines may. */
+  expenseCategoryId: string | null;
+  expenseCategory: string;
+  /** A person on the program's team; null = nobody yet. */
+  ownerId: string | null;
   owner: string;
+  /** The owner is no longer on the program's team. */
+  ownerLeft: boolean;
   startMonth: string | null;
   endMonth: string | null;
   model: string;
@@ -189,10 +202,22 @@ export interface Line {
   pendingCOs?: number;
 }
 
+/** A quantity row's shape, from the pricing model of its item: a Labor item, a Rental item, or anything priced per unit (a mix included). */
+export type RowShape = 'labor' | 'rental' | 'quantity';
+
 export interface LineRow {
   id: string;
-  discipline: 'print' | 'labor' | 'equipment';
+  shape: RowShape;
+  /** The catalog item or the mix the row is for: one of the two. Both null only on an old row whose code matched nothing. */
+  itemId: string | null;
+  mixId: string | null;
   code: string;
+  /** False for an old row whose code matched nothing in the catalog: it is not priced until it is given an item. */
+  inCatalog: boolean;
+  /** The item's pricing model; null for a mix. */
+  pricing: PricingModel | null;
+  /** The item's discipline from the Disciplines list, '' where it has none. */
+  itemDiscipline: string;
   description: string;
   unit: string;
   tier: string;
@@ -201,10 +226,14 @@ export interface LineRow {
   crew?: number;
   units?: number;
   days?: number;
+  /** Labor: the phase the row shows, its window's when it is on one, else its own from the Phases list. */
   phase?: string;
+  /** Labor with no window: the row's own phase, a value of the Phases list. */
+  phaseId?: string | null;
   /** Labor: the window at the venue the row is placed on. Null = days not set. */
   windowId?: string | null;
   billable?: boolean;
+  /** No longer entered: above zero only on a row from before, where it can be cleared. */
   uplift?: number;
   /** Labor: the shift worked, one of the program's shifts. */
   shiftId?: string | null;
@@ -212,7 +241,7 @@ export interface LineRow {
   dayMix?: { dayType: string; quantity: number; clientRate: number; costRate?: number }[];
   /** Rental rows: unit-days charged and the hire periods and charges on each side (cost side only for roles that see costs). */
   rental?: { unitDays: number; client: RentalHire; cost?: RentalHire };
-  /** Labor and equipment planned by day: ISO date → people or units. Null until days are entered. */
+  /** Labor and rental rows planned by day: ISO date → people or units. Null until days are entered. */
   daily?: Record<string, number> | null;
   billableQuantity: number;
   clientRate: number;
@@ -240,6 +269,8 @@ export interface ExpenseRow {
   id: string;
   description: string;
   quantity: number;
+  /** A value of the Units list, or none. */
+  unitId: string | null;
   unit: string;
   unitCost: number;
   unitCostAssumptionKey: string;
@@ -421,9 +452,11 @@ export interface RateChange {
 }
 
 export interface MixProfile {
+  id: string;
   code: string;
   description: string;
   unit: string;
+  clientRate?: number;
   /** A retired mix is not offered for new rows. */
   retired?: boolean;
 }
@@ -559,11 +592,9 @@ export interface PlanRow extends LineRow {
   version: number;
   lineId: string;
   lineCode: string;
-  /** Labor and equipment: the days entered, or the assumed front-loaded spread; null when there is no window to spread from. */
+  /** Labor and rental rows: the days entered, or the assumed front-loaded spread; null when there is no window to spread from. */
   byDay?: Record<string, number> | null;
   spreadAssumed?: boolean;
-  /** Equipment hired per unit: charged on the most units on site at once. */
-  chargedOnPeak?: boolean;
 }
 
 export interface VenuePlan {
@@ -576,7 +607,7 @@ export interface VenuePlan {
   canEdit: boolean;
   canEditDays: boolean;
   canChangeStatus: boolean;
-  lines: { id: string; code: string; workstream: string; category: string; subcategory: string }[];
+  lines: { id: string; code: string; description: string; workstream: string; category: string }[];
   rows: PlanRow[];
 }
 

@@ -3,6 +3,7 @@
 import { z } from 'zod';
 import { RIGHTS, VENUE_ACCESS } from './roles.js';
 import { VENUE_PASTE_MAX } from './venues.js';
+import { LINE_PASTE_MAX } from './line-limits.js';
 import { CLIENT_RATE_TIERS, QUANTITY_TIERS, SUPPLIER_RATE_TIERS } from './tiers.js';
 
 const month = z.string().regex(/^\d{4}-\d{2}$/, 'Use YYYY-MM');
@@ -507,69 +508,110 @@ export const importCommitSchema = z.object({ version: z.number().int() });
 /** Expense lines hold cost only, from cost rows, with no revenue. */
 export const COMMERCIAL_MODELS = ['Rate card', 'Fixed', 'Expense'] as const;
 
-export const lineCreateSchema = z
-  .object({
-    code,
-    /** Optional for an Expense line: blank = the program's shared (program-wide) venue, created if missing. */
-    venueId: z.string().uuid().nullable().default(null),
-    workstream: z.string().trim().min(1).max(100),
-    category: z.string().trim().min(1).max(100),
-    subcategory: z.string().trim().max(100).default(''),
-    owner: z.string().trim().max(100).default(''),
-    startMonth: month.nullable().default(null),
-    endMonth: month.nullable().default(null),
-    model: z.enum(COMMERCIAL_MODELS).default('Rate card'),
-    revenueAssumptionKey: z.string().trim().max(64).default(''),
-    marginAssumptionKey: z.string().trim().max(64).default(''),
-    note: z.string().trim().max(1000).default(''),
-  })
-  .refine((l) => !l.startMonth || !l.endMonth || l.startMonth <= l.endMonth, { message: 'End month is before start month', path: ['endMonth'] })
-  .refine((l) => l.venueId !== null || l.model === 'Expense', { message: 'Pick a venue', path: ['venueId'] });
+const listPick = z.string().uuid();
+const lineFields = {
+  /** What the line is, in a few words. Shown beside its code. */
+  description: z.string().trim().max(120).default(''),
+  /** Optional for an Expense line: blank = the program's shared (program-wide) venue, created if missing. */
+  venueId: z.string().uuid().nullable().default(null),
+  /** Values of the Workstreams, Revenue categories and Expense categories lists. */
+  workstreamId: listPick,
+  /** Needed on a Rate card or Fixed line; an Expense line has none. */
+  revenueCategoryId: listPick.nullable().default(null),
+  /** Needed on an Expense line; optional on the others. */
+  expenseCategoryId: listPick.nullable().default(null),
+  startMonth: month.nullable().default(null),
+  endMonth: month.nullable().default(null),
+  model: z.enum(COMMERCIAL_MODELS).default('Rate card'),
+  revenueAssumptionKey: z.string().trim().max(64).default(''),
+  marginAssumptionKey: z.string().trim().max(64).default(''),
+  note: z.string().trim().max(1000).default(''),
+};
+type LineShape = { model: (typeof COMMERCIAL_MODELS)[number]; venueId: string | null; revenueCategoryId: string | null; expenseCategoryId: string | null; revenueAssumptionKey: string; startMonth: string | null; endMonth: string | null };
+/** What a line's commercial model asks of its other fields, as the first problem found. */
+export function lineProblem(l: LineShape): { message: string; path: string } | null {
+  if (l.startMonth && l.endMonth && l.startMonth > l.endMonth) return { message: 'End month is before start month', path: 'endMonth' };
+  if (l.model === 'Expense') {
+    if (l.revenueCategoryId) return { message: 'An Expense line has no revenue category', path: 'revenueCategoryId' };
+    if (!l.expenseCategoryId) return { message: 'Pick an expense category', path: 'expenseCategoryId' };
+    if (l.revenueAssumptionKey) return { message: 'An Expense line has no revenue, so it takes no revenue assumption', path: 'revenueAssumptionKey' };
+    return null;
+  }
+  if (l.venueId === null) return { message: 'Pick a venue', path: 'venueId' };
+  if (!l.revenueCategoryId) return { message: 'Pick a revenue category', path: 'revenueCategoryId' };
+  return null;
+}
+const checkLine = (l: LineShape, ctx: z.RefinementCtx) => {
+  const p = lineProblem(l);
+  if (p) ctx.addIssue({ code: z.ZodIssueCode.custom, message: p.message, path: [p.path] });
+};
+
+/** A new line. Its code is given by the app. Its owner is the person adding it unless another team member, or nobody (null), is named. */
+export const lineCreateSchema = z.object({ ...lineFields, ownerId: z.string().uuid().nullable().optional() }).superRefine(checkLine);
+/** Line edits. The code never changes. The commercial model's rules are checked against the line as it will be. */
 export const lineUpdateSchema = z
-  .object({
-    venueId: z.string().uuid(),
-    workstream: z.string().trim().min(1).max(100),
-    category: z.string().trim().min(1).max(100),
-    subcategory: z.string().trim().max(100),
-    owner: z.string().trim().max(100),
-    startMonth: month.nullable(),
-    endMonth: month.nullable(),
-    model: z.enum(COMMERCIAL_MODELS),
-    revenueAssumptionKey: z.string().trim().max(64),
-    marginAssumptionKey: z.string().trim().max(64),
-    note: z.string().trim().max(1000),
-  })
+  .object({ ...lineFields, venueId: z.string().uuid(), workstreamId: listPick, ownerId: z.string().uuid().nullable() })
   .partial()
   .extend({ version: z.number().int() });
+
+/** Several lines added at once, as the paste on the Forecast lines page sends them: names as the lists spell them, the venue by its code. */
+export const linePasteSchema = z.object({
+  lines: z
+    .array(
+      z.object({
+        description: z.string().trim().max(120).default(''),
+        venue: z.string().trim().max(32).default(''),
+        workstream: z.string().trim().min(1).max(100),
+        model: z.enum(COMMERCIAL_MODELS).default('Rate card'),
+        revenueCategory: z.string().trim().max(100).default(''),
+        expenseCategory: z.string().trim().max(100).default(''),
+        startMonth: month.nullable().default(null),
+        endMonth: month.nullable().default(null),
+      }),
+    )
+    .min(1)
+    .max(LINE_PASTE_MAX),
+});
 
 const qty = z.number().finite().min(0).max(1e9);
 const tier = z.enum(QUANTITY_TIERS);
 
-export const quantityRowSchema = z.discriminatedUnion('discipline', [
-  z.object({ discipline: z.literal('print'), code, quantity: qty, tier, note: z.string().trim().max(500).default('') }),
-  z.object({
-    discipline: z.literal('labor'), code, crew: qty, days: qty, tier,
-    phase: z.string().trim().max(60).default(''),
-    /** The window at the line's venue the row is placed on. The row's phase is then the window's. Left out, the row's days are not set. */
+/**
+ * A new quantity row: a catalog item or a mix, and the figures its shape takes.
+ * The item's pricing model gives the shape: a Labor item takes crew and days,
+ * a Rental item units and days, and an item priced per unit, or a mix, a quantity.
+ */
+export const quantityRowSchema = z
+  .object({
+    itemId: z.string().uuid().optional(),
+    mixId: z.string().uuid().optional(),
+    quantity: qty.optional(),
+    crew: qty.optional(),
+    units: qty.optional(),
+    days: qty.optional(),
+    /** A new row starts as an allowance. */
+    tier: tier.default(QUANTITY_TIERS[0]),
+    /** Labor with no window: a value of the Phases list. A row on a window shows its window's phase. */
+    phaseId: z.string().uuid().nullable().default(null),
+    /** Labor: the window at the line's venue the row is placed on. Left out, the row's days are not set. */
     windowId: z.string().uuid().nullable().default(null),
     billable: z.boolean().default(true),
-    uplift: z.number().min(0).max(5).default(0),
-    /** One of the program's shifts. Left out, the row is on the standard shift. */
+    /** Labor: one of the program's shifts. Left out, the row is on the standard shift. */
     shiftId: z.string().uuid().optional(),
     note: z.string().trim().max(500).default(''),
-  }),
-  z.object({ discipline: z.literal('equipment'), code, units: qty, days: qty, tier, note: z.string().trim().max(500).default('') }),
-]);
+  })
+  .refine((r) => !!r.itemId !== !!r.mixId, { message: 'Pick a catalog item or a mix', path: ['itemId'] });
 export type QuantityRowInput = z.infer<typeof quantityRowSchema>;
 
-/** Row edits: any of the row's fields, with the version last read. */
+/** Row edits: any of the row's fields, with the version last read. An old row's uplift can only be cleared. */
 export const quantityRowUpdateSchema = z
   .object({
-    code, quantity: qty, crew: qty, days: qty, units: qty, tier,
-    phase: z.string().trim().max(60), windowId: z.string().uuid().nullable(), billable: z.boolean(), uplift: z.number().min(0).max(5), shiftId: z.string().uuid(), note: z.string().trim().max(500),
+    itemId: z.string().uuid(), mixId: z.string().uuid(), quantity: qty, crew: qty, days: qty, units: qty, tier,
+    phaseId: z.string().uuid().nullable(), windowId: z.string().uuid().nullable(), billable: z.boolean(), uplift: z.literal(0), shiftId: z.string().uuid(), note: z.string().trim().max(500),
   })
   .partial()
-  .extend({ version: z.number().int() });
+  .extend({ version: z.number().int() })
+  .refine((r) => !(r.itemId && r.mixId), { message: 'Pick a catalog item or a mix', path: ['itemId'] });
 
 // ---- Commitments, purchase orders and invoices (CMT-01 to CMT-04) ----
 
@@ -792,7 +834,8 @@ export const EXPENSE_BASES = SUPPLIER_RATE_TIERS;
 const expenseRowFields = {
   description: z.string().trim().min(1).max(200),
   quantity: z.number().finite().min(0),
-  unit: z.string().trim().max(40).default(''),
+  /** A value of the Units list, or none. */
+  unitId: z.string().uuid().nullable().default(null),
   /** Typed unit cost; ignored when an assumption is set. */
   unitCost: money.default(0),
   unitCostAssumptionKey: z.string().trim().max(64).default(''),

@@ -14,17 +14,16 @@ describe('quantities by day', () => {
   });
 
   it('gives the engine a count and days whose product is the total', () => {
-    const labor = engineCounts('labor', d);
+    const labor = engineCounts(d);
     expect(labor.days).toBe(4);
     expect(labor.count * labor.days).toBeCloseTo(18, 9);
-    expect(engineCounts('equipment', d, true)).toEqual({ count: 6, days: 4 });
-    expect(engineCounts('labor', {})).toEqual({ count: 0, days: 0 });
+    expect(engineCounts({})).toEqual({ count: 0, days: 0 });
   });
 
   it('charges as the engine does', () => {
     expect(chargedQuantity('labor', 4.5, 4)).toBe(18);
-    expect(chargedQuantity('equipment', 2, 3, { unit: 'machine-day', minHireDays: 5 })).toBe(10);
-    expect(chargedQuantity('equipment', 2, 3, { unit: 'each' })).toBe(2);
+    expect(chargedQuantity('rental', 2, 3, { minHireDays: 5 })).toBe(10);
+    expect(chargedQuantity('rental', 2, 3)).toBe(6);
   });
 
   it('spreads a row with no days from the start of its window', () => {
@@ -32,10 +31,10 @@ describe('quantities by day', () => {
       { id: 'a', label: 'Site access', phaseId: null, phase: '', start: '2030-06-01', end: '2030-06-02' },
       { id: 'b', label: 'Install', phaseId: 'p-install', phase: 'Install', start: '2030-06-03', end: '2030-06-20' },
     ]);
-    expect(assumedDaily({ discipline: 'labor', count: 3, days: 2.5, windowId: 'b' }, windows)).toEqual({ '2030-06-03': 3, '2030-06-04': 3, '2030-06-05': 1.5 });
+    expect(assumedDaily({ shape: 'labor', count: 3, days: 2.5, windowId: 'b' }, windows)).toEqual({ '2030-06-03': 3, '2030-06-04': 3, '2030-06-05': 1.5 });
     // A row with no window has no days until it is placed on one.
-    expect(assumedDaily({ discipline: 'labor', count: 3, days: 2, windowId: null }, windows)).toBeNull();
-    // Equipment starts from the earliest window that has a phase.
-    expect(assumedDaily({ discipline: 'equipment', count: 2, days: 2 }, windows)).toEqual({ '2030-06-03': 2, '2030-06-04': 2 });
+    expect(assumedDaily({ shape: 'labor', count: 3, days: 2, windowId: null }, windows)).toBeNull();
+    // A rental row starts from the earliest window that has a phase.
+    expect(assumedDaily({ shape: 'rental', count: 2, days: 2 }, windows)).toEqual({ '2030-06-03': 2, '2030-06-04': 2 });
   });
 });

@@ -205,7 +205,7 @@ describe.each(cases)('reference rates through the database: %s', (name) => {
 });
 
 describe('changing an item code', () => {
-  it('carries the new code to quantity rows and team positions, and refuses a code in use', async () => {
+  it('shows the new code on the quantity rows that link to the item, carries it to team positions, and refuses a code in use', async () => {
     const director = await ctx.as('director@example.com');
     const finance = await ctx.as('finance@example.com');
     const created = await director('POST', url('/team/positions'), {
@@ -214,7 +214,8 @@ describe('changing an item code', () => {
     });
     expect(created.statusCode).toBe(201);
     const count = async (sql: string) => Number(((await ctx.client.query(sql)).rows[0] as { n: number }).n);
-    const rowsBefore = await count(`select count(*)::int as n from quantity_rows where code = 'LAB-SUP' and deleted_at is null`);
+    const rowsOf = (code: string) => count(`select count(*)::int as n from quantity_rows q join catalog_items i on i.id = q.item_id where i.code = '${code}' and q.deleted_at is null`);
+    const rowsBefore = await rowsOf('LAB-SUP');
     expect(rowsBefore).toBeGreaterThan(0);
     const cockpitBefore = (await finance('GET', url('/cockpit'))).json();
 
@@ -222,10 +223,11 @@ describe('changing an item code', () => {
     expect((await finance('PATCH', url(`/catalog/${item.id}`), { code: 'PRN-001', version: item.version })).statusCode).toBe(409);
     const res = await finance('PATCH', url(`/catalog/${item.id}`), { code: 'LAB-SUP-2', version: item.version });
     expect(res.statusCode).toBe(200);
-    expect(res.json()).toMatchObject({ code: 'LAB-SUP-2', recoded: { from: 'LAB-SUP', to: 'LAB-SUP-2', quantityRows: rowsBefore, teamPositions: 1 } });
+    expect(res.json()).toMatchObject({ code: 'LAB-SUP-2', recoded: { from: 'LAB-SUP', to: 'LAB-SUP-2', teamPositions: 1 } });
 
-    expect(await count(`select count(*)::int as n from quantity_rows where code = 'LAB-SUP' and deleted_at is null`)).toBe(0);
-    expect(await count(`select count(*)::int as n from quantity_rows where code = 'LAB-SUP-2' and deleted_at is null`)).toBe(rowsBefore);
+    // The rows link to the item, so nothing is carried to them: they show its new code.
+    expect(await rowsOf('LAB-SUP')).toBe(0);
+    expect(await rowsOf('LAB-SUP-2')).toBe(rowsBefore);
     const positions = (await director('GET', url('/team'))).json().positions;
     expect(positions.find((p: any) => p.code === 'R-001').roleCode).toBe('LAB-SUP-2');
     const cockpitAfter = (await finance('GET', url('/cockpit'))).json();

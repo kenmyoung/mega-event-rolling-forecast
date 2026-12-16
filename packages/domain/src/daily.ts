@@ -1,4 +1,4 @@
-// Quantities by day. A labor or equipment row on a venue plan can hold its
+// Quantities by day. A labor or rental row on a venue plan can hold its
 // quantity for each day (people or units on site that day). The days add up
 // to the row's total, which is what gets priced. Pure: no I/O.
 //
@@ -45,22 +45,20 @@ export function dailySpan(d: Daily): { first: string; last: string } | null {
 export const activeDays = (d: Daily) => Object.values(d).filter((v) => v > 0).length;
 
 /**
- * The count and days the engine prices a row on, from its days.
- * Labor and machine-day equipment are priced on crew-days / unit-days, so the
- * count is the average over the days on site and count × days is the total.
- * Equipment priced per unit is priced on the most units on site on any day.
+ * The count and days the engine prices a row on, from its days. Labor and
+ * rental rows are priced on crew-days / unit-days, so the count is the average
+ * over the days on site and count × days is the total.
  */
-export function engineCounts(discipline: 'labor' | 'equipment', d: Daily, perUnit = false): { count: number; days: number } {
+export function engineCounts(d: Daily): { count: number; days: number } {
   const n = activeDays(d);
   if (!n) return { count: 0, days: 0 };
-  if (discipline === 'equipment' && perUnit) return { count: dailyPeak(d).qty, days: n };
   return { count: dailyTotal(d) / n, days: n };
 }
 
-/** The quantity a row is charged on, as the engine works it out. */
-export function chargedQuantity(discipline: 'labor' | 'equipment', count: number, days: number, item: { unit?: string; minHireDays?: number; pricing?: string } = {}): number {
-  if (discipline === 'labor') return round(count * days);
-  return round(hiredByDay(item) ? count * Math.max(days, item.minHireDays ?? 0) : count);
+/** The quantity a row is charged on, as the engine works it out: crew-days, or unit-days after the minimum hire. */
+export function chargedQuantity(shape: 'labor' | 'rental', count: number, days: number, item: { minHireDays?: number } = {}): number {
+  if (shape === 'labor') return round(count * days);
+  return round(count * Math.max(days, item.minHireDays ?? 0));
 }
 
 /** Rental items are charged by the unit-day; others once per unit. Items with no pricing model fall back to the legacy 'machine-day' unit. */
@@ -72,11 +70,11 @@ export function hiredByDay(item: { unit?: string; pricing?: string } | undefined
 /**
  * Days for a row that has none entered yet, by the rule used before days could
  * be entered: its count on every day from the first day of its window (the one
- * a labor row is placed on; equipment uses the venue's earliest window that has
- * a phase) for its number of days. Null when there is no window to start from.
+ * a labor row is placed on; a rental row uses the venue's earliest window that
+ * has a phase) for its number of days. Null when there is no window to start from.
  */
-export function assumedDaily(row: { discipline: string; count: number; days: number; windowId?: string | null }, windows: readonly PhaseWindow[]): Daily | null {
-  const w = row.discipline === 'labor' ? windowFor(row.windowId, windows) : firstPhaseWindow(windows);
+export function assumedDaily(row: { shape: 'labor' | 'rental'; count: number; days: number; windowId?: string | null }, windows: readonly PhaseWindow[]): Daily | null {
+  const w = row.shape === 'labor' ? windowFor(row.windowId, windows) : firstPhaseWindow(windows);
   if (!w || !(row.count > 0) || !(row.days > 0)) return null;
   const out: Daily = {};
   const whole = Math.floor(row.days);

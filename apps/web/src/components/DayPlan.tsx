@@ -1,5 +1,5 @@
-// The venue plan by day: the venue's windows on top, every labor and equipment
-// row with its quantity on each day, then crew and equipment on site. Edit days
+// The venue plan by day: the venue's windows on top, every labor and rental
+// row with its quantity on each day, then crew and rented units on site. Edit days
 // turns the cells into inputs with fill tools. After client sign-off the days
 // can still move, but each row's total stays what the client approved.
 
@@ -18,15 +18,15 @@ const COL = 30;
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const WEEKDAY = ['S', 'M', 'T', 'W', 'T', 'F', 'S'];
 
-type Planned = PlanRow & { discipline: 'labor' | 'equipment' };
+type Planned = PlanRow & { shape: 'labor' | 'rental' };
 
 const nameOf = (r: PlanRow) => r.description || r.code;
 const fmt = (v: number) => (Number.isInteger(v) ? String(v) : v.toFixed(1).replace(/\.0$/, ''));
-const unitWord = (r: PlanRow) => (r.discipline === 'labor' ? 'crew-days' : 'unit-days');
+const unitWord = (r: PlanRow) => (r.shape === 'labor' ? 'crew-days' : 'unit-days');
 
 export function DayPlanCard({ plan, programId }: { plan: VenuePlan; programId: string }) {
   const qc = useQueryClient();
-  const rows = useMemo(() => plan.rows.filter((r): r is Planned => r.discipline === 'labor' || r.discipline === 'equipment'), [plan.rows]);
+  const rows = useMemo(() => plan.rows.filter((r): r is Planned => r.shape === 'labor' || r.shape === 'rental'), [plan.rows]);
   const [drafts, setDrafts] = useState<Record<string, Daily>>({});
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [editing, setEditing] = useState(false);
@@ -57,8 +57,8 @@ export function DayPlanCard({ plan, programId }: { plan: VenuePlan; programId: s
     return w ? windowText(w) : null;
   };
   const index = useMemo(() => new Map(days.map((d, i) => [d, i])), [days]);
-  const labor = rows.filter((r) => r.discipline === 'labor');
-  const equipment = rows.filter((r) => r.discipline === 'equipment');
+  const labor = rows.filter((r) => r.shape === 'labor');
+  const equipment = rows.filter((r) => r.shape === 'rental');
 
   const save = useMutation({
     mutationFn: ({ row, daily }: { row: PlanRow; daily: Daily }) =>
@@ -71,8 +71,8 @@ export function DayPlanCard({ plan, programId }: { plan: VenuePlan; programId: s
     onError: (e, { row }) => setErrors((x) => ({ ...x, [row.id]: e instanceof Error ? e.message : String(e) })),
   });
 
-  /** Totals drift is only checked here for labor; equipment charges are checked by the server, which knows minimum hires. */
-  const heldBySignOff = (r: PlanRow, d: Daily) => signedOff && !dayTyped && r.discipline === 'labor' && Math.abs(dailyTotal(d) - dailyTotal(saved(r))) > 1e-6;
+  /** Totals drift is only checked here for labor; rental charges are checked by the server, which knows minimum hires. */
+  const heldBySignOff = (r: PlanRow, d: Daily) => signedOff && !dayTyped && r.shape === 'labor' && Math.abs(dailyTotal(d) - dailyTotal(saved(r))) > 1e-6;
 
   const flush = (r: PlanRow, d = drafts[r.id]) => {
     if (!d || heldBySignOff(r, d)) return;
@@ -88,7 +88,7 @@ export function DayPlanCard({ plan, programId }: { plan: VenuePlan; programId: s
     return (
       <section className="card" aria-label="Plan by day">
         <h2>Plan by day</h2>
-        <div className="empty">This venue has no windows yet. Add its windows above to plan labor and equipment by day.</div>
+        <div className="empty">This venue has no windows yet. Add its windows above to plan labor and rentals by day.</div>
       </section>
     );
   }
@@ -169,21 +169,21 @@ export function DayPlanCard({ plan, programId }: { plan: VenuePlan; programId: s
       <span className="dp-label" title={`${r.lineCode} · ${r.code}`}>
         <span className="dp-name">{nameOf(r)}</span>
         <span className="hint">
-          {r.discipline === 'labor' ? (windowName(r.windowId) ?? (r.phase || 'no phase')) : r.code}
+          {r.shape === 'labor' ? (windowName(r.windowId) ?? (r.phase || 'no phase')) : r.code}
           {r.spreadAssumed && !drafts[r.id] ? ' · spread assumed' : ''}
           {noDays ? ' · days not set' : ''}
-          {r.discipline === 'labor' && r.billable === false ? ' · not billable' : ''}
-          {r.discipline === 'labor' && shiftNote(dayRates, r.shiftId) ? ` · ${shiftNote(dayRates, r.shiftId)} shift` : ''}
+          {r.shape === 'labor' && r.billable === false ? ' · not billable' : ''}
+          {r.shape === 'labor' && shiftNote(dayRates, r.shiftId) ? ` · ${shiftNote(dayRates, r.shiftId)} shift` : ''}
         </span>
       </span>
     );
     const totalCell = (
-      <span className={`dp-total${Math.abs(drift) > 1e-6 ? ' drift' : ''}`} title={`${fmt(total)} ${unitWord(r)}${r.chargedOnPeak ? ', charged on the most units on site at once' : ''}`}>
+      <span className={`dp-total${Math.abs(drift) > 1e-6 ? ' drift' : ''}`} title={`${fmt(total)} ${unitWord(r)}`}>
         {noDays ? <span className="hint">{fmt((r.crew ?? r.units ?? 0) * (r.days ?? 0))}</span> : <strong>{fmt(total)}</strong>}
         {Math.abs(drift) > 1e-6 && <span className="dp-drift">{drift > 0 ? '+' : ''}{fmt(drift)}</span>}
       </span>
     );
-    const cls = r.discipline === 'labor' ? 'lab' : 'eqp';
+    const cls = r.shape === 'labor' ? 'lab' : 'eqp';
     if (view === 'week') {
       return (
         <div key={r.id} className="dp-row" style={{ display: 'contents' }}>
@@ -335,7 +335,7 @@ export function DayPlanCard({ plan, programId }: { plan: VenuePlan; programId: s
               : 'Signed off: days can move, each row’s total stays as approved.'
             : view === 'week'
               ? 'Each week shows crew-days and unit-days; bars show the busiest day.'
-              : `Labor in people per day, equipment in units per day. Weekends shaded${holidays.size ? ', holidays marked' : ''}.`}
+              : `Labor in people per day, rentals in units per day. Weekends shaded${holidays.size ? ', holidays marked' : ''}.`}
         </span>
         <div className="actions">
           <div className="seg" role="group" aria-label="Scale">
@@ -366,7 +366,7 @@ export function DayPlanCard({ plan, programId }: { plan: VenuePlan; programId: s
       {editing && <Tools plan={plan} rows={rows} row={activeRow} selected={activeRow ? selectedDays(activeRow) : []} current={current} apply={apply} />}
 
       {rows.length === 0 ? (
-        <div className="empty">No labor or equipment at this venue yet.</div>
+        <div className="empty">No labor or rental rows at this venue yet.</div>
       ) : (
         <div className="table-wrap" onMouseUp={() => (dragging.current = false)}>
           <div className="dp" style={{ gridTemplateColumns: template, minWidth }}>
@@ -386,11 +386,11 @@ export function DayPlanCard({ plan, programId }: { plan: VenuePlan; programId: s
             })}
             {labor.length > 0 && section(view === 'week' ? 'Labor · crew-days per week' : 'Labor · people per day')}
             {labor.map(rowLine)}
-            {equipment.length > 0 && section(view === 'week' ? 'Equipment · unit-days per week' : 'Equipment · units per day')}
+            {equipment.length > 0 && section(view === 'week' ? 'Rental · unit-days per week' : 'Rental · units per day')}
             {equipment.map(rowLine)}
             {section('On site')}
             {labor.length > 0 && bars(crew, peakCrew, 'lab', 'Crew on site', view === 'week' ? 'Busiest day each week' : 'People, all labor rows')}
-            {equipment.length > 0 && bars(kit, peakKit, 'eqp', 'Equipment on site', view === 'week' ? 'Busiest day each week' : 'Units, not added to crew')}
+            {equipment.length > 0 && bars(kit, peakKit, 'eqp', 'Rented units on site', view === 'week' ? 'Busiest day each week' : 'Units, not added to crew')}
           </div>
         </div>
       )}

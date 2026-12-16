@@ -3,6 +3,8 @@
 // and the quantities,
 // editable while the plan is open. Everything here is at client rates.
 
+import { lineTitle } from '@rolling-forecast/domain';
+import { rowGroups } from '../lines-view';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { windowsSpan } from '@rolling-forecast/domain';
@@ -29,7 +31,7 @@ export function VenuePlanPage() {
   const plan = q.data;
   const crewPeak = useMemo(() => {
     if (!plan) return { crew: 0, day: null as string | null };
-    const labor = plan.rows.filter((r) => r.discipline === 'labor').map((r) => r.byDay);
+    const labor = plan.rows.filter((r) => r.shape === 'labor').map((r) => r.byDay);
     const days = [...new Set(labor.flatMap((d) => Object.keys(d ?? {})))].sort();
     const crew = onSite(labor, days);
     const max = Math.max(0, ...crew);
@@ -176,10 +178,9 @@ function RowPlace({ row, plan }: { row: PlanRow; plan: VenuePlan }) {
   );
 }
 
-const DISCIPLINE = { labor: 'Labor', equipment: 'Equipment', print: 'Print' } as const;
-
 function QuantitiesCard({ plan, programId, cur }: { plan: VenuePlan; programId: string; cur: string }) {
-  const groups = (['labor', 'equipment', 'print'] as const).map((d) => ({ d, rows: plan.rows.filter((r) => r.discipline === d) })).filter((g) => g.rows.length);
+  // Rows in groups by the pricing model of their items: Labor, Rental, Per unit.
+  const groups = rowGroups(plan.rows);
   return (
     <section className="card flush" aria-label="Quantities">
       <div className="card-head" style={{ padding: '18px 20px 0' }}>
@@ -206,10 +207,10 @@ function QuantitiesCard({ plan, programId, cur }: { plan: VenuePlan; programId: 
               </tr>
             </thead>
             {groups.map((g) => (
-              <tbody key={g.d}>
+              <tbody key={g.shape}>
                 <tr className="group">
                   <th scope="rowgroup" colSpan={6}>
-                    {DISCIPLINE[g.d]}
+                    {g.label}
                   </th>
                 </tr>
                 {g.rows.map((r) => (
@@ -227,9 +228,9 @@ function QuantitiesCard({ plan, programId, cur }: { plan: VenuePlan; programId: 
 function QtyRow({ row, plan, programId, cur }: { row: PlanRow; plan: VenuePlan; programId: string; cur: string }) {
   const line = plan.lines.find((l) => l.id === row.lineId);
   const fields: { key: 'crew' | 'units' | 'days' | 'quantity'; label: string; step: number }[] =
-    row.discipline === 'labor'
+    row.shape === 'labor'
       ? [{ key: 'crew', label: 'crew', step: 1 }, { key: 'days', label: 'days', step: 1 }]
-      : row.discipline === 'equipment'
+      : row.shape === 'rental'
         ? [{ key: 'units', label: 'units', step: 1 }, { key: 'days', label: 'days', step: 1 }]
         : [{ key: 'quantity', label: row.unit || 'qty', step: 1 }];
   return (
@@ -237,21 +238,23 @@ function QtyRow({ row, plan, programId, cur }: { row: PlanRow; plan: VenuePlan; 
       <td>
         {row.description || row.code}
         <div className="hint">
-          {row.code}
-          {row.discipline === 'labor' && !plan.canEdit ? <> · <RowPlace row={row} plan={plan} /></> : ''}
-          {row.discipline === 'labor' && row.billable === false ? ' · not billable' : ''}
+          {[row.code, row.itemDiscipline].filter(Boolean).join(' · ')}
+          {!row.inCatalog ? ' · not in the catalog' : ''}
+          {row.shape === 'labor' && !plan.canEdit ? <> · <RowPlace row={row} plan={plan} /></> : ''}
+          {row.shape === 'labor' && row.billable === false ? ' · not billable' : ''}
         </div>
-        {row.discipline === 'labor' && plan.canEdit && <WindowSelect row={row} windows={plan.venue.windows} programId={programId} disabled={false} />}
+        {row.shape === 'labor' && plan.canEdit && <WindowSelect row={row} windows={plan.venue.windows} programId={programId} disabled={false} />}
       </td>
       <td>
         <Link className="row-link" to="/p/$programId/lines/$lineId" params={{ programId, lineId: row.lineId }}>
           {line ? [line.workstream, line.category].filter(Boolean).join(' · ') : row.lineCode}
+          {line && <span className="sub">{lineTitle(line)}</span>}
         </Link>
       </td>
       <td>
         {row.daily ? (
           <div>
-            <strong>{number(Object.values(row.daily).reduce((s, v) => s + v, 0), 1)}</strong> {row.discipline === 'labor' ? 'crew-days' : 'unit-days'}
+            <strong>{number(Object.values(row.daily).reduce((s, v) => s + v, 0), 1)}</strong> {row.shape === 'labor' ? 'crew-days' : 'unit-days'}
             <div className="hint">Planned by day{Object.keys(row.daily).length ? `, ${date(Object.keys(row.daily).sort()[0]!)} to ${date(Object.keys(row.daily).sort().at(-1)!)}` : ''}</div>
           </div>
         ) : (

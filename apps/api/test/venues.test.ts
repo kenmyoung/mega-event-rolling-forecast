@@ -54,7 +54,7 @@ describe('venue codes, names and kind', () => {
     expect(retire.statusCode).toBe(409);
     expect(retire.json().error).toMatch(/stays in use/);
     // An expense line added with no venue goes to it.
-    const line = await send('POST', url('/lines'), { code: 'L-PW', workstream: 'Shared', category: 'Programme Mgmt', model: 'Expense' });
+    const line = await send('POST', url('/lines'), await ctx.lineBody({ workstream: 'Shared', category: 'Freight', model: 'Expense' }));
     expect(line.statusCode).toBe(201);
     expect((await send('GET', url(`/lines/${line.json().id}`))).json().venueId).toBe(all.id);
   });
@@ -130,7 +130,8 @@ describe('retiring a venue', () => {
     expect(retired.json().retired).toBe(true);
     expect(await total()).toBe(was);
     expect(was).toBeGreaterThan(0);
-    const fresh = await send('POST', url('/lines'), { code: 'L-RVP2', venueId: rvp.id, workstream: 'Signage', category: 'Production' });
+    const body = await ctx.lineBody({ venueId: rvp.id, workstream: 'Signage', category: 'Production' });
+    const fresh = await send('POST', url('/lines'), body);
     expect(fresh.statusCode).toBe(400);
     expect(fresh.json().error).toBe('Riverside Park is a retired venue. Restore it on Program setup to put a line there.');
     // Its own line can still be saved.
@@ -140,7 +141,7 @@ describe('retiring a venue', () => {
     expect((await send('GET', url(`/venues/${rvp.id}/plan`))).statusCode).toBe(200);
     const restored = await send('POST', url(`/venues/${rvp.id}/retire`), { retired: false, version: retired.json().version });
     expect(restored.json().retired).toBe(false);
-    expect((await send('POST', url('/lines'), { code: 'L-RVP2', venueId: rvp.id, workstream: 'Signage', category: 'Production' })).statusCode).toBe(201);
+    expect((await send('POST', url('/lines'), body)).statusCode).toBe(201);
     expect((await (await ctx.as('cluster@example.com'))('POST', url(`/venues/${rvp.id}/retire`), { retired: true, version: restored.json().version })).statusCode).toBe(403);
   });
 });
@@ -153,7 +154,7 @@ describe('venue windows and the rows placed on them', () => {
   };
   const laborRows = async (code: string) => {
     const v = await venue(code);
-    return ((await (await director())('GET', url(`/venues/${v.id}/plan`))).json().rows as any[]).filter((r) => r.discipline === 'labor');
+    return ((await (await director())('GET', url(`/venues/${v.id}/plan`))).json().rows as any[]).filter((r) => r.shape === 'labor');
   };
 
   it('takes several windows of one phase, and windows with no phase that are information only', async () => {
@@ -178,7 +179,7 @@ describe('venue windows and the rows placed on them', () => {
     expect(wrong.json().error).toBe('That value is not in the Phases list');
     // The list counts windows through the link, whatever each is called.
     const phases = (await (await director())('GET', url('/reference?list=phase&usage=1'))).json() as { value: string; usedBy: string }[];
-    expect(phases.find((p) => p.value === 'Install')!.usedBy).toBe('2 labor rows and 4 venue windows');
+    expect(phases.find((p) => p.value === 'Install')!.usedBy).toBe('4 venue windows');
     // Two live windows at one venue cannot share a name, whatever wrote the row.
     const hst = await venue('HST');
     await expect(
@@ -189,18 +190,19 @@ describe('venue windows and the rows placed on them', () => {
   it('places a labor row on a window, which gives it its phase and its first day', async () => {
     const send = await director();
     const hst = await venue('HST');
-    const line = (await send('POST', url('/lines'), { code: 'L-HST-LAB', venueId: hst.id, workstream: 'Look', category: 'Installation' })).json();
+    const line = (await send('POST', url('/lines'), { ...(await ctx.lineBody({ venueId: hst.id, workstream: 'Look', category: 'Installation' })), description: 'HST labor' })).json();
     const windows = await windowsOf('HST');
     const byName = (label: string) => windows.find((w) => w.label === label)!;
-    const row = { discipline: 'labor', code: 'LAB-INST', crew: 4, days: 2, tier: 'Estimate' };
+    const row = { ...(await ctx.pick('LAB-INST')), crew: 4, days: 2, tier: 'Estimate' };
+    const [install, derig] = [await ctx.listId('phase', 'Install'), await ctx.listId('phase', 'Derig')];
 
-    // No window: the row holds a phase only and its days are not set.
-    const loose = await send('POST', url(`/lines/${line.id}/rows`), { ...row, phase: 'Install' });
+    // No window: the row holds a phase from the list and its days are not set.
+    const loose = await send('POST', url(`/lines/${line.id}/rows`), { ...row, phaseId: install });
     expect(loose.statusCode, loose.body).toBe(201);
-    expect(loose.json()).toMatchObject({ phase: 'Install', windowId: null });
-    // On a window: the phase is the window's, whatever was sent.
-    const placed = await send('POST', url(`/lines/${line.id}/rows`), { ...row, phase: 'Derig', windowId: byName('Install court two').id });
-    expect(placed.json()).toMatchObject({ phase: 'Install', windowId: byName('Install court two').id });
+    expect(loose.json()).toMatchObject({ phase: 'Install', phaseId: install, windowId: null });
+    // On a window: the row shows the window's phase and holds none of its own, whatever was sent.
+    const placed = await send('POST', url(`/lines/${line.id}/rows`), { ...row, phaseId: derig, windowId: byName('Install court two').id });
+    expect(placed.json()).toMatchObject({ phase: 'Install', phaseId: null, windowId: byName('Install court two').id });
     let rows = await laborRows('HST');
     expect(rows.find((r) => r.id === loose.json().id)).toMatchObject({ byDay: null, spreadAssumed: false });
     expect(rows.find((r) => r.id === placed.json().id)).toMatchObject({ byDay: { '2030-06-03': 4, '2030-06-04': 4 }, spreadAssumed: true });
@@ -212,19 +214,19 @@ describe('venue windows and the rows placed on them', () => {
     const elsewhere = (await windowsOf('NAR')).find((w) => w.label === 'Install')!;
     expect((await send('POST', url(`/lines/${line.id}/rows`), { ...row, windowId: elsewhere.id })).statusCode).toBe(400);
 
-    // Moving the row to another window moves its days and its phase; taking it off leaves the phase.
+    // Moving the row to another window moves its days and its phase; taking it off leaves it with that window's phase as its own.
     const moved = await send('PATCH', url(`/lines/${line.id}/rows/${placed.json().id}`), { windowId: byName('Remove court one').id, version: placed.json().version });
     expect(moved.json()).toMatchObject({ phase: 'Derig', windowId: byName('Remove court one').id });
     rows = await laborRows('HST');
     expect(rows.find((r) => r.id === placed.json().id).byDay).toEqual({ '2030-06-01': 4, '2030-06-02': 4 });
     const off = await send('PATCH', url(`/lines/${line.id}/rows/${placed.json().id}`), { windowId: null, version: moved.json().version });
-    expect(off.json()).toMatchObject({ phase: 'Derig', windowId: null });
-    const back = await send('PATCH', url(`/lines/${line.id}/rows/${placed.json().id}`), { windowId: byName('Install court two').id, phase: 'Derig', version: off.json().version });
-    expect(back.json()).toMatchObject({ phase: 'Install', windowId: byName('Install court two').id });
+    expect(off.json()).toMatchObject({ phase: 'Derig', phaseId: derig, windowId: null });
+    const back = await send('PATCH', url(`/lines/${line.id}/rows/${placed.json().id}`), { windowId: byName('Install court two').id, phaseId: derig, version: off.json().version });
+    expect(back.json()).toMatchObject({ phase: 'Install', phaseId: null, windowId: byName('Install court two').id });
     expect((await windowsOf('HST')).find((w) => w.label === 'Install court two')!.rows).toBe(1);
     // Only a labor row is placed on a window.
     await expect(
-      ctx.client.query(`insert into quantity_rows (program_id, line_id, discipline, code, tier, quantity, window_id) values ($1, $2, 'print', 'PRN-001', 'Estimate', 1, $3)`, [ctx.programId, line.id, byName('Install court two').id]),
+      ctx.client.query(`insert into quantity_rows (program_id, line_id, legacy_code, tier, quantity, window_id) values ($1, $2, 'PRN-001', 'Estimate', 1, $3)`, [ctx.programId, line.id, byName('Install court two').id]),
     ).rejects.toThrow(/quantity_rows_labor_window/);
   });
 
@@ -259,7 +261,7 @@ describe('venue windows and the rows placed on them', () => {
     expect(gone.json().error).toMatch(/Ghost window was removed by someone else/);
 
     // The line stays at its venue while one of its rows is on a window there.
-    const line = ((await send('GET', url('/lines'))).json() as { id: string; code: string; version: number }[]).find((l) => l.code === 'L-HST-LAB')!;
+    const line = ((await send('GET', url('/lines'))).json() as { id: string; description: string; version: number }[]).find((l) => l.description === 'HST labor')!;
     const rvp = await venue('RVP');
     const move = await send('PATCH', url(`/lines/${line.id}`), { venueId: rvp.id, version: line.version });
     expect(move.statusCode).toBe(400);

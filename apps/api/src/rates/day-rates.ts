@@ -6,7 +6,7 @@
 // type or shift (rate_day_prices). On the wire and in the calculation engine a
 // day type or shift is named by its id, and an uplift by its assumption's key.
 
-import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNotNull, isNull, sql } from 'drizzle-orm';
 import { assumedDaily, dayRatesProblem, holidaysFirst, STARTER_SHIFTS, type Daily, type DayRatesInput, type DayTypeRef } from '@rolling-forecast/domain';
 import { dayTypeResolver, type DayRateSettings } from '@rolling-forecast/engine';
 import { checkAssumptionPicks } from '../assumptions.js';
@@ -86,7 +86,7 @@ export async function readDaySettings(db: Db, programId: string): Promise<DaySet
     db
       .select({ shiftId: quantityRows.shiftId, n: sql<number>`count(*)::int` })
       .from(quantityRows)
-      .where(and(eq(quantityRows.programId, programId), isNull(quantityRows.deletedAt), eq(quantityRows.discipline, 'labor')))
+      .where(and(eq(quantityRows.programId, programId), isNull(quantityRows.deletedAt), isNotNull(quantityRows.shiftId)))
       .groupBy(quantityRows.shiftId),
   ]);
   const prices = new Map(priced.map((p) => [p.dayTypeId ?? p.shiftId!, p.n]));
@@ -244,7 +244,8 @@ export async function repricedRows(db: Db, programId: string, next: DayRatesInpu
   const [current, lineRows, rows, venueRows, timelines] = await Promise.all([
     readDaySettings(db, programId),
     db.select({ id: forecastLines.id, venueId: forecastLines.venueId }).from(forecastLines).where(and(eq(forecastLines.programId, programId), isNull(forecastLines.deletedAt))),
-    db.select().from(quantityRows).where(and(eq(quantityRows.programId, programId), isNull(quantityRows.deletedAt), eq(quantityRows.discipline, 'labor'))),
+    // Labor rows are the rows with a shift.
+    db.select().from(quantityRows).where(and(eq(quantityRows.programId, programId), isNull(quantityRows.deletedAt), isNotNull(quantityRows.shiftId))),
     db.select({ id: venues.id, planStatus: venues.planStatus }).from(venues).where(eq(venues.programId, programId)),
     readTimelines(db, programId),
   ]);
@@ -258,7 +259,7 @@ export async function repricedRows(db: Db, programId: string, next: DayRatesInpu
   for (const r of rows) {
     if (!venueOf.has(r.lineId)) continue;
     const v = venue.get(venueOf.get(r.lineId) ?? '');
-    const daily = (r.daily as Daily | null) ?? assumedDaily({ discipline: 'labor', count: Number(r.count ?? 0), days: Number(r.days ?? 0), windowId: r.windowId }, timelines.get(v?.id ?? '') ?? []);
+    const daily = (r.daily as Daily | null) ?? assumedDaily({ shape: 'labor', count: Number(r.count ?? 0), days: Number(r.days ?? 0), windowId: r.windowId }, timelines.get(v?.id ?? '') ?? []);
     if (!daily) continue;
     if (!Object.entries(daily).some(([day, qty]) => qty > 0 && was(day) !== now(day))) continue;
     moved += 1;

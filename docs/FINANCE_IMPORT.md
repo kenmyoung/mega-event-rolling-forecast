@@ -73,7 +73,9 @@ The same flow loads two more kinds, with their own permissions:
 
 - **`expense_rows`**: cost rows on expense lines. Needs `lines.manage` and `costs.view`
   (Program Director, Finance lead, area managers). Fields: `line` (an expense line's code),
-  `description`, `quantity` (default 1), `unit`, `unitCost`, `basis` (`Estimate`, `Quoted` or
+  `description`, `quantity` (default 1), `unit` (a name in the program's Units list, ignoring
+  capitals; blank = no unit; any other name is refused, so add it on Program setup first),
+  `unitCost`, `basis` (`Estimate`, `Quoted` or
   `Signed`), `month` (`YYYY-MM`, blank = spread over the line) and `note`. A row is matched
   by its line and description. A typed unit cost replaces an assumption the row used. The
   line must already exist and be an expense line.

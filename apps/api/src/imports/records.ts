@@ -14,7 +14,8 @@
 import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { COMMITMENT_TYPES, EXPENSE_BASES, PO_STATUSES, type RecordImportMapping } from '@rolling-forecast/domain';
 import type { Db } from '../db/client.js';
-import { clientCommitments, expenseRows, forecastLines, purchaseOrders, supplierInvoices, teamOneTimeEntries, teamOneTimeRules, teamPeople } from '../db/schema.js';
+import { clientCommitments, expenseRows, forecastLines, purchaseOrders, referenceItems, supplierInvoices, teamOneTimeEntries, teamOneTimeRules, teamPeople } from '../db/schema.js';
+import { readCostRows } from '../forecast/line-records.js';
 import type { LogEntry } from './rate-card.js';
 import { columnIndex, type Cell, type Sheet } from './workbook.js';
 
@@ -22,7 +23,7 @@ type Kind = RecordImportMapping['kind'];
 type Value = string | number | null;
 
 interface FieldSpec {
-  type: 'text' | 'amount' | 'date' | 'month' | 'line' | 'expenseLine' | 'po' | 'person' | 'rule' | 'choice';
+  type: 'text' | 'amount' | 'date' | 'month' | 'line' | 'expenseLine' | 'po' | 'person' | 'rule' | 'choice' | 'unit';
   required?: boolean;
   choices?: readonly string[];
   /** Becomes this field's default when the mapping gives no column or default. */
@@ -60,7 +61,7 @@ export const RECORD_FIELDS: Record<Kind, Record<string, FieldSpec>> = {
     line: { type: 'expenseLine', required: true },
     description: { type: 'text', required: true },
     quantity: { type: 'amount', fallback: 1 },
-    unit: { type: 'text', fallback: '' },
+    unit: { type: 'unit', fallback: '' },
     unitCost: { type: 'amount', required: true },
     basis: { type: 'choice', choices: EXPENSE_BASES, fallback: 'Estimated' },
     month: { type: 'month', fallback: null },
@@ -89,6 +90,8 @@ export interface CurrentRecords {
   pos: Map<string, { id: string; amount: number; status: string; invoiced: number }>;
   /** Expense line codes (cost rows only). */
   expenseLines?: Set<string>;
+  /** Unit name (lower case) → the Units list value (cost rows only). */
+  units?: Map<string, { id: string; value: string }>;
   /** Person name (lower case) → { id, name }, or null when two people share the name (one-time costs only). */
   people?: Map<string, { id: string; name: string } | null>;
   /** Rule name (lower case) → { id, name } (one-time costs only). */
@@ -229,6 +232,13 @@ export function planRecords(sheets: Sheet[], mapping: RecordImportMapping, curre
           else if (!current.expenseLines?.has(text)) { err(rowNo, key0, `${key0}: forecast line ${text} is not an expense line`, 'invalid'); bad = true; }
           else fields[field] = text;
           break;
+        case 'unit': {
+          // A cost row's unit is a value of the Units list, spelled as the list spells it.
+          const u = current.units?.get(text.toLowerCase());
+          if (!u) { err(rowNo, key0, `${key0}: '${text}' is not in the Units list. Add it on Program setup first.`, 'unknown_item'); bad = true; }
+          else fields[field] = u.value;
+          break;
+        }
         case 'person': {
           const x = current.people?.get(text.toLowerCase());
           if (x === undefined) { err(rowNo, key0, `${key0}: no one called ${text} is on the team plan`, 'unknown_item'); bad = true; }
@@ -336,14 +346,17 @@ export async function currentRecords(db: Db, programId: string, kind: Kind): Pro
 
   if (kind === 'expense_rows') {
     const expense = await db.select({ id: forecastLines.id, code: forecastLines.code }).from(forecastLines).where(and(eq(forecastLines.programId, programId), eq(forecastLines.model, 'Expense'), isNull(forecastLines.deletedAt)));
-    const rows = await db.select().from(expenseRows).where(and(eq(expenseRows.programId, programId), isNull(expenseRows.deletedAt)));
+    const [rows, unitRows] = await Promise.all([
+      readCostRows(db, programId),
+      db.select({ id: referenceItems.id, value: referenceItems.value }).from(referenceItems).where(and(eq(referenceItems.programId, programId), eq(referenceItems.list, 'unit'), isNull(referenceItems.deletedAt))),
+    ]);
     for (const r of rows) {
       const line = codeOf.get(r.lineId);
       if (!line) continue;
       const fields = { line, description: r.description, quantity: num(r.quantity), unit: r.unit, unitCost: num(r.unitCost), basis: r.basis, month: r.month, note: r.note };
       existing.set(recordKey(kind, fields), { id: r.id, version: r.version, fields });
     }
-    return { lines, existing, pos, expenseLines: new Set(expense.map((l) => l.code)) };
+    return { lines, existing, pos, expenseLines: new Set(expense.map((l) => l.code)), units: new Map(unitRows.map((u) => [u.value.trim().toLowerCase(), u])) };
   }
   if (kind === 'one_time_costs') {
     const peopleRows = await db.select({ id: teamPeople.id, name: teamPeople.name }).from(teamPeople).where(and(eq(teamPeople.programId, programId), isNull(teamPeople.deletedAt)));
@@ -411,7 +424,7 @@ function columnsFor(kind: Kind, f: Record<string, Value>, current: CurrentRecord
         : kind === 'client_commitments'
           ? { reference: ['reference', s], line: ['lineId', (v) => current.lines.get(s(v))], type: ['type', s], amount: ['amount', s], date: ['date', (v) => v], note: ['note', s] }
           : kind === 'expense_rows'
-            ? { line: ['lineId', (v) => current.lines.get(s(v))], description: ['description', s], quantity: ['quantity', s], unit: ['unit', s], unitCost: ['unitCost', s], basis: ['basis', s], month: ['month', (v) => v], note: ['note', s] }
+            ? { line: ['lineId', (v) => current.lines.get(s(v))], description: ['description', s], quantity: ['quantity', s], unit: ['unitId', (v) => current.units?.get(s(v).trim().toLowerCase())?.id ?? null], unitCost: ['unitCost', s], basis: ['basis', s], month: ['month', (v) => v], note: ['note', s] }
             : {
                 person: ['personId', (v) => current.people!.get(s(v).toLowerCase())!.id],
                 rule: ['ruleId', (v) => current.rules!.get(s(v).toLowerCase())!.id],
@@ -423,7 +436,7 @@ function columnsFor(kind: Kind, f: Record<string, Value>, current: CurrentRecord
   const out: Record<string, unknown> = {};
   for (const [field, [column, convert]] of Object.entries(map)) if (field in f) out[column] = convert(f[field] ?? null);
   // A typed unit cost from the file replaces an assumption the row was using.
-  if (kind === 'expense_rows' && 'unitCost' in f) out.unitCostAssumptionKey = '';
+  if (kind === 'expense_rows' && 'unitCost' in f) out.unitCostAssumptionId = null;
   return out;
 }
 

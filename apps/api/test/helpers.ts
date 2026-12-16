@@ -48,7 +48,31 @@ export async function setup() {
     return ((await admin('POST', `/programs/${seeded.programId}/reference`, { list, value })).json() as { id: string }).id;
   }
 
-  return { app, db, client, programId: seeded.programId!, userId, roleId, listId, as, cookie, close: async () => { await app.close(); await client.close(); } };
+  /** What a quantity row is for, by the code of a catalog item or a mix of the demo program: `{ itemId }` or `{ mixId }`. */
+  async function pick(code: string): Promise<{ itemId: string } | { mixId: string }> {
+    const admin = await as('admin@example.com');
+    const items = (await admin('GET', `/programs/${seeded.programId}/catalog`)).json() as { id: string; code: string }[];
+    const item = items.find((i) => i.code === code);
+    if (item) return { itemId: item.id };
+    const mixes = (await admin('GET', `/programs/${seeded.programId}/mixes`)).json() as { id: string; code: string }[];
+    const mix = mixes.find((m) => m.code === code);
+    if (!mix) throw new Error(`No item or mix has the code ${code}`);
+    return { mixId: mix.id };
+  }
+
+  /** A new line's list picks by name: its workstream, and the category its commercial model takes. */
+  async function lineBody(l: { venueId?: string | null; workstream: string; category: string; model?: 'Rate card' | 'Fixed' | 'Expense' }) {
+    const expense = l.model === 'Expense';
+    const body: { venueId?: string; model?: 'Rate card' | 'Fixed' | 'Expense'; workstreamId: string; revenueCategoryId?: string; expenseCategoryId?: string } = {
+      ...(l.venueId ? { venueId: l.venueId } : {}),
+      ...(l.model ? { model: l.model } : {}),
+      workstreamId: await listId('workstream', l.workstream),
+      ...(expense ? { expenseCategoryId: await listId('expense_category', l.category) } : { revenueCategoryId: await listId('revenue_category', l.category) }),
+    };
+    return body;
+  }
+
+  return { app, db, client, programId: seeded.programId!, userId, roleId, listId, pick, lineBody, as, cookie, close: async () => { await app.close(); await client.close(); } };
 }
 
 type Send = Awaited<ReturnType<Awaited<ReturnType<typeof setup>>['as']>>;
