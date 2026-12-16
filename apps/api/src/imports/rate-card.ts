@@ -13,6 +13,14 @@ export interface CurrentRates {
   /** Live, non-expired supplier rates keyed by "supplier|code". */
   supplierRates: Map<string, { id: string; rate: number; status: string; share: number; dayPrices?: Record<string, number>; rental?: RentalTermsInput }[]>;
   suppliers: Set<string>;
+  /** Supplier names as stored, by name key (capitals and end spaces ignored), so a card's spelling finds the supplier it means. */
+  supplierNames?: Map<string, string>;
+  /** Name keys of retired suppliers: they take no new quotes. */
+  retiredSuppliers?: Set<string>;
+  /** Item codes as stored, by code key (capitals and end spaces ignored). */
+  itemCodes?: Map<string, string>;
+  /** Code keys of the program's mixes: an item cannot take one. */
+  mixCodes?: Set<string>;
   /** Day prices on the Active and Proposed client rates, by code. */
   activeClientDays?: Map<string, Record<string, number>>;
   proposedClientDays?: Map<string, Record<string, number>>;
@@ -24,7 +32,7 @@ export interface CurrentRates {
   /** Names already in the program's Units and Disciplines lists, as name keys (see listKey). */
   units?: Set<string>;
   disciplines?: Set<string>;
-  /** Keys of the live assumptions whose purpose is Margin: the ones a fallback margin may name. */
+  /** Keys of the live assumptions whose purpose is Margin: the ones an item's estimated cost margin may name. */
   marginKeys?: Set<string>;
 }
 
@@ -161,6 +169,10 @@ export function planRateCard(sheets: Sheet[], mapping: RateCardMapping, current:
   const clientRates = new Map<string, PlannedClientRate>();
   const supplierRates: PlannedSupplierRate[] = [];
   const newSuppliers = new Set<string>();
+  // Codes and supplier names are compared ignoring capitals: a card's spelling resolves to the one already stored, or to the first one this card uses.
+  const codeSpelling = new Map(current.itemCodes ?? []);
+  const supplierSpelling = new Map(current.supplierNames ?? []);
+  const spelled = (known: Map<string, string>, value: string) => known.get(listKey(value)) ?? (known.set(listKey(value), value), value);
   /** Client prices taken so far across sheets: code → where from. */
   const loaded = new Map<string, { rate: number; label: string }>();
   let rowsRead = 0;
@@ -170,6 +182,10 @@ export function planRateCard(sheets: Sheet[], mapping: RateCardMapping, current:
   for (const m of mapping.sheets) {
     const sheet = sheets.find((s) => s.name === m.sheet && (m.file === undefined || s.file === m.file));
     const label = m.label || m.sheet;
+    if (m.kind === 'supplier' && current.retiredSuppliers?.has(listKey(m.supplier))) {
+      log.push({ level: 'error', type: 'mapping', sheet: label, row: null, code: '', message: `${spelled(supplierSpelling, m.supplier)} is a retired supplier. Restore it on the Suppliers tab of Rate cards to load quotes for it` });
+      continue;
+    }
     if (!sheet) {
       log.push({ level: 'error', type: 'missing_sheet', sheet: m.sheet, row: null, code: '', message: `Sheet '${m.sheet}' is not in ${m.file ?? 'the uploaded files'}` });
       continue;
@@ -298,7 +314,7 @@ export function planRateCard(sheets: Sheet[], mapping: RateCardMapping, current:
       }
 
       for (const [i, spec] of rates.entries()) {
-        let finalCode = code + spec.suffix;
+        let finalCode = spelled(codeSpelling, code + spec.suffix);
         if (onMain(spec)) continue;
         if (consumed.has(spec.column.toUpperCase())) continue;
         let days = i === mainIndex && hasDays ? dayPrices : undefined;
@@ -354,13 +370,14 @@ export function planRateCard(sheets: Sheet[], mapping: RateCardMapping, current:
           }
           const share = cShare >= 0 ? readPrice(row[cShare]) : { kind: 'empty' as const };
           const shareValue = share.kind === 'number' ? (share.value > 1 ? share.value / 100 : share.value) : 1;
-          const existing = current.supplierRates.get(`${m.supplier}|${finalCode}`) ?? [];
+          const supplier = spelled(supplierSpelling, m.supplier);
+          const existing = current.supplierRates.get(`${supplier}|${finalCode}`) ?? [];
           if (existing.length === 1 && same(existing[0]!.rate, rate) && existing[0]!.status === m.supplierStatus && same(existing[0]!.share, shareValue) && (!mapsDays || sameDays(existing[0]!.dayPrices, days)) && (!mapsRental || sameRental(existing[0]!.rental, hire))) {
             unchanged++;
             continue;
           }
-          if (!current.suppliers.has(m.supplier)) newSuppliers.add(m.supplier);
-          supplierRates.push({ supplier: m.supplier, code: finalCode, rate, status: m.supplierStatus, share: shareValue, replaces: existing.map((e) => e.id), ...(mapsDays ? (days ? { dayPrices: days } : {}) : nonEmpty(existing[0]?.dayPrices) ? { dayPrices: existing[0]!.dayPrices! } : {}), ...(mapsRental ? (hire ? { rental: hire } : {}) : hasRental(existing[0]?.rental) ? { rental: existing[0]!.rental! } : {}) });
+          if (!current.suppliers.has(supplier)) newSuppliers.add(supplier);
+          supplierRates.push({ supplier, code: finalCode, rate, status: m.supplierStatus, share: shareValue, replaces: existing.map((e) => e.id), ...(mapsDays ? (days ? { dayPrices: days } : {}) : nonEmpty(existing[0]?.dayPrices) ? { dayPrices: existing[0]!.dayPrices! } : {}), ...(mapsRental ? (hire ? { rental: hire } : {}) : hasRental(existing[0]?.rental) ? { rental: existing[0]!.rental! } : {}) });
           continue;
         }
 
@@ -380,12 +397,16 @@ export function planRateCard(sheets: Sheet[], mapping: RateCardMapping, current:
           log.push({ level: 'error', type: 'cost_item', sheet: label, row: rowNo, code: finalCode, message: `${finalCode} is a cost-only component and cannot take a client rate – not loaded` });
           continue;
         }
+        if (!existingItem && current.mixCodes?.has(listKey(finalCode))) {
+          log.push({ level: 'error', type: 'invalid', sheet: label, row: rowNo, code: finalCode, message: `${finalCode} is the code of a mix, so an item cannot take it – not loaded` });
+          continue;
+        }
         loaded.set(finalCode, { rate, label });
         if (!existingItem) {
           const item: NewItem = {
             code: finalCode,
             discipline,
-            description,
+            description: description || finalCode,
             unit: spec.unit || rowUnit || 'each',
             side: m.defaults.side === 'Cost' ? 'Sell' : m.defaults.side,
             pricing: m.defaults.pricing ?? (mapsRental ? 'Rental' : mapsDays ? 'Labor' : 'Unit'),
@@ -426,7 +447,7 @@ export function planRateCard(sheets: Sheet[], mapping: RateCardMapping, current:
     return values.filter((v) => v.trim() && !seen.has(listKey(v)) && seen.add(listKey(v))).map((v) => v.trim());
   };
   const created = [...newItems.values()];
-  // A fallback margin must be a live assumption whose purpose is Margin; an item that names anything else loads without one.
+  // An estimated cost margin must be a live assumption whose purpose is Margin; an item that names anything else loads without one.
   if (current.marginKeys) {
     const refused = new Set<string>();
     for (const item of created) {
@@ -434,7 +455,7 @@ export function planRateCard(sheets: Sheet[], mapping: RateCardMapping, current:
       refused.add(item.fallbackMarginKey);
       item.fallbackMarginKey = '';
     }
-    for (const key of refused) log.push({ level: 'warning', type: 'mapping', sheet: '', row: null, code: '', message: `Fallback margin '${key}' is not a live assumption with the purpose Margin – new items load without a fallback margin` });
+    for (const key of refused) log.push({ level: 'warning', type: 'mapping', sheet: '', row: null, code: '', message: `Estimated cost margin '${key}' is not a live assumption with the purpose Margin – new items load without one` });
   }
   const newListValues = { unit: missingFrom(current.units, created.map((i) => i.unit)), discipline: missingFrom(current.disciplines, created.map((i) => i.discipline)) };
   const count = (t: LogType) => log.filter((l) => l.type === t).length;

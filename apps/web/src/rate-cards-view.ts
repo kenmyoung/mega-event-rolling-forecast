@@ -12,14 +12,18 @@ export interface CatalogQuery {
   filter: CatalogFilter;
   /** When set, only these item codes. */
   only?: string[];
+  /** Retired items are left out unless asked for. */
+  retired?: boolean;
 }
 
-export function filterCatalog(items: CatalogItem[], { q, discipline, pricing, filter, only }: CatalogQuery): CatalogItem[] {
+export function filterCatalog(items: CatalogItem[], { q, discipline, pricing, filter, only, retired }: CatalogQuery): CatalogItem[] {
   const needle = q.trim().toLowerCase();
   const codes = only ? new Set(only) : null;
   return items.filter(
     (i) =>
       (!codes || codes.has(i.code)) &&
+      // An item named by a link from elsewhere is shown even when retired.
+      (retired || !!codes || !i.retired) &&
       (!needle || i.code.toLowerCase().includes(needle) || i.description.toLowerCase().includes(needle)) &&
       (!discipline || i.discipline === discipline) &&
       (!pricing || i.pricing === pricing) &&
@@ -37,3 +41,21 @@ export function proposedChange(i: CatalogItem): number | null {
 }
 
 export const disciplines = (items: CatalogItem[]) => [...new Set(items.map((i) => i.discipline).filter(Boolean))].sort();
+
+/** Items a new record can pick: not retired, plus the one the record already has. */
+export const pickable = <T extends { code: string; retired?: boolean }>(items: readonly T[] | undefined, current = ''): T[] => (items ?? []).filter((i) => !i.retired || i.code === current);
+
+/** What removing an item, mix or supplier comes to: delete while nothing uses it, otherwise retire. */
+export function removal(r: { retired: boolean; uses?: number; usedBy?: string }): { canDelete: boolean; note: string } {
+  const inUse = (r.uses ?? 0) > 0;
+  return {
+    canDelete: !inUse,
+    note: inUse
+      ? r.retired
+        ? `Retired. Still used by ${r.usedBy}, which keep it. It is not offered for new records.`
+        : `Used by ${r.usedBy}, so it cannot be deleted. Retiring takes it out of the pickers and leaves it on the records that have it.`
+      : r.retired
+        ? 'Retired, and nothing uses it.'
+        : '',
+  };
+}

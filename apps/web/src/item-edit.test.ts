@@ -8,14 +8,18 @@ const labor = (over: Partial<CatalogItem> = {}): CatalogItem =>
   ({
     id: 'i1',
     code: 'LAB-001',
+    disciplineId: 'd1',
     discipline: 'Crew',
     description: 'Crew lead',
+    unitId: 'u1',
     unit: 'day',
     side: 'Sell',
     pricing: 'Labor',
     minHireDays: 0,
     variant: '',
+    parentId: null,
     parentCode: '',
+    retired: false,
     version: 4,
     clientRate: 1000,
     clientAgreement: 'Submitted',
@@ -109,8 +113,40 @@ describe('editing an item and its rates in one form', () => {
     expect(edit(labor(), (d) => (d.client.base = 'abc'))).toEqual({ error: 'abc is not a price' });
     expect(edit(labor(), (d) => (d.client.base = ''))).toEqual({ error: 'Enter the base price as well as the day prices' });
     expect(edit(labor({ active: { id: 'r', version: 1, agreement: 'Draft', rate: 5 } }), (d) => (d.client.base = ''))).toMatchObject({ error: expect.stringContaining('Enter a client price') });
-    expect(edit(labor(), (d) => (d.details.unit = ' '))).toEqual({ error: 'The item needs a unit' });
+    expect(edit(labor(), (d) => (d.details.unitId = ''))).toEqual({ error: 'Pick the item’s unit' });
+    expect(edit(labor(), (d) => (d.details.description = ' '))).toEqual({ error: 'The item needs a description' });
     expect(edit(labor(), (d) => (d.suppliers.s1!.base = '-1'))).toEqual({ error: 'Crewco: -1 is not a price' });
+  });
+
+  it('saves the unit and discipline as the list values picked', () => {
+    const plan = edit(labor(), (d) => {
+      d.details.unitId = 'u2';
+      d.details.disciplineId = '';
+    });
+    expect(plan).toMatchObject({ steps: [{ kind: 'item', body: { unitId: 'u2', disciplineId: null } }] });
+  });
+
+  it('keeps to the part of the form each right covers', () => {
+    const change = (d: ItemDraft) => {
+      d.details.description = 'Crew lead (nights)';
+      d.suppliers.s1!.status = 'Signed';
+      d.client.base = '1100';
+    };
+    const start = startDraft(labor(), [quote], KEYS);
+    const draft = structuredClone(start);
+    change(draft);
+    // Maintaining the catalog: item details and supplier quotes, not the client price.
+    const keeper = planSave(labor(), [quote], start, draft, { costs: true, details: true, clientRates: false });
+    expect((keeper as { steps: { kind: string }[] }).steps.map((x) => x.kind)).toEqual(['item', 'supplier']);
+    // Working on client rates: the client price and status, not the item or its quotes.
+    const pricing = planSave(labor(), [quote], start, draft, { costs: false, details: false, clientRates: true });
+    expect((pricing as { steps: { kind: string }[] }).steps.map((x) => x.kind)).toEqual(['propose', 'adopt']);
+    // An item with no unit yet can still have its client price changed.
+    const bare = labor({ unitId: null, unit: '' });
+    const s2 = startDraft(bare, [], KEYS);
+    const d2 = structuredClone(s2);
+    d2.client.base = '1100';
+    expect(planSave(bare, [], s2, d2, { costs: false, details: false })).toMatchObject({ steps: [{ kind: 'propose' }, { kind: 'adopt' }] });
   });
 
   it('gives a new item its first client rate as a proposal', () => {

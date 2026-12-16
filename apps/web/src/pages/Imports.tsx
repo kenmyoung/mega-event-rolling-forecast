@@ -13,9 +13,10 @@ import { ErrorBox, Kpi, Skeletons } from '../components/ui';
 import { date, money, number } from '../format';
 import { rentalSummary } from '../rental-view';
 import { missingFields, recordPreviewBody, startingMapping } from '../import-mapping';
-import { guessedPicks, headingsAt, initialPicker, marginChoices, previewBody, roleFor, samplesAt, setPick, type PickerState } from '../rate-card-picker';
+import { guessedPicks, headingsAt, initialPicker, marginChoices, previewBody, roleFor, samplesAt, setPick, supplierOnly, type PickerState } from '../rate-card-picker';
 import { CLIENT_AGREEMENTS, COLUMN_ROLE_LABELS, LIST_LABELS, picksProblems, PRICING_TEMPLATES, type PricingTemplate, type ColumnPick, type ColumnRole, type DayTypeRef, type RoleKind, type SheetPicks } from '@rolling-forecast/domain';
-import { FORECAST_KEYS, useCatalog } from '../queries';
+import { FORECAST_KEYS, useReference } from '../queries';
+import { pickerValues } from '../lists-view';
 import { importsRoute } from '../router';
 
 export const KIND_LABELS: Record<ImportKind, string> = {
@@ -29,7 +30,7 @@ export const KIND_LABELS: Record<ImportKind, string> = {
 /** Who may run each kind, as the server checks it. */
 export const mayImport = (k: ImportKind, can: (c: string) => boolean) =>
   k === 'rate_card'
-    ? can('catalog.manage') && can('client_rates.manage')
+    ? can('catalog.manage')
     : k === 'expense_rows'
       ? can('lines.manage') && can('costs.view')
       : k === 'one_time_costs'
@@ -507,7 +508,12 @@ const meaningful = (k: string, v: unknown) =>
 
 function RateCardMapper({ detail, onPreview, pending }: { detail: ImportDetail; onPreview: (body: unknown) => void; pending: boolean }) {
   const dayTypes = useMemo(() => detail.dayTypes ?? [], [detail.dayTypes]);
-  const initial = useMemo(() => initialPicker(detail.sheets, dayTypes, detail.mapping), [detail.sheets, dayTypes, detail.mapping]);
+  // Client prices need their own right. Without it every sheet is read as a supplier quote.
+  const mayClient = useProgram().can('client_rates.manage');
+  const initial = useMemo(() => {
+    const picked = initialPicker(detail.sheets, dayTypes, detail.mapping);
+    return picked && !mayClient ? supplierOnly(picked) : picked;
+  }, [detail.sheets, dayTypes, detail.mapping, mayClient]);
   const [state, setState] = useState<PickerState | null>(initial);
   useEffect(() => setState(initial), [initial]);
   // Previewing stores the mapping, which comes back as the new starting point.
@@ -526,7 +532,14 @@ function RateCardMapper({ detail, onPreview, pending }: { detail: ImportDetail; 
           <button type="button" className="btn primary small" onClick={() => onPreview(detail.mapping)} disabled={pending}>
             {pending ? 'Checking…' : detail.status === 'previewed' ? 'Preview again' : 'Preview changes'}
           </button>
-          <button type="button" className="btn small" onClick={() => setState(initialPicker(detail.sheets, dayTypes, null))}>
+          <button
+            type="button"
+            className="btn small"
+            onClick={() => {
+              const fresh = initialPicker(detail.sheets, dayTypes, null);
+              setState(fresh && !mayClient ? supplierOnly(fresh) : fresh);
+            }}
+          >
             Pick the columns again
           </button>
         </div>
@@ -569,21 +582,27 @@ function RateCardMapper({ detail, onPreview, pending }: { detail: ImportDetail; 
         <h2>Map columns</h2>
         <span className="hint">{detail.mapping ? 'Started from the last import of this card. Check each column.' : 'Guessed from the headings. Check what each column holds.'}</span>
       </div>
-      <div className="form-grid" style={{ marginBottom: 12 }}>
-        <div className="form-field">
-          <label htmlFor={ids.agreement}>New client prices are</label>
-          <select id={ids.agreement} value={state.agreement} onChange={(e) => setState({ ...state, agreement: e.target.value as PickerState['agreement'] })}>
-            {CLIENT_AGREEMENTS.map((a) => (
-              <option key={a}>{a}</option>
-            ))}
-          </select>
+      {mayClient ? (
+        <div className="form-grid" style={{ marginBottom: 12 }}>
+          <div className="form-field">
+            <label htmlFor={ids.agreement}>New client prices are</label>
+            <select id={ids.agreement} value={state.agreement} onChange={(e) => setState({ ...state, agreement: e.target.value as PickerState['agreement'] })}>
+              {CLIENT_AGREEMENTS.map((a) => (
+                <option key={a}>{a}</option>
+              ))}
+            </select>
+          </div>
         </div>
-      </div>
+      ) : (
+        <p className="notice" role="note">
+          You can load supplier quotes. Loading client prices needs the right to manage client rates.
+        </p>
+      )}
       <NewItemFields state={state} onChange={setState} />
       <div className="picker-sheets">
         {state.sheets.map((s, i) => {
           const info = detail.sheets.find((x) => x.name === s.sheet && (s.file === undefined || x.file === s.file));
-          return info ? <SheetPicker key={`${s.file ?? ''}/${s.sheet}`} info={info} picks={s} dayTypes={dayTypes} many={new Set(detail.sheets.map((x) => x.file)).size > 1} onChange={(p) => update(i, p)} /> : null;
+          return info ? <SheetPicker key={`${s.file ?? ''}/${s.sheet}`} info={info} picks={s} dayTypes={dayTypes} many={new Set(detail.sheets.map((x) => x.file)).size > 1} mayClient={mayClient} onChange={(p) => update(i, p)} /> : null;
         })}
       </div>
       <div className="action-bar" style={{ marginTop: 16 }}>
@@ -607,14 +626,15 @@ function RateCardMapper({ detail, onPreview, pending }: { detail: ImportDetail; 
   );
 }
 
-/** Discipline and fallback margin for the items this import creates. */
+/** Discipline and estimated cost margin for the items this import creates. */
 function NewItemFields({ state, onChange }: { state: PickerState; onChange: (s: PickerState) => void }) {
   const { programId, can } = useProgram();
   const showMargin = can('costs.view');
-  const catalog = useCatalog(programId);
+  const reference = useReference(programId);
   const assumptions = useQuery({ queryKey: ['assumptions', programId], queryFn: () => api<AssumptionRow[]>(`/programs/${programId}/assumptions`), enabled: showMargin });
   const ids = { discipline: useId(), list: useId(), margin: useId() };
-  const disciplines = [...new Set((catalog.data ?? []).map((i) => i.discipline.trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+  // The program's Disciplines list. A name it lacks is added to the list when the import is committed.
+  const disciplines = pickerValues(reference.data, 'discipline');
   const margins = marginChoices(assumptions.data ?? [], state.newItems.fallbackMarginKey);
   const set = (k: keyof PickerState['newItems'], v: string) => onChange({ ...state, newItems: { ...state.newItems, [k]: v } });
   return (
@@ -632,7 +652,7 @@ function NewItemFields({ state, onChange }: { state: PickerState; onChange: (s: 
         </div>
         {showMargin && (
           <div className="form-field">
-            <label htmlFor={ids.margin}>Fallback margin</label>
+            <label htmlFor={ids.margin}>Estimated cost margin</label>
             <select id={ids.margin} value={state.newItems.fallbackMarginKey} onChange={(e) => set('fallbackMarginKey', e.target.value)}>
               <option value="">None</option>
               {margins.map((m) => (
@@ -649,7 +669,7 @@ function NewItemFields({ state, onChange }: { state: PickerState; onChange: (s: 
   );
 }
 
-function SheetPicker({ info, picks, dayTypes, many, onChange }: { info: SheetInfo; picks: SheetPicks; dayTypes: DayTypeRef[]; many: boolean; onChange: (p: SheetPicks) => void }) {
+function SheetPicker({ info, picks, dayTypes, many, mayClient, onChange }: { info: SheetInfo; picks: SheetPicks; dayTypes: DayTypeRef[]; many: boolean; mayClient: boolean; onChange: (p: SheetPicks) => void }) {
   const ids = { include: useId(), header: useId(), kind: useId(), supplier: useId(), status: useId() };
   const headings = headingsAt(info, picks.headerRow);
   const samples = samplesAt(info, picks.headerRow);
@@ -687,7 +707,9 @@ function SheetPicker({ info, picks, dayTypes, many, onChange }: { info: SheetInf
             <div className="form-field">
               <label htmlFor={ids.kind}>Prices on this sheet</label>
               <select id={ids.kind} value={picks.kind} onChange={(e) => onChange({ ...picks, kind: e.target.value as SheetPicks['kind'] })}>
-                <option value="client">Client prices</option>
+                <option value="client" disabled={!mayClient}>
+                  Client prices
+                </option>
                 <option value="supplier">Supplier quote</option>
               </select>
             </div>

@@ -23,7 +23,7 @@ describe('pricing models', () => {
     expect(catalog.find((i: any) => i.code === 'LAB-INST').pricing).toBe('Labor');
     expect((await install('GET', url('/catalog'))).json().find((i: any) => i.code === 'EQP-LIFT').pricing).toBe('Rental');
 
-    const created = await director('POST', url('/catalog'), { code: 'VEH-TEST', description: 'Test sedan', unit: 'vehicle' });
+    const created = await director('POST', url('/catalog'), { code: 'VEH-TEST', description: 'Test sedan', unitId: await ctx.listId('unit', 'vehicle') });
     expect(created.statusCode).toBe(201);
     let item = (await director('GET', url('/catalog'))).json().find((i: any) => i.code === 'VEH-TEST');
     expect(item.pricing).toBe('Unit');

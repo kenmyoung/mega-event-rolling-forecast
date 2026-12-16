@@ -330,15 +330,27 @@ export interface RateVersionRef {
 export interface CatalogItem {
   id: string;
   code: string;
+  /** The value of the Disciplines list the item links to, and its name now. */
+  disciplineId: string | null;
   discipline: string;
   description: string;
+  /** The value of the Units list the item links to, and its name now. */
+  unitId: string | null;
   unit: string;
   side: string;
   pricing: PricingModel;
   minHireDays: number;
   variant: string;
+  /** The item this one is a variant of, and that item's code now. */
+  parentId: string | null;
   parentCode: string;
+  /** A retired item is not offered for new records and keeps pricing the ones that have it. */
+  retired: boolean;
   version: number;
+  /** For people who maintain the catalog: how many records use the item, in words, and how many of them are quantity rows or team positions. */
+  uses?: number;
+  usedBy?: string;
+  rowUses?: number;
   clientRate: number;
   clientAgreement: string;
   /** Client price by day type or shift id where it differs from the base (card price or program uplift). */
@@ -375,6 +387,12 @@ export interface ClientRateVersion {
 export interface Supplier {
   id: string;
   name: string;
+  description: string;
+  address: string;
+  /** A retired supplier is not offered for new quotes and keeps the ones it has. */
+  retired: boolean;
+  /** How many quotes it has, expired ones included. */
+  quotes: number;
   version: number;
 }
 
@@ -405,6 +423,8 @@ export interface MixProfile {
   code: string;
   description: string;
   unit: string;
+  /** A retired mix is not offered for new rows. */
+  retired?: boolean;
 }
 
 export interface AssumptionVersion {

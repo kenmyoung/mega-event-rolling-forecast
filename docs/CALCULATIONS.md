@@ -25,6 +25,10 @@ Tiers are system lists in the app: their names and order are fixed, and a progra
 - **Revenue commitment tiers are on their way out.** Lump-sum revenue (a fixed contract, an approved budget, an assumption) is still ranged by them, exactly as in the workbook. They go when every forecast line matures through the quantity tiers; that change will be recorded here with its reference cases. A new program starts them level with the quantity tiers that replace them (Assumption = Allowance, Budget approved = Estimate, Fixed contract = Approved).
 - **A blank quantity tier cannot be stored.** The workbook lets a row have no tier (item 8 below) and ranges it at 0%. The database only holds listed tiers, so the app can never produce such a row; the engine keeps the rule for inputs that do.
 
+## Catalog wording
+
+The item field the v3 workbook calls the fallback margin is shown in the app as the **Estimated cost margin**, and the pricing model stored as `Unit` is shown as **Per unit**. Only the words changed: the calculation, the stored values and the engine's identifiers (`fallbackMarginId`, `itemsOnFallback`) are the same, and the reference cases in `test-data/reference` were not touched. The rate check that read "No supplier rate or fallback margin" now reads "No supplier rate or estimated cost margin". A catalog item's unit, discipline, estimated cost margin and variant parent are stored as links; the engine still receives the unit name and the assumption key in `ProgramInput`.
+
 ## Workbook behaviours to confirm
 
 3. **Revenue basis precedence.** A line's revenue EAC is: the fixed contract (only when its model is Fixed and a contract exists), else rate-card revenue, else the approved budget, else the revenue assumption. A Rate-card line with a signed fixed contract ignores the contract, and a Fixed line with quantities but no contract uses its rate-card revenue.

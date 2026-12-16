@@ -22,6 +22,7 @@ import {
 import { calculateProgram, type LineResult, type PricedRow } from '@rolling-forecast/engine';
 import { checkAssumptionPick, checkAssumptionPicks } from '../assumptions.js';
 import { pickShift } from '../rates/day-rates.js';
+import { readItems, readMixes } from '../rates/catalog.js';
 import { audit, businessFields } from '../audit.js';
 import { principalFor } from '../auth.js';
 import type { Db } from '../db/client.js';
@@ -140,10 +141,7 @@ export async function priced(db: Db, programId: string, set: 'active' | 'preview
 /** Descriptions and units for catalog items and mix profiles, by code. */
 export async function describeCodes(db: Db, programId: string, codes: string[]) {
   if (!codes.length) return new Map<string, { description: string; unit: string }>();
-  const [items, mixes] = await Promise.all([
-    db.select({ code: catalogItems.code, description: catalogItems.description, unit: catalogItems.unit }).from(catalogItems).where(and(eq(catalogItems.programId, programId), isNull(catalogItems.deletedAt), inArray(catalogItems.code, codes))),
-    db.select({ code: mixProfiles.code, description: mixProfiles.description, unit: mixProfiles.unit }).from(mixProfiles).where(and(eq(mixProfiles.programId, programId), isNull(mixProfiles.deletedAt), inArray(mixProfiles.code, codes))),
-  ]);
+  const [items, mixes] = await Promise.all([readItems(db, programId, inArray(catalogItems.code, codes)), readMixes(db, programId, inArray(mixProfiles.code, codes))]);
   return new Map([...mixes, ...items].map((i) => [i.code, { description: i.description, unit: i.unit }]));
 }
 
@@ -219,12 +217,21 @@ export function lineRoutes(app: FastifyInstance, db: Db) {
     }
   }
 
-  async function checkRowCode(programId: string, discipline: string, code: string) {
-    const [item] = await db.select({ side: catalogItems.side }).from(catalogItems).where(and(eq(catalogItems.programId, programId), eq(catalogItems.code, code), isNull(catalogItems.deletedAt)));
-    if (item) return;
+  /** A row names a live catalog item (or, for print, a mix) by its code. A retired one stays on the rows that have it and is not picked for others. */
+  async function checkRowCode(programId: string, discipline: string, code: string, current?: string) {
+    if (code === current) return;
+    const retired = (what: string) => badRequest(`${code} is a retired ${what}. Restore it on the Rate cards screen to use it on a new row.`);
+    const [item] = await db.select({ retiredAt: catalogItems.retiredAt }).from(catalogItems).where(and(eq(catalogItems.programId, programId), eq(catalogItems.code, code), isNull(catalogItems.deletedAt)));
+    if (item) {
+      if (item.retiredAt) throw retired('item');
+      return;
+    }
     if (discipline === 'print') {
-      const [mix] = await db.select({ id: mixProfiles.id }).from(mixProfiles).where(and(eq(mixProfiles.programId, programId), eq(mixProfiles.code, code), isNull(mixProfiles.deletedAt)));
-      if (mix) return;
+      const [mix] = await db.select({ retiredAt: mixProfiles.retiredAt }).from(mixProfiles).where(and(eq(mixProfiles.programId, programId), eq(mixProfiles.code, code), isNull(mixProfiles.deletedAt)));
+      if (mix) {
+        if (mix.retiredAt) throw retired('mix');
+        return;
+      }
     }
     throw badRequest(`${code} is not in the catalog${discipline === 'print' ? ' or the mix profiles' : ''}`);
   }
@@ -384,7 +391,7 @@ export function lineRoutes(app: FastifyInstance, db: Db) {
     const { version, code, quantity, crew, units, days, uplift, ...rest } = quantityRowUpdateSchema.parse(req.body);
     const [before] = await db.select().from(quantityRows).where(and(eq(quantityRows.id, rowId), eq(quantityRows.lineId, line.id), isNull(quantityRows.deletedAt)));
     if (!before) throw notFound('Row not found');
-    if (code !== undefined) await checkRowCode(programId, before.discipline, code);
+    if (code !== undefined) await checkRowCode(programId, before.discipline, code, before.code);
     if (before.daily && (crew !== undefined || units !== undefined || days !== undefined)) {
       throw badRequest('This row is planned day by day. Change its days on the venue plan.');
     }

@@ -47,16 +47,25 @@ const MAX_BYTES = 25 * 1024 * 1024;
 type ImportRow = typeof imports.$inferSelect;
 type Kind = 'rate_card' | RecordImportMapping['kind'];
 const isRecordKind = (k: string): k is RecordImportMapping['kind'] => (RECORD_IMPORT_KINDS as readonly string[]).includes(k);
-/** Who may run each kind of import. Record imports also need to see costs. */
+/**
+ * Who may run each kind of import. Record imports also need to see costs. A
+ * rate card needs the catalog right to upload; a client card also needs the
+ * client rates right once its mapping says it is one (see clientCardRight).
+ */
 const capabilityFor = (kind: string): Capability[] =>
   kind === 'rate_card'
-    ? ['catalog.manage', 'client_rates.manage']
+    ? ['catalog.manage']
     : kind === 'expense_rows'
       ? ['lines.manage', 'costs.view']
       : kind === 'one_time_costs'
         ? ['team.staff', 'pay.view']
         : ['commitments.manage', 'costs.view'];
 const mayImport = (who: Principal, kind: string) => capabilityFor(kind).every((c) => can(who, c));
+/** A card with a client sheet changes client rates, so it needs that right too. A supplier card needs to see costs. */
+function clientCardRight(who: Principal, mapping: RateCardMapping) {
+  if (mapping.sheets.some((m) => m.kind === 'client') && !can(who, 'client_rates.manage')) throw new HttpError(403, 'Loading a client rate card needs the right to propose, adopt and agree client rates. You can load supplier cards.');
+  if (mapping.sheets.some((m) => m.kind === 'supplier') && !can(who, 'costs.view')) throw new HttpError(403, 'Loading a supplier card needs the right to see costs.');
+}
 
 const recordFields = (kind: RecordImportMapping['kind']) =>
   Object.entries(RECORD_FIELDS[kind]).map(([field, spec]) => ({ field, type: spec.type, required: !!spec.required, choices: spec.choices ?? null }));
@@ -202,21 +211,14 @@ export function importRoutes(app: FastifyInstance, db: Db) {
     const model = String((req.query as { model?: string }).model ?? '');
     if (!(PRICING_TEMPLATES as readonly string[]).includes(model)) throw new HttpError(400, `Give model as one of ${PRICING_TEMPLATES.join(', ')}`);
     const [program] = await db.select({ name: programs.name }).from(programs).where(eq(programs.id, programId));
-    const items = await db.select({ unit: catalogItems.unit, discipline: catalogItems.discipline }).from(catalogItems).where(and(eq(catalogItems.programId, programId), isNull(catalogItems.deletedAt)));
-    // The dropdowns offer the program's Units and Disciplines lists in their own order, then anything
-    // else its items already use (items hold the name as text until they link to the lists).
+    // The dropdowns offer the program's Units and Disciplines lists in their own order.
     const lists = await readLists(db, programId);
-    const offered = (list: ReferenceList, used: string[]) => {
-      const names = lists.filter((r) => r.list === list && !r.retiredAt).map((r) => r.value);
-      const known = new Set(lists.filter((r) => r.list === list).map((r) => listKey(r.value)));
-      const extra = [...new Set(used.map((x) => x.trim()).filter((x) => x && !known.has(listKey(x))))].sort((a, b) => a.localeCompare(b));
-      return [...names, ...extra];
-    };
+    const offered = (list: ReferenceList) => lists.filter((r) => r.list === list && !r.retiredAt).map((r) => r.value);
     const file = await rateCardTemplate(model as PricingTemplate, {
       programName: program?.name ?? '',
       dayTypes: await dayTypesOf(programId),
-      units: offered('unit', items.map((i) => i.unit)),
-      disciplines: offered('discipline', items.map((i) => i.discipline)),
+      units: offered('unit'),
+      disciplines: offered('discipline'),
     });
     reply.header('Content-Type', XLSX).header('Content-Disposition', `attachment; filename="${templateFileName(model as PricingTemplate)}"`);
     return reply.send(file);
@@ -232,6 +234,7 @@ export function importRoutes(app: FastifyInstance, db: Db) {
     const dayTypes = await dayTypesOf(programId);
     // A filled-in template needs no mapping: go straight to the preview.
     const fromTemplate = templateMapping(sheets, dayTypes);
+    if (fromTemplate) clientCardRight(who, fromTemplate);
     const planned = fromTemplate ? { mapping: fromTemplate, plan: planRateCard(sheets, fromTemplate, await currentRates(db, programId)), status: 'previewed' } : { status: 'uploaded' };
     const [row] = await db
       .insert(imports)
@@ -323,7 +326,10 @@ export function importRoutes(app: FastifyInstance, db: Db) {
     if (isRecordKind(row.kind)) {
       mapping = recordImportMappingSchema.parse({ kind: row.kind, ...(req.body as object) });
       if (mapping.kind !== row.kind) throw new HttpError(400, `This import is for ${row.kind.replace(/_/g, ' ')}`);
-    } else mapping = rateCardMappingSchema.parse(req.body);
+    } else {
+      mapping = rateCardMappingSchema.parse(req.body);
+      clientCardRight(who, mapping);
+    }
     const planned = await planImport(db, row, mapping);
     const [after] = await db
       .update(imports)
@@ -364,6 +370,7 @@ export function importRoutes(app: FastifyInstance, db: Db) {
         return summaryOf(after!);
       }
       const mapping = row.mapping as RateCardMapping;
+      clientCardRight(who, mapping);
       const plan = replanned as RateCardPlan;
       const change = await applyPlan(t, { programId, actorId: who.userId, plan, agreement: mapping.agreement, note: mapping.note, fileName: row.fileName });
       const [after] = await t

@@ -44,7 +44,7 @@ Rules:
 - A change to a role's rights applies on the holder's next request, and is recorded in the audit log with the rights before and after.
 - **Lock-out protection.** A program must always have at least one member whose roles let them both manage roles and rights and add and remove team members. Removing a membership, or taking a right off a role, is refused when it would break that.
 - The system admin sits outside roles: they can do everything in every program, and are the only ones who create programs.
-- On the Rate cards screen, editing an item together with its client rate needs both **Maintain the catalog…** and **Propose, adopt and agree client rates**. The API checks each right on its own.
+- On the Rate cards screen the item form is split by right. **Maintain the catalog…** opens an item's details, its supplier quotes and the Suppliers tab; **Propose, adopt and agree client rates** opens its client prices and status. Someone with one of them sees the other part read only. See [Catalog, rates and suppliers](#catalog-rates-and-suppliers).
 
 ## Tiers
 
@@ -69,9 +69,9 @@ A program list is a fixed list whose values are the program's own. The applicati
 | Workstreams | The major bodies of work | Forecast lines, team positions (Area) |
 | Revenue categories | The kind of revenue a line earns | Forecast lines (Category) |
 | Expense categories | The kind of cost a line carries | Nothing yet: lines gain the field when they are reworked |
-| Units | Units of measure | Catalog items, mix profiles, assumptions (Per, a true link), expense rows |
+| Units | Units of measure | Catalog items, mix profiles and assumptions (Per), all true links; expense rows |
 | Phases | Periods of work at a venue | Labor quantity rows, venue windows |
-| Disciplines | The trade a catalog item belongs to | Catalog items |
+| Disciplines | The trade a catalog item belongs to | Catalog items (a true link) |
 | Clusters | Groupings of venues | Venues |
 
 Rules, all enforced by the API and the database:
@@ -113,7 +113,7 @@ Which field takes which purpose (`ASSUMPTION_USES`):
 | Purpose | Value | Fields that offer it |
 |---|---|---|
 | Revenue estimate | Money | A forecast line's Revenue assumption |
-| Margin | Percentage | A forecast line's Margin assumption; a catalog item's Fallback margin |
+| Margin | Percentage | A forecast line's Margin assumption; a catalog item's Estimated cost margin |
 | Labor uplift | Percentage | Day type and shift uplifts |
 | Team cost rate | Percentage | A team position's Benefits and Bonus; a one-time team cost based on salary |
 | Unit cost | Money | An expense row's unit cost; a one-time team cost per person |
@@ -130,7 +130,7 @@ Rules, enforced by the API and the database:
 - **Paste several** on the Assumptions page: one per line as description, purpose, value. The rows are read and shown first, and nothing is added until every row is right. The person pasting owns them.
 - A new program starts with no assumptions. Copying them from another program takes every assumption that is not retired, at its adopted value, as version 1 with the same key, description and purpose; the person making the copy owns them.
 
-Day type and shift uplifts are stored links to the assumption. The other fields that pick an assumption still store its key as text; each becomes a stored link when its own record type is reworked (catalog items, forecast lines and expense rows, team plan). Keys never change, so the text stays right until then.
+Day type and shift uplifts and a catalog item's estimated cost margin are stored links to the assumption. The other fields that pick an assumption still store its key as text; each becomes a stored link when its own record type is reworked (forecast lines and expense rows, team plan). Keys never change, so the text stays right until then.
 
 API: `GET /programs/:id/assumptions` (`?include=retired`), `POST /programs/:id/assumptions`, `POST /programs/:id/assumptions/bulk`, `POST /programs/:id/assumptions/proposals`, `/adopt`, `/discard`, `PATCH /programs/:id/assumptions/:key`, `POST /programs/:id/assumptions/:key/retire`, `/reactivate`, and `GET /programs/:id/assumptions/:key/history`, `/events`.
 
@@ -153,6 +153,21 @@ Rules, enforced by the API and the database:
 - Saving a program's first day type retires the per-row labor uplift. See [CALCULATIONS.md](CALCULATIONS.md#day-type-labor-rates).
 
 API: `GET /programs/:id/day-rates`, `POST /programs/:id/day-rates/preview` (how many rows a set would reprice), `PUT /programs/:id/day-rates` (the whole set with the program version; a day type or shift with an `id` is an existing one, one without is new, one left out is removed).
+
+## Catalog, rates and suppliers
+
+The Rate cards screen holds the program's catalog items, their client rates, supplier quotes and the suppliers themselves. Nothing here is copied from another program, and every record's change is one entry in the audit log.
+
+- **Items.** The **code** is typed (it is the rate card's code) and must be different from every other item and mix in the program, ignoring capitals and end spaces. A code can be changed; quantity rows, team positions and mix or recipe links follow it. **Description** and **Unit** are required. **Unit** and **Discipline** are picked from the program's lists and stored as links, so a rename on the Lists screen shows on every item, and a retired value stays on the items that have it. **Side** (`ITEM_SIDES`: sell, cost only, both) and **Pricing model** (`PRICING_MODELS`: labor, rental, per unit) are fixed lists the database checks. **Estimated cost margin** is picked from the live Margin assumptions and stored as a link; it costs the item while it has no supplier quote. **Variant of** links a variant to its parent item.
+- **What an item can stop being.** The pricing model changes only while no quantity row or team position uses the item, because each takes its shape from it. An item cannot become cost only while it has a client rate, is in a mix or is on a quantity row, and cannot stop having a cost side while it is a component in a recipe. A parent cannot be deleted while it has variants.
+- **Delete or retire.** An item is deleted only while nothing uses it (no client rate, supplier quote, recipe, mix, variant, quantity row or team position). Otherwise it is **retired**: it leaves the pickers, stays on the records that have it and keeps pricing them, and can be restored. Mixes work the same way against quantity rows.
+- **Suppliers** are records of their own with a name, a description and an address, kept on the **Suppliers** tab. The name must be different from the others, ignoring capitals and end spaces. Renaming is free: quotes link to the supplier, so the new name shows everywhere. A supplier is deleted only while it has no quotes; otherwise it is retired, which stops it being offered for new quotes and keeps the ones it has.
+- **Supplier quotes.** Status is one of `SUPPLIER_RATE_STATUSES`. A supplier has **one live quote per item**: a second is refused unless it replaces the first, which then becomes Expired. Volume shares that do not total 100% stay a flag, not an error.
+- **Client rates** move through `RATE_LIFECYCLES` (proposed, active, superseded); the database checks the value.
+- **Recipes and mixes.** A recipe component must have a cost side, cannot be retired when added, and cannot lead back to its own item. A mix's description, unit and components can be changed, its code too; its shares total 100%.
+- **Rights.** `catalog.manage` covers item details, supplier quotes and suppliers. `client_rates.manage` covers client prices and their status. The API checks each on its own.
+
+API: `GET/POST /programs/:id/catalog`, `PATCH/DELETE /programs/:id/catalog/:itemId`, `POST /programs/:id/catalog/:itemId/retire` (`{ retired, version }`); `GET/POST /programs/:id/suppliers`, `PATCH/DELETE /programs/:id/suppliers/:supplierId`, `POST …/retire`; `POST /programs/:id/supplier-rates` (`replace: true` to expire the supplier's live quote for the item); `GET/POST /programs/:id/mixes`, `PATCH/DELETE /programs/:id/mixes/:mixId`, `POST …/retire`. Items are written with `unitId`, `disciplineId` and `parentId`; reads give the names beside the ids.
 
 ## Starting from a blank database
 

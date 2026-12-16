@@ -3,6 +3,7 @@
 // was typed, which saves to make and in what order, and says it in words.
 // Pure, so the rules are tested without the screen.
 
+import { PRICING_LABELS } from '@rolling-forecast/domain';
 import type { CatalogItem, PricingModel, RentalTerms, SupplierRate } from './api';
 import { readDayPrices } from './day-types-view';
 import { draftFrom, readRental, type RentalDraft } from './rental-view';
@@ -13,12 +14,17 @@ export type QuoteStatus = SupplierRate['status'];
 export interface DetailsDraft {
   code: string;
   description: string;
-  discipline: string;
-  unit: string;
+  /** The picked value of the Disciplines list, '' for none. */
+  disciplineId: string;
+  /** The picked value of the Units list. */
+  unitId: string;
   side: string;
   pricing: PricingModel;
   minHireDays: string;
   fallbackMarginKey: string;
+  /** The item this one is a variant of, '' for none, and the variant's name. */
+  parentId: string;
+  variant: string;
 }
 
 /** Prices as typed, for every pricing model, so switching model keeps what was there. */
@@ -56,12 +62,14 @@ export function startDraft(item: CatalogItem, supplierRates: readonly SupplierRa
     details: {
       code: item.code,
       description: item.description,
-      discipline: item.discipline,
-      unit: item.unit,
+      disciplineId: item.disciplineId ?? '',
+      unitId: item.unitId ?? '',
       side: item.side,
       pricing: item.pricing,
       minHireDays: String(item.minHireDays ?? 0),
       fallbackMarginKey: item.fallbackMarginKey ?? '',
+      parentId: item.parentId ?? '',
+      variant: item.variant ?? '',
     },
     client: pricesFrom(from?.rate, from?.dayPrices, from?.rental, dayKeys),
     status: asStatus(from?.agreement),
@@ -112,31 +120,44 @@ export interface SavePlan {
 
 const STATUS_WORD: Record<ClientStatus, string> = { Draft: 'draft', Submitted: 'submitted', Agreed: 'agreed' };
 
+/** What the person may change: the two rights split the form. Left out, a part is allowed. */
+export interface SaveRights {
+  costs: boolean;
+  /** Item details and supplier quotes: the right to maintain the catalog. */
+  details?: boolean;
+  /** Client prices and client status: the right to work on client rates. */
+  clientRates?: boolean;
+}
+
 /**
  * The saves for an edited item, in order: details, supplier quotes, then the
  * client rate (propose, adopt, or a status change on the rate in use).
  */
-export function planSave(item: CatalogItem, supplierRates: readonly SupplierRate[], start: ItemDraft, draft: ItemDraft, opts: { costs: boolean }): SavePlan | { error: string } {
+export function planSave(item: CatalogItem, supplierRates: readonly SupplierRate[], start: ItemDraft, draft: ItemDraft, opts: SaveRights): SavePlan | { error: string } {
   const steps: SaveStep[] = [];
   const words: string[] = [];
   const d = draft.details;
   const model = d.pricing;
+  const mayDetails = opts.details ?? true;
+  const mayRates = opts.clientRates ?? true;
 
   // Details.
-  if (!d.code.trim()) return { error: 'The item needs a code' };
-  if (!d.unit.trim()) return { error: 'The item needs a unit' };
-  const minHire = Number(d.minHireDays || 0);
-  if (!Number.isInteger(minHire) || minHire < 0 || minHire > 365) return { error: 'Minimum hire days is a whole number from 0 to 365' };
-  if (!same(d, start.details)) {
-    const body: Record<string, unknown> = { description: d.description.trim(), discipline: d.discipline.trim(), unit: d.unit.trim(), side: d.side, pricing: d.pricing, minHireDays: minHire };
+  if (mayDetails && !same(d, start.details)) {
+    if (!d.code.trim()) return { error: 'The item needs a code' };
+    if (!d.description.trim()) return { error: 'The item needs a description' };
+    if (!d.unitId) return { error: 'Pick the item’s unit' };
+    const minHire = Number(d.minHireDays || 0);
+    if (!Number.isInteger(minHire) || minHire < 0 || minHire > 365) return { error: 'Minimum hire days is a whole number from 0 to 365' };
+    const body: Record<string, unknown> = { description: d.description.trim(), disciplineId: d.disciplineId || null, unitId: d.unitId, side: d.side, pricing: d.pricing, minHireDays: minHire };
     if (opts.costs) body.fallbackMarginKey = d.fallbackMarginKey.trim();
+    if (d.parentId !== start.details.parentId || d.variant !== start.details.variant) Object.assign(body, { parentId: d.parentId || null, variant: d.parentId ? d.variant.trim() : '' });
     if (d.code.trim() !== item.code) body.code = d.code.trim();
     steps.push({ kind: 'item', body });
-    words.push(d.pricing !== item.pricing ? `Save the item details and price it as ${d.pricing}` : 'Save the item details');
+    words.push(d.pricing !== item.pricing ? `Save the item details and price it as ${PRICING_LABELS[d.pricing]}` : 'Save the item details');
   }
 
   // Supplier quotes, changed in place.
-  if (opts.costs) {
+  if (opts.costs && mayDetails) {
     for (const r of supplierRates) {
       const now = draft.suppliers[r.id];
       const was = start.suppliers[r.id];
@@ -157,7 +178,7 @@ export function planSave(item: CatalogItem, supplierRates: readonly SupplierRate
 
   // Client rate.
   let asksWhen = false;
-  if (d.side !== 'Cost') {
+  if (mayRates && d.side !== 'Cost') {
     const read = readPrices(model, draft.client);
     if (isError(read)) return { error: read.error };
     const before = readPrices(model, start.client);

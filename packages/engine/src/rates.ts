@@ -243,7 +243,7 @@ export function resolveRates(input: {
     let check = 'OK';
     if (p.supplierShare > 0 && Math.abs(p.supplierShare - 1) > 0.001) check = 'Supplier shares ≠ 100%';
     else if (!isCost && p.clientRate === 0) check = 'No active client rate';
-    else if (!isCost && costRank === 0 && fallbackMargin === 0) check = 'No supplier rate or fallback margin';
+    else if (!isCost && costRank === 0 && fallbackMargin === 0) check = 'No supplier rate or estimated cost margin';
     items.set(item.code, {
       code: item.code,
       unit: item.unit,

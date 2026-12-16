@@ -20,7 +20,8 @@ import {
 import type { Db } from '../db/client.js';
 import { insertDayPrices, priceKinds, readDayPrices, readDayRates, seedShifts } from './day-rates.js';
 import { loadAssumptions } from '../assumptions.js';
-import { assumptions, catalogItems, clientRates, mixComponents, mixProfiles, rateChanges, recipes, supplierRates, suppliers } from '../db/schema.js';
+import { assumptionDefs, assumptions, catalogItems, clientRates, mixComponents, mixProfiles, rateChanges, recipes, supplierRates, suppliers } from '../db/schema.js';
+import { listIdsFor, readItems, readMixes } from './catalog.js';
 
 export interface RateData {
   assumptions: Assumption[];
@@ -47,12 +48,12 @@ const dec = (v: number) => String(v);
 export async function readRateData(db: Db, programId: string) {
   const live = <T extends { programId: any; deletedAt: any }>(t: T) => and(eq(t.programId, programId), isNull(t.deletedAt));
   const [items, crs, sups, srs, rcs, mixes, asms, dayPrices] = await Promise.all([
-    db.select().from(catalogItems).where(live(catalogItems)),
+    readItems(db, programId),
     db.select().from(clientRates).where(live(clientRates)),
     db.select().from(suppliers).where(live(suppliers)),
     db.select().from(supplierRates).where(live(supplierRates)),
     db.select().from(recipes).where(live(recipes)),
-    db.select().from(mixProfiles).where(live(mixProfiles)),
+    readMixes(db, programId),
     db.select().from(assumptions).where(live(assumptions)),
     readDayPrices(db, programId),
   ]);
@@ -122,18 +123,28 @@ export async function loadRateData(tx: Db, programId: string, actorId: string | 
   const itemId = new Map<string, string>();
   const seen = new Set<string>();
   const catalog = data.catalog.filter((i) => (seen.has(i.code) ? false : (seen.add(i.code), true)));
+  // The data names units, disciplines and margins; the items link to them. Names the lists lack are added.
+  const unitId = await listIdsFor(tx, programId, 'unit', [...catalog.map((i) => i.unit), ...data.mixes.map((m) => m.unit ?? '')], actorId);
+  const disciplineId = await listIdsFor(tx, programId, 'discipline', catalog.map((i) => i.discipline), actorId);
+  const defs = await tx.select({ id: assumptionDefs.id, key: assumptionDefs.key }).from(assumptionDefs).where(eq(assumptionDefs.programId, programId));
+  const marginId = new Map(defs.map((d) => [d.key, d.id]));
   await insertChunked(catalog, async (c) => {
     const rows = await tx
       .insert(catalogItems)
       .values(
         c.map((i) => ({
-          programId, code: i.code, discipline: i.discipline, description: i.description ?? '', unit: i.unit, side: i.side, pricing: pricingOf(i),
-          minHireDays: i.minHireDays, fallbackMarginKey: i.fallbackMarginId, variant: i.variant ?? '', parentCode: i.parentCode ?? '', ...by,
+          programId, code: i.code, disciplineId: disciplineId(i.discipline), description: i.description || i.code, unitId: unitId(i.unit), side: i.side, pricing: pricingOf(i),
+          minHireDays: i.minHireDays, estimatedMarginId: marginId.get(i.fallbackMarginId) ?? null, variant: i.variant ?? '', ...by,
         })),
       )
       .returning({ id: catalogItems.id, code: catalogItems.code });
     for (const r of rows) itemId.set(r.code, r.id);
   });
+  // A variant links to its parent once every item has an id.
+  for (const i of catalog) {
+    const parent = i.parentCode ? itemId.get(i.parentCode) : undefined;
+    if (parent && parent !== itemId.get(i.code)) await tx.update(catalogItems).set({ parentId: parent }).where(eq(catalogItems.id, itemId.get(i.code)!));
+  }
   const idFor = (code: string) => {
     const id = itemId.get(code);
     if (!id) throw new Error(`Unknown catalog item ${code}`);
@@ -185,7 +196,7 @@ export async function loadRateData(tx: Db, programId: string, actorId: string | 
   );
 
   for (const m of data.mixes) {
-    const [mix] = await tx.insert(mixProfiles).values({ programId, code: m.code, description: m.description ?? '', unit: m.unit ?? '', ...by }).returning();
+    const [mix] = await tx.insert(mixProfiles).values({ programId, code: m.code, description: m.description ?? '', unitId: unitId(m.unit), ...by }).returning();
     const comps = data.mixComponents.filter((c) => c.mixCode === m.code);
     if (comps.length) await tx.insert(mixComponents).values(comps.map((c) => ({ mixId: mix!.id, itemId: idFor(c.itemCode), share: dec(c.share) })));
   }

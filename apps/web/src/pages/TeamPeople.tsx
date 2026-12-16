@@ -122,7 +122,7 @@ export function PeoplePanel({ p, access }: { p: SeatPosition; access: Access }) 
       )}
 
       {!people.length ? (
-        <p className="hint">No one in these seats yet. Until someone is added, open seats are forecast at the budget salary (or the fallback estimate) from their expected start.</p>
+        <p className="hint">No one in these seats yet. Until someone is added, open seats are forecast at the budget salary (or the estimate from the role’s rate) from their expected start.</p>
       ) : (
         <div className="table-wrap">
           <table className="data compact">

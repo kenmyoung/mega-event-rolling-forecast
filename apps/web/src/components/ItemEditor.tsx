@@ -4,25 +4,52 @@
 // Save makes every change, in order, and the form says beforehand what it
 // will do. A changed client price becomes a new rate version, used now or
 // kept as a proposal; supplier quotes are changed in place.
+//
+// Two rights split the form. Maintaining the catalog covers the item's
+// details and its supplier quotes; working on client rates covers the client
+// prices and status. Someone with one of them sees the whole form and can
+// change their part.
 
-import { PRICING_MODELS, SUPPLIER_RATE_STATUSES } from '@rolling-forecast/domain';
+import { ITEM_SIDES, PRICING_MODELS, SIDE_LABELS, SUPPLIER_RATE_STATUSES, type ReferenceList } from '@rolling-forecast/domain';
 import { useMutation } from '@tanstack/react-query';
 import { useId, useState, type ReactNode } from 'react';
-import { api, type CatalogItem, type PricingModel, type SupplierRate } from '../api';
+import { api, type CatalogItem, type PricingModel, type ReferenceItem, type SupplierRate } from '../api';
 import { heldPriceKeys, priceColumns } from '../day-types-view';
 import { planSave, startDraft, type ClientStatus, type ItemDraft, type PricesDraft, type QuoteStatus } from '../item-edit';
-import { useDayRates } from '../queries';
+import { useCatalog, useDayRates, useReference } from '../queries';
 import { AssumptionSelect, useAssumptionRows } from './AssumptionSelect';
 import { RentalFields } from './RentalSetup';
 import { useProgram } from './Shell';
 import { UnsavedNote, useUnsavedChanges } from './Unsaved';
 import { ErrorBox, Skeletons } from './ui';
 
-export const PRICING_LABEL: Record<string, string> = { Labor: 'Labor (day-type prices)', Rental: 'Rental (hire periods)', Unit: 'Unit (one price per unit)' };
+export const PRICING_LABEL: Record<string, string> = { Labor: 'Labor (day-type prices)', Rental: 'Rental (hire periods)', Unit: 'Per unit (one price per unit)' };
+export const SIDE_HINT: Record<string, string> = { Sell: 'Sell (client-priced)', Cost: 'Cost only (component)', Both: 'Both' };
+
+/** The values of a program list a field can pick, by id: the ones not retired, and the one the record already has. */
+export function listChoices(items: ReferenceItem[] | undefined, list: ReferenceList, currentId?: string | null): ReferenceItem[] {
+  return (items ?? []).filter((r) => r.list === list && (!r.retired || r.id === currentId));
+}
+
+/** Picks a value of a program list. An empty list says where its values are added. */
+export function ListSelect({ id, items, list, value, onChange, required, disabled }: { id: string; items: ReferenceItem[] | undefined; list: ReferenceList; value: string; onChange: (id: string) => void; required?: boolean; disabled?: boolean }) {
+  const choices = listChoices(items, list, value);
+  return (
+    <select id={id} value={value} onChange={(e) => onChange(e.target.value)} required={required} disabled={disabled}>
+      <option value="">{required ? 'Choose…' : 'None'}</option>
+      {choices.map((c) => (
+        <option key={c.id} value={c.id}>
+          {c.value}
+          {c.retired ? ' (retired)' : ''}
+        </option>
+      ))}
+    </select>
+  );
+}
 export const PRICING_HINT: Record<string, string> = {
   Labor: 'Labor items can take prices for the program’s day types and shifts, set up under Day types.',
   Rental: 'Rental items are hired by the day: cards can add longer periods (a week, four weeks) and drop-off and pick-up per unit.',
-  Unit: 'Unit items charge one price per unit, however long they are used.',
+  Unit: 'Per unit items charge one price per unit, however long they are used.',
 };
 const CLIENT_STATUSES: { value: ClientStatus; label: string }[] = [
   { value: 'Draft', label: 'Draft, not yet submitted' },
@@ -40,6 +67,10 @@ function Form({ item, supplierRates, onDone, onSaved, dayCols }: { item: Catalog
   const { programId, program, can } = useProgram();
   const cur = program?.currency ?? 'USD';
   const costs = can('costs.view');
+  const mayDetails = can('catalog.manage');
+  const mayRates = can('client_rates.manage');
+  const lists = useReference(programId).data;
+  const catalog = useCatalog(programId).data;
   const margins = useAssumptionRows(programId, costs);
   // Quotes that were live when the form opened; one set to Expired here stays on screen until saved.
   const [quotes] = useState(() => (costs ? supplierRates.filter((r) => r.status !== 'Expired') : []));
@@ -47,7 +78,11 @@ function Form({ item, supplierRates, onDone, onSaved, dayCols }: { item: Catalog
   const [start] = useState(() => startDraft(item, quotes, [...new Set([...dayCols.map((c) => c.key), ...heldPriceKeys([item.proposed?.dayPrices ?? item.active?.dayPrices, ...quotes.map((q) => q.dayPrices)])])]));
   const [d, setD] = useState<ItemDraft>(start);
   const { dirty } = useUnsavedChanges(d, { baseline: start });
-  const plan = planSave(item, quotes, start, d, { costs });
+  const plan = planSave(item, quotes, start, d, { costs, details: mayDetails, clientRates: mayRates });
+  const unitName = lists?.find((r) => r.id === d.details.unitId)?.value ?? item.unit;
+  // A quantity row and a team position take their shape from the pricing model, so it is fixed while any use the item.
+  const pricingFixed = (item.rowUses ?? 0) > 0;
+  const parents = (catalog ?? []).filter((i) => i.id !== item.id && (!i.retired || i.id === d.details.parentId) && i.parentId !== item.id);
   const model = d.details.pricing;
   const sellsToClient = d.details.side !== 'Cost';
   const recoding = d.details.code.trim() && d.details.code.trim() !== item.code;
@@ -75,7 +110,7 @@ function Form({ item, supplierRates, onDone, onSaved, dayCols }: { item: Catalog
   const setClient = (c: PricesDraft) => setD({ ...d, client: c });
   const setQuote = (id: string, q: Partial<PricesDraft & { status: QuoteStatus }>) => setD({ ...d, suppliers: { ...d.suppliers, [id]: { ...d.suppliers[id]!, ...q } } });
   const quoteStatus = (r: SupplierRate) => (
-    <select className="field status-select" aria-label={`Status of the ${r.supplier} quote`} value={d.suppliers[r.id]!.status} onChange={(e) => setQuote(r.id, { status: e.target.value as QuoteStatus })}>
+    <select className="field status-select" aria-label={`Status of the ${r.supplier} quote`} value={d.suppliers[r.id]!.status} disabled={!mayDetails} onChange={(e) => setQuote(r.id, { status: e.target.value as QuoteStatus })}>
       {SUPPLIER_RATE_STATUSES.map((s) => (
         <option key={s}>{s}</option>
       ))}
@@ -92,27 +127,34 @@ function Form({ item, supplierRates, onDone, onSaved, dayCols }: { item: Catalog
         if (canSave) save.mutate();
       }}
     >
-      <fieldset className="sub-fieldset">
+      <fieldset className="sub-fieldset" disabled={!mayDetails}>
         <legend>Item</legend>
+        {!mayDetails && (
+          <p className="hint" role="note">
+            Item details and supplier quotes are changed by people who maintain the catalog. You can change the client prices and status below.
+          </p>
+        )}
         <div className="form-grid">
           <F label="Code">{(id) => <input id={id} value={d.details.code} onChange={setDetails('code')} required maxLength={64} />}</F>
           <F label="Description" wide>
-            {(id) => <input id={id} value={d.details.description} onChange={setDetails('description')} maxLength={500} />}
+            {(id) => <input id={id} value={d.details.description} onChange={setDetails('description')} required maxLength={500} />}
           </F>
-          <F label="Discipline">{(id) => <input id={id} value={d.details.discipline} onChange={setDetails('discipline')} maxLength={100} />}</F>
-          <F label="Unit">{(id) => <input id={id} value={d.details.unit} onChange={setDetails('unit')} required maxLength={40} />}</F>
+          <F label="Discipline">{(id) => <ListSelect id={id} items={lists} list="discipline" value={d.details.disciplineId} onChange={(v) => setD({ ...d, details: { ...d.details, disciplineId: v } })} />}</F>
+          <F label="Unit">{(id) => <ListSelect id={id} items={lists} list="unit" value={d.details.unitId} onChange={(v) => setD({ ...d, details: { ...d.details, unitId: v } })} required />}</F>
           <F label="Side">
             {(id) => (
               <select id={id} value={d.details.side} onChange={setDetails('side')}>
-                <option value="Sell">Sell (client-priced)</option>
-                <option value="Cost">Cost only (component)</option>
-                <option value="Both">Both</option>
+                {ITEM_SIDES.map((x) => (
+                  <option key={x} value={x}>
+                    {SIDE_HINT[x] ?? SIDE_LABELS[x]}
+                  </option>
+                ))}
               </select>
             )}
           </F>
-          <F label="Pricing">
+          <F label="Pricing model">
             {(id) => (
-              <select id={id} value={model} onChange={(e) => setD({ ...d, details: { ...d.details, pricing: e.target.value as PricingModel } })}>
+              <select id={id} value={model} disabled={pricingFixed} onChange={(e) => setD({ ...d, details: { ...d.details, pricing: e.target.value as PricingModel } })}>
                 {PRICING_MODELS.map((p) => (
                   <option key={p} value={p}>
                     {PRICING_LABEL[p]}
@@ -123,11 +165,29 @@ function Form({ item, supplierRates, onDone, onSaved, dayCols }: { item: Catalog
           </F>
           {model === 'Rental' && <F label="Minimum hire days">{(id) => <input id={id} type="number" min={0} max={365} value={d.details.minHireDays} onChange={setDetails('minHireDays')} />}</F>}
           {costs && (
-            <F label="Fallback margin">
+            <F label="Estimated cost margin">
               {(id) => <AssumptionSelect id={id} rows={margins} use="fallbackMargin" value={d.details.fallbackMarginKey} onChange={(k) => setD({ ...d, details: { ...d.details, fallbackMarginKey: k } })} />}
             </F>
           )}
+          <F label="Variant of">
+            {(id) => (
+              <select id={id} value={d.details.parentId} onChange={setDetails('parentId')}>
+                <option value="">Not a variant</option>
+                {parents.map((i) => (
+                  <option key={i.id} value={i.id}>
+                    {i.code} · {i.description}
+                  </option>
+                ))}
+              </select>
+            )}
+          </F>
+          {d.details.parentId && <F label="Variant name">{(id) => <input id={id} value={d.details.variant} onChange={setDetails('variant')} maxLength={100} placeholder="For example: Eco" />}</F>}
         </div>
+        {pricingFixed && (
+          <p className="hint" role="note">
+            The pricing model is fixed while {item.rowUses === 1 ? 'a quantity row or team position uses' : `${item.rowUses} quantity rows and team positions use`} this item, because each takes its shape from it. Add a new item to price it another way.
+          </p>
+        )}
         <p className="hint" role="note">
           {PRICING_HINT[model]}
           {model !== item.pricing ? ' Prices entered under the old pricing stay in the rate history but stop pricing the forecast.' : ''}
@@ -143,9 +203,15 @@ function Form({ item, supplierRates, onDone, onSaved, dayCols }: { item: Catalog
         <legend>Prices</legend>
         {model === 'Rental' ? (
           <div className="rental-grid">
-            {sellsToClient && <RentalFields heading="Client price" d={d.client.rental} onChange={(rental) => setClient({ ...d.client, rental })} itemMinHire={Number(d.details.minHireDays) || 0} />}
+            {sellsToClient && (
+              <fieldset className="bare-fieldset" disabled={!mayRates}>
+                <RentalFields heading="Client price" d={d.client.rental} onChange={(rental) => setClient({ ...d.client, rental })} itemMinHire={Number(d.details.minHireDays) || 0} />
+              </fieldset>
+            )}
             {quotes.map((r) => (
-              <RentalFields key={r.id} heading={`${r.supplier} quote`} status={quoteStatus(r)} d={d.suppliers[r.id]!.rental} onChange={(rental) => setQuote(r.id, { rental })} itemMinHire={Number(d.details.minHireDays) || 0} />
+              <fieldset key={r.id} className="bare-fieldset" disabled={!mayDetails}>
+                <RentalFields heading={`${r.supplier} quote`} status={quoteStatus(r)} d={d.suppliers[r.id]!.rental} onChange={(rental) => setQuote(r.id, { rental })} itemMinHire={Number(d.details.minHireDays) || 0} />
+              </fieldset>
             ))}
           </div>
         ) : (
@@ -166,8 +232,8 @@ function Form({ item, supplierRates, onDone, onSaved, dayCols }: { item: Catalog
                 </tr>
               </thead>
               <tbody>
-                <PriceRow label={model === 'Labor' ? 'Base (all other days)' : `Per ${d.details.unit || 'unit'}`} field="base" d={d} quotes={quotes} sellsToClient={sellsToClient} setClient={setClient} setQuote={setQuote} />
-                {model === 'Labor' && dayCols.map((c) => <PriceRow key={c.key} label={c.label} field={c.key} d={d} quotes={quotes} sellsToClient={sellsToClient} setClient={setClient} setQuote={setQuote} />)}
+                <PriceRow label={model === 'Labor' ? 'Base (all other days)' : `Per ${unitName || 'unit'}`} field="base" d={d} quotes={quotes} sellsToClient={sellsToClient} setClient={setClient} setQuote={setQuote} lock={{ client: !mayRates, quotes: !mayDetails }} />
+                {model === 'Labor' && dayCols.map((c) => <PriceRow key={c.key} label={c.label} field={c.key} d={d} quotes={quotes} sellsToClient={sellsToClient} setClient={setClient} setQuote={setQuote} lock={{ client: !mayRates, quotes: !mayDetails }} />)}
               </tbody>
             </table>
           </div>
@@ -177,11 +243,12 @@ function Form({ item, supplierRates, onDone, onSaved, dayCols }: { item: Catalog
             ? `Leave a day blank to use the base price, plus the program's uplift for that day where one is set.${dayCols.length ? '' : ' Prices for weekends, holidays and other shifts appear here once day types or shifts are set up in Program setup.'} `
             : ''}
           {costs && !quotes.length ? 'No supplier quote yet: add one on the Supplier rates tab.' : ''}
+          {sellsToClient && !mayRates ? ' Client prices and status are changed by people who work on client rates.' : ''}
         </p>
       </fieldset>
 
       {sellsToClient && (
-        <fieldset className="sub-fieldset">
+        <fieldset className="sub-fieldset" disabled={!mayRates}>
           <legend>Client rate</legend>
           {item.proposed && (
             <p className="callout proposal-callout" role="note">
@@ -248,6 +315,7 @@ function PriceRow({
   sellsToClient,
   setClient,
   setQuote,
+  lock,
 }: {
   label: string;
   /** 'base' or a day type key. */
@@ -257,6 +325,8 @@ function PriceRow({
   sellsToClient: boolean;
   setClient: (c: PricesDraft) => void;
   setQuote: (id: string, q: Partial<PricesDraft>) => void;
+  /** The parts this person's rights do not cover. */
+  lock: { client: boolean; quotes: boolean };
 }) {
   const get = (p: PricesDraft) => (field === 'base' ? p.base : (p.days[field] ?? ''));
   const put = (p: PricesDraft, v: string): Partial<PricesDraft> => (field === 'base' ? { base: v } : { days: { ...p.days, [field]: v } });
@@ -265,14 +335,14 @@ function PriceRow({
       <td>{label}</td>
       {sellsToClient && (
         <td className="num">
-          <input className="field num" inputMode="decimal" style={{ width: 120 }} aria-label={`Client ${label} price`} placeholder={field === 'base' ? '' : 'base'} value={get(d.client)} onChange={(e) => setClient({ ...d.client, ...put(d.client, e.target.value) })} />
+          <input className="field num" inputMode="decimal" style={{ width: 120 }} aria-label={`Client ${label} price`} placeholder={field === 'base' ? '' : 'base'} disabled={lock.client} value={get(d.client)} onChange={(e) => setClient({ ...d.client, ...put(d.client, e.target.value) })} />
         </td>
       )}
       {quotes.map((r) => {
         const q = d.suppliers[r.id]!;
         return (
           <td key={r.id} className="num">
-            <input className="field num" inputMode="decimal" style={{ width: 120 }} aria-label={`${r.supplier} ${label} price`} placeholder={field === 'base' ? '' : 'base'} value={get(q)} onChange={(e) => setQuote(r.id, put(q, e.target.value))} />
+            <input className="field num" inputMode="decimal" style={{ width: 120 }} aria-label={`${r.supplier} ${label} price`} placeholder={field === 'base' ? '' : 'base'} disabled={lock.quotes} value={get(q)} onChange={(e) => setQuote(r.id, put(q, e.target.value))} />
           </td>
         );
       })}

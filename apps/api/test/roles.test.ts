@@ -181,9 +181,10 @@ describe('rights', () => {
   it('separate maintaining the catalog from working on client rates', async () => {
     const catalog = await person([(await makeRole({ name: 'Catalog keeper', rights: ['program.read', 'forecast.view', 'costs.view', 'catalog.manage'] })).id]);
     const pricing = await person([(await makeRole({ name: 'Client pricing', rights: ['program.read', 'forecast.view', 'client_rates.manage'] })).id]);
-    const item = await catalog.send('POST', url('/catalog'), { code: 'RGT-001', unit: 'each' });
+    const unitId = await ctx.listId('unit', 'Each');
+    const item = await catalog.send('POST', url('/catalog'), { code: 'RGT-001', description: 'Rights test item', unitId });
     expect(item.statusCode).toBe(201);
-    expect((await pricing.send('POST', url('/catalog'), { code: 'RGT-002', unit: 'each' })).statusCode).toBe(403);
+    expect((await pricing.send('POST', url('/catalog'), { code: 'RGT-002', description: 'Rights test item', unitId })).statusCode).toBe(403);
     const proposal = { items: [{ itemId: item.json().id, rate: 10 }] };
     expect((await catalog.send('POST', url('/client-rates/proposals'), proposal)).statusCode).toBe(403);
     expect((await pricing.send('POST', url('/client-rates/proposals'), proposal)).statusCode).toBe(201);
