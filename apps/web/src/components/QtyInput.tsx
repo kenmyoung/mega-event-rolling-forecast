@@ -2,8 +2,9 @@
 
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
-import { api } from '../api';
+import { api, type VenueWindow } from '../api';
 import { FORECAST_KEYS, useDayRates } from '../queries';
+import { NOT_PLACED, windowChoices } from '../row-windows';
 import { shiftChoices, standardShift } from '../day-types-view';
 
 export interface EditableRow {
@@ -93,6 +94,39 @@ export function ShiftSelect({ row, programId, disabled }: { row: EditableRow & {
       {choices.map((c) => (
         <option key={c.id} value={c.id}>
           {c.name}
+        </option>
+      ))}
+    </select>
+  );
+}
+
+/**
+ * The window a labor row is placed on, from its venue's windows that have a
+ * phase. The row takes its phase and its first day from the window. With no
+ * window it keeps a phase only and its days are not set. Saves on change.
+ */
+export function WindowSelect({ row, windows, programId, disabled }: { row: EditableRow & { windowId?: string | null; phase?: string }; windows: readonly VenueWindow[] | undefined; programId: string; disabled: boolean }) {
+  const qc = useQueryClient();
+  const choices = windowChoices(windows, row.windowId);
+  const save = useMutation({
+    mutationFn: (windowId: string) => api(`/programs/${programId}/lines/${row.lineId}/rows/${row.id}`, { method: 'PATCH', body: { windowId: windowId || null, version: row.version } }),
+    onSettled: async () => {
+      await Promise.all(FORECAST_KEYS.map((k) => qc.invalidateQueries({ queryKey: [k] })));
+    },
+  });
+  return (
+    <select
+      className={`field shift-select${save.isError ? ' bad' : ''}`}
+      aria-label="Window"
+      title={save.error instanceof Error ? save.error.message : choices.length ? 'The row starts on its window’s first day and takes the window’s phase' : 'This venue has no window with a phase yet. Add one on the venue’s page.'}
+      value={row.windowId ?? ''}
+      disabled={disabled || save.isPending || !choices.length}
+      onChange={(e) => save.mutate(e.target.value)}
+    >
+      <option value="">{row.phase ? `${row.phase} · ${NOT_PLACED.toLowerCase()}` : NOT_PLACED}</option>
+      {choices.map((c) => (
+        <option key={c.id} value={c.id}>
+          {c.text}
         </option>
       ))}
     </select>

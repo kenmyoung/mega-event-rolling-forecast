@@ -66,7 +66,12 @@ describe.each(fixtures.map((f) => [f.version, f] as const))('upgrading a v%s dat
 
     // Venue phase dates became windows, and the managers carried over (v0.3.0).
     for (const v of fixture.tables.venues as { id: string; phase_dates?: Record<string, string>; cluster_manager_id?: string | null; installation_manager_id?: string | null }[]) {
-      const [now] = (await client.query<{ windows: { label: string; start: string; end: string }[]; owner_id: string | null; install_manager_id: string | null }>('select windows, owner_id, install_manager_id from venues where id = $1', [v.id])).rows;
+      const [held] = (await client.query<{ owner_id: string | null; install_manager_id: string | null }>('select owner_id, install_manager_id from venues where id = $1', [v.id])).rows;
+      // Windows are records of their own now, in the order the venue had them.
+      const windows = (await client.query<{ label: string; start: string; end: string }>(
+        `select label, to_char(starts_on, 'YYYY-MM-DD') as start, to_char(ends_on, 'YYYY-MM-DD') as "end" from venue_windows where venue_id = $1 order by sort_order`, [v.id],
+      )).rows;
+      const now = { ...held!, windows };
       if (v.cluster_manager_id !== undefined) expect(now!.owner_id).toBe(v.cluster_manager_id);
       if (v.installation_manager_id !== undefined) expect(now!.install_manager_id).toBe(v.installation_manager_id);
       const d = v.phase_dates ?? {};
@@ -134,7 +139,15 @@ describe.each(fixtures.map((f) => [f.version, f] as const))('upgrading a v%s dat
       if (old.list === 'subcategory') expect(now.deleted_at).not.toBeNull();
       else expect(now.deleted_at === null).toBe(old.deleted_at === null);
     }
-    expect([...nowItems.values()].some((r) => r.list === 'expense_category' || r.list === 'cluster')).toBe(false);
+    expect([...nowItems.values()].some((r) => r.list === 'expense_category')).toBe(false);
+    // Clusters (pass 6): the list holds the clusters the venues named and no others, and each venue links to its own.
+    const oldVenues = fixture.tables.venues as { id: string; cluster?: string }[];
+    const named = new Set(oldVenues.map((v) => (v.cluster ?? '').trim().toLowerCase()).filter(Boolean));
+    expect(new Set([...nowItems.values()].filter((r) => r.list === 'cluster').map((r) => r.value.toLowerCase()))).toEqual(named);
+    for (const v of oldVenues) {
+      const [now] = (await client.query<{ cluster: string | null }>('select c.value as cluster from venues v left join reference_items c on c.id = v.cluster_id where v.id = $1', [v.id])).rows;
+      expect((now!.cluster ?? '').toLowerCase(), `venue ${v.id}`).toBe((v.cluster ?? '').trim().toLowerCase());
+    }
 
     // Catalog (pass 5): every item links to the unit and discipline it named, and to its margin. The
     // Disciplines list gained exactly the names the items used.
@@ -457,4 +470,133 @@ describe('upgrading a catalog from before its fields were links', () => {
       await client.close();
     }
   });
+});
+
+describe('upgrading venues from before clusters and windows were links', () => {
+  it('links clusters, turns windows into records with their phases, places labor rows where they were, and settles what would break the new rules', async () => {
+    const fixture = fixtures.at(-1)!;
+    const client = new PGlite();
+    const db = drizzle(client, { schema }) as unknown as Db;
+    const upTo = async (n: number) => {
+      const m = migrationsUpTo(n);
+      try {
+        await migrate(db as any, { migrationsFolder: m.folder });
+      } finally {
+        m.cleanup();
+      }
+    };
+    await upTo(fixture.migrations.length);
+    await load(client, fixture);
+    // The schema as it stood just before venues changed.
+    await upTo(journal.entries.findIndex((e) => e.tag === '0024_venue_records'));
+    const programId = (fixture.tables.programs as { id: string }[])[0]!.id;
+    const one = async <T>(sql: string, params: unknown[] = [programId]) => (await client.query<T>(sql, params)).rows[0]!;
+    const all = async <T>(sql: string, params: unknown[] = [programId]) => (await client.query<T>(sql, params)).rows;
+    const count = async (table: string) => (await client.query<{ n: number }>(`select count(*)::int as n from ${table}`)).rows[0]!.n;
+
+    // Phases and a cluster the lists have, so the new links have something to find.
+    for (const [list, value] of [['phase', 'Install'], ['phase', 'Derig'], ['phase', 'Install prep'], ['cluster', 'Harbour']] as const) {
+      await client.query(
+        `insert into reference_items (program_id, list, value) select $1, $2, $3 where not exists (select 1 from reference_items where program_id = $1 and list = $2 and lower(btrim(value)) = lower($3) and deleted_at is null)`,
+        [programId, list, value],
+      );
+    }
+    const keep = '11111111-1111-4111-8111-111111111111';
+    const windows = [
+      { id: keep, label: 'Exclusive use period', start: '2030-05-01', end: '2030-07-20' },
+      { id: 'w2', label: 'Install prep week', start: '2030-05-02', end: '2030-05-03' },
+      { id: 'w3', label: 'Install', start: '2030-05-04', end: '2030-05-20' },
+      { id: 'w4', label: 'install ', start: '2030-06-01', end: '2030-06-02' },
+      { id: 'w5', label: 'Backwards', start: '2030-06-10', end: '2030-06-01' },
+      { id: 'w6', label: 'No such day', start: '2030-02-31', end: '2030-03-02' },
+      { id: 'w7', label: 'Derig', start: '2030-07-01', end: '2030-07-10' },
+    ];
+    const add = (code: string, name: string, extra: Record<string, unknown> = {}) => {
+      const cols = ['program_id', 'code', 'name', ...Object.keys(extra)];
+      return one<{ id: string }>(`insert into venues (${cols.join(', ')}) values (${cols.map((_, i) => `$${i + 1}`).join(', ')}) returning id`, [programId, code, name, ...Object.values(extra)]);
+    };
+    const hall = await add('UPG-HALL', 'Upgrade Hall', { cluster: ' harbour', windows: JSON.stringify(windows), plan_status: 'approved' });
+    const twin = await add('upg-hall ', 'upgrade hall', { cluster: 'Uptown ', created_at: new Date(Date.now() + 1000).toISOString() });
+    const other = await add('UPG-OTHER', 'Upgrade Other', { cluster: 'uptown' });
+    const shared = await all<{ id: string }>(`select id from venues where program_id = $1 and is_shared and deleted_at is null order by created_at, id`);
+    const extra = await add('UPG-SHARED', 'Upgrade Shared', { is_shared: true, created_at: new Date(Date.now() + 2000).toISOString() });
+
+    const shift = await one<{ id: string }>(`select id from shifts where program_id = $1 and standard`);
+    const line = await one<{ id: string }>(
+      `insert into forecast_lines (program_id, code, venue_id, workstream, category) values ($1, 'UPG-L1', $2, 'Upgrade', 'Upgrade') returning id`, [programId, hall.id],
+    );
+    const labor = (phase: string) =>
+      one<{ id: string }>(
+        `insert into quantity_rows (program_id, line_id, discipline, code, tier, count, days, phase, shift_id) values ($1, $2, 'labor', 'UPG-LAB', 'Estimate', 2, 3, $3, $4) returning id`,
+        [programId, line.id, phase, shift.id],
+      );
+    const onInstall = await labor(' INSTALL ');
+    const onPrep = await labor('Install prep');
+    const onDerig = await labor('derig and clear');
+    const onUse = await labor('Exclusive');
+    const nowhere = await labor('Travel');
+    const before = { venues: await count('venues'), quantity_rows: await count('quantity_rows'), forecast_lines: await count('forecast_lines') };
+    try {
+      await migrate(db as any, { migrationsFolder: MIGRATIONS });
+      expect({ venues: await count('venues'), quantity_rows: await count('quantity_rows'), forecast_lines: await count('forecast_lines') }).toEqual(before);
+
+      const v = (id: string) =>
+        one<{ code: string; name: string; cluster: string | null; is_shared: boolean; plan_status: string }>(
+          `select v.code, v.name, c.value as cluster, v.is_shared, v.plan_status from venues v left join reference_items c on c.id = v.cluster_id where v.id = $1`, [id],
+        );
+      // The cluster the list had is linked whatever its capitals; one the list lacked is added once and shared.
+      expect(await v(hall.id)).toEqual({ code: 'UPG-HALL', name: 'Upgrade Hall', cluster: 'Harbour', is_shared: false, plan_status: 'draft' });
+      expect(await v(other.id)).toMatchObject({ cluster: 'Uptown' });
+      const clusters = (await all<{ value: string }>(`select value from reference_items where program_id = $1 and list = 'cluster' and deleted_at is null`)).map((r) => r.value);
+      expect(clusters.filter((c) => c.toLowerCase() === 'uptown')).toEqual(['Uptown']);
+      // The later of two codes and names that differed only by capitals took a number.
+      expect(await v(twin.id)).toMatchObject({ code: 'upg-hall (2)', name: 'upgrade hall (2)', cluster: 'Uptown' });
+      // The earliest program-wide venue keeps the kind; a later one becomes an ordinary venue.
+      const kinds = await all<{ id: string }>(`select id from venues where program_id = $1 and is_shared and deleted_at is null`);
+      expect(kinds.map((k) => k.id)).toEqual([(shared[0] ?? extra).id]);
+
+      // Windows keep their order, names and dates. The one with no real start day could not be carried; the reversed one ends on its start.
+      const made = await all<{ id: string; label: string; phase: string | null; start: string; end: string }>(
+        `select w.id, w.label, p.value as phase, to_char(w.starts_on, 'YYYY-MM-DD') as start, to_char(w.ends_on, 'YYYY-MM-DD') as "end"
+         from venue_windows w left join reference_items p on p.id = w.phase_id where w.venue_id = $1 and w.deleted_at is null order by w.sort_order`,
+        [hall.id],
+      );
+      expect(made.map((w) => [w.label, w.phase, w.start, w.end])).toEqual([
+        ['Exclusive use period', null, '2030-05-01', '2030-07-20'],
+        ['Install prep week', 'Install prep', '2030-05-02', '2030-05-03'],
+        ['Install', 'Install', '2030-05-04', '2030-05-20'],
+        ['install (2)', 'Install', '2030-06-01', '2030-06-02'],
+        ['Backwards', null, '2030-06-10', '2030-06-10'],
+        ['Derig', 'Derig', '2030-07-01', '2030-07-10'],
+      ]);
+      expect(made[0]!.id).toBe(keep);
+
+      // Each labor row is on the window its phase found before, so its days and price are as they were.
+      const windowOf = async (id: string) => (await one<{ label: string | null }>(`select w.label from quantity_rows q left join venue_windows w on w.id = q.window_id where q.id = $1`, [id])).label;
+      // The old rule took the first window in the venue's order whose name starts with the phase, so both of these found "Install prep week".
+      expect(await windowOf(onInstall.id)).toBe('Install prep week');
+      expect(await windowOf(onPrep.id)).toBe('Install prep week');
+      expect(await windowOf(onDerig.id)).toBe('Derig');
+      // A row that found a window with no phase stays on it, so nothing reprices.
+      expect(await windowOf(onUse.id)).toBe('Exclusive use period');
+      expect(await windowOf(nowhere.id)).toBeNull();
+
+      // The app reads the upgraded venue.
+      const app = await buildApp({ db, authMode: 'dev', sessionSecret: 'test-secret' });
+      try {
+        const admin = (await client.query<{ id: string }>(`select id from users where is_system_admin limit 1`)).rows[0]!;
+        const login = await app.inject({ method: 'POST', url: '/auth/dev-login', payload: { userId: admin.id } });
+        const cookies = { rf_session: login.cookies.find((c) => c.name === 'rf_session')!.value };
+        const plan = await app.inject({ url: `/programs/${programId}/venues/${hall.id}/plan`, cookies });
+        expect(plan.statusCode, plan.body).toBe(200);
+        const rows = plan.json().rows as { id: string; byDay: Record<string, number> | null }[];
+        expect(Object.keys(rows.find((r) => r.id === onInstall.id)!.byDay!)).toEqual(['2030-05-02', '2030-05-03', '2030-05-04']);
+        expect(rows.find((r) => r.id === nowhere.id)!.byDay).toBeNull();
+      } finally {
+        await app.close();
+      }
+    } finally {
+      await client.close();
+    }
+  }, 60_000);
 });

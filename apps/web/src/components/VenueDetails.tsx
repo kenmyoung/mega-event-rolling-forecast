@@ -7,8 +7,9 @@ import { sortWindowsByStart, windowOverlaps } from '@rolling-forecast/domain';
 import { useId, useState, type ReactNode } from 'react';
 import { api, type VenuePlan } from '../api';
 import { date } from '../format';
-import { useMembers } from '../queries';
-import { daysIn, moveRow, newKey, overlapNotes, toWindowRows, windowErrors, type WindowRow } from '../venue-windows';
+import { useMembers, useReference } from '../queries';
+import { blankWindow, daysIn, moveRow, overlapNotes, toWindowBody, toWindowRows, windowErrors, windowHold, type WindowRow } from '../venue-windows';
+import { ListSelect, listChoices } from './ItemEditor';
 import { PersonPicker } from './PersonPicker';
 import { UnsavedNote, useUnsavedChanges } from './Unsaved';
 import { ErrorBox } from './ui';
@@ -99,20 +100,22 @@ export function VenueDetailsCard({ plan, programId }: { plan: VenuePlan; program
 function DetailsForm({ plan, programId, onDone }: { plan: VenuePlan; programId: string; onDone: () => void }) {
   const v = plan.venue;
   const members = useMembers(programId);
+  const lists = useReference(programId);
   const refresh = useRefresh();
   const [f, setF] = useState({
     addressLine1: v.addressLine1, addressLine2: v.addressLine2, city: v.city, region: v.region, postalCode: v.postalCode, country: v.country,
-    contactName: v.contactName, contactPhone: v.contactPhone, contactEmail: v.contactEmail, installManagerId: v.installManagerId ?? '', cluster: v.cluster,
+    contactName: v.contactName, contactPhone: v.contactPhone, contactEmail: v.contactEmail, installManagerId: v.installManagerId ?? '', clusterId: v.clusterId ?? '',
   });
   const { dirty } = useUnsavedChanges(f);
   const set = (k: keyof typeof f) => (e: { target: { value: string } }) => setF({ ...f, [k]: e.target.value });
   const save = useMutation({
-    mutationFn: () => api(`/programs/${programId}/venues/${v.id}/details`, { method: 'PUT', body: { ...f, installManagerId: f.installManagerId || null, version: v.version } }),
+    mutationFn: () => api(`/programs/${programId}/venues/${v.id}/details`, { method: 'PUT', body: { ...f, installManagerId: f.installManagerId || null, clusterId: f.clusterId || null, version: v.version } }),
     onSuccess: async () => {
       await refresh();
       onDone();
     },
   });
+  const clusterId = useId();
   const input = (k: keyof typeof f, max: number, type = 'text') => (id: string) => <input id={id} type={type} value={f[k]} onChange={set(k)} maxLength={max} />;
   return (
     <form
@@ -127,7 +130,11 @@ function DetailsForm({ plan, programId, onDone }: { plan: VenuePlan; programId: 
         <Field label="Install Manager">
           {(id) => <PersonPicker id={id} value={f.installManagerId} onChange={(installManagerId) => setF({ ...f, installManagerId })} members={members.data ?? []} />}
         </Field>
-        <Field label="Cluster">{input('cluster', 100)}</Field>
+        <div className="form-field">
+          <label htmlFor={clusterId}>Cluster</label>
+          <ListSelect id={clusterId} items={lists.data} list="cluster" value={f.clusterId} onChange={(id) => setF({ ...f, clusterId: id })} />
+          {lists.data && !listChoices(lists.data, 'cluster', f.clusterId).length && <span className="hint">The Clusters list is empty. Clusters are added on Program setup, under Lists.</span>}
+        </div>
       </div>
       <h3 className="mini-head" style={{ marginTop: 16 }}>
         Venue contact
@@ -172,7 +179,7 @@ export function WindowsCard({ plan, programId }: { plan: VenuePlan; programId: s
     <section className="card" aria-label="Windows">
       <div className="card-head">
         <h2>Windows</h2>
-        {!editing && <span className="hint">Context for when quantities are set. They may overlap.</span>}
+        {!editing && <span className="hint">A window with a phase is one labor rows can be placed on. One without is information only. They may overlap.</span>}
         {plan.canEditDetails && !editing && list.length > 0 && (
           <button type="button" className="btn small" onClick={() => setEditing(true)}>
             Edit windows
@@ -201,22 +208,24 @@ export function WindowsCard({ plan, programId }: { plan: VenuePlan; programId: s
               <tr>
                 <th style={{ width: 40 }}>#</th>
                 <th>Window</th>
+                <th>Phase</th>
                 <th>Start</th>
                 <th>End</th>
                 <th className="num">Days</th>
+                <th className="num">Labor rows</th>
                 <th />
               </tr>
             </thead>
             <tbody>
               {list.map((w, i) => (
-                <tr key={w.id}>
+                <tr key={w.id} className={w.phaseId ? undefined : 'window-info'}>
                   <td className="muted">{i + 1}</td>
-                  <td>
-                    <strong>{w.label}</strong>
-                  </td>
+                  <td>{w.phaseId ? <strong>{w.label}</strong> : w.label}</td>
+                  <td>{w.phaseId ? w.phase : <span className="muted">Information only</span>}</td>
                   <td>{date(w.start)}</td>
                   <td>{date(w.end)}</td>
                   <td className="num">{daysIn(w.start, w.end)}</td>
+                  <td className="num">{w.rows ? w.rows : ''}</td>
                   <td className="hint">{overlaps.has(w.id) ? `Overlaps ${overlaps.get(w.id)!.join(', ')}` : ''}</td>
                 </tr>
               ))}
@@ -230,13 +239,18 @@ export function WindowsCard({ plan, programId }: { plan: VenuePlan; programId: s
 
 function WindowsEditor({ plan, programId, onDone }: { plan: VenuePlan; programId: string; onDone: () => void }) {
   const refresh = useRefresh();
+  const lists = useReference(programId);
+  const formId = useId();
+  const saved = plan.venue.windows;
   const [rows, setRows] = useState<WindowRow[]>(() => {
-    const start = toWindowRows(plan.venue.windows);
-    return start.length ? start : [{ key: newKey(), label: '', start: '', end: '' }];
+    const start = toWindowRows(saved);
+    return start.length ? start : [blankWindow()];
   });
+  // What saving would reprice, shown before anything is saved.
+  const [effect, setEffect] = useState<{ rows: number; signedOff: number } | null>(null);
   const [dragging, setDragging] = useState<number | null>(null);
   const [focusKey, setFocusKey] = useState<string | null>(rows.length === 1 && !rows[0]!.label ? rows[0]!.key : null);
-  const { dirty } = useUnsavedChanges(rows.map(({ key, ...r }) => (void key, r)), { baseline: toWindowRows(plan.venue.windows).map(({ key, ...r }) => (void key, r)) });
+  const { dirty } = useUnsavedChanges(rows.map(({ key, ...r }) => (void key, r)), { baseline: toWindowRows(saved).map(({ key, ...r }) => (void key, r)) });
   const errors = windowErrors(rows);
   const notes = overlapNotes(rows);
   // Keep keyboard focus on the row that moved, so pressing the same button again keeps moving it.
@@ -248,31 +262,41 @@ function WindowsEditor({ plan, programId, onDone }: { plan: VenuePlan; programId
       (want && !want.disabled ? want : document.querySelector<HTMLButtonElement>(`[data-move="${key}:${-delta}"]`))?.focus();
     });
   };
-  const update = (i: number, patch: Partial<WindowRow>) => setRows(rows.map((r, j) => (j === i ? { ...r, ...patch } : r)));
+  const change = (next: WindowRow[]) => (setRows(next), setEffect(null));
+  const update = (i: number, patch: Partial<WindowRow>) => change(rows.map((r, j) => (j === i ? { ...r, ...patch } : r)));
+  const base = `/programs/${programId}/venues/${plan.venue.id}/windows`;
   const save = useMutation({
-    mutationFn: () =>
-      api(`/programs/${programId}/venues/${plan.venue.id}/windows`, {
-        method: 'PUT',
-        body: { windows: rows.map((r) => ({ ...(r.id ? { id: r.id } : {}), label: r.label.trim(), start: r.start, end: r.end })), version: plan.venue.version },
-      }),
+    mutationFn: () => api(base, { method: 'PUT', body: { windows: rows.map(toWindowBody), version: plan.venue.version } }),
     onSuccess: async () => {
       await refresh();
       onDone();
     },
   });
+  // Before saving, see whether the change moves labor rows between day types, and say so.
+  const check = useMutation({
+    mutationFn: () => api<{ rows: number; signedOff: number }>(`${base}/preview`, { method: 'POST', body: { windows: rows.map(toWindowBody) } }),
+    onSuccess: (r) => {
+      if (r.rows === 0) save.mutate();
+      else setEffect(r);
+    },
+  });
+  const busy = save.isPending || check.isPending;
   const add = () => {
-    const key = newKey();
-    setRows([...rows, { key, label: '', start: '', end: '' }]);
-    setFocusKey(key);
+    const row = blankWindow();
+    change([...rows, row]);
+    setFocusKey(row.key);
   };
   return (
     <form
       aria-label="Edit windows"
       onSubmit={(e) => {
         e.preventDefault();
-        if (!errors.size) save.mutate();
+        if (!errors.size && !busy) check.mutate();
       }}
     >
+      <p className="hint" style={{ marginTop: 0 }}>
+        Give each window its own name. Pick a phase for a window that labor rows are placed on; a venue can have several windows of the same phase. Leave the phase as None for a window that is information only.
+      </p>
       <div className="table-wrap">
         <table className="data windows-edit">
           <thead>
@@ -280,7 +304,8 @@ function WindowsEditor({ plan, programId, onDone }: { plan: VenuePlan; programId
               <th style={{ width: 92 }}>
                 <span className="visually-hidden">Order</span>
               </th>
-              <th>Label</th>
+              <th>Window</th>
+              <th>Phase</th>
               <th>Start</th>
               <th>End</th>
               <th className="num">Days</th>
@@ -291,6 +316,8 @@ function WindowsEditor({ plan, programId, onDone }: { plan: VenuePlan; programId
             {rows.map((r, i) => {
               const name = r.label.trim() || `window ${i + 1}`;
               const error = errors.get(r.key);
+              const hold = windowHold(r, saved);
+              const was = saved.find((w) => w.id === r.id);
               return (
                 <tr
                   key={r.key}
@@ -298,7 +325,7 @@ function WindowsEditor({ plan, programId, onDone }: { plan: VenuePlan; programId
                   onDragOver={(e) => {
                     if (dragging === null || dragging === i) return;
                     e.preventDefault();
-                    setRows(moveRow(rows, dragging, i - dragging));
+                    change(moveRow(rows, dragging, i - dragging));
                     setDragging(i);
                   }}
                 >
@@ -315,7 +342,7 @@ function WindowsEditor({ plan, programId, onDone }: { plan: VenuePlan; programId
                   </td>
                   <td>
                     <input
-                      aria-label={`Label for window ${i + 1}`}
+                      aria-label={`Name of window ${i + 1}`}
                       value={r.label}
                       maxLength={60}
                       autoFocus={focusKey === r.key}
@@ -331,6 +358,19 @@ function WindowsEditor({ plan, programId, onDone }: { plan: VenuePlan; programId
                     ) : null}
                   </td>
                   <td>
+                    {/* A row takes its phase from its window, so the phase holds while rows are on it. A window that had none can still be given one. */}
+                    <ListSelect
+                      id={`${formId}-phase-${r.key}`}
+                      items={lists.data}
+                      list="phase"
+                      value={r.phaseId}
+                      onChange={(phaseId) => update(i, { phaseId })}
+                      disabled={!!hold && !!was?.phaseId}
+                      ariaLabel={`Phase of ${name}`}
+                    />
+                    {hold && <div className="hint">{hold}{was?.phaseId ? ', so its phase stays.' : '.'}</div>}
+                  </td>
+                  <td>
                     <input type="date" aria-label={`Start of ${name}`} value={r.start} onChange={(e) => update(i, { start: e.target.value, end: r.end || e.target.value })} />
                   </td>
                   <td>
@@ -338,7 +378,14 @@ function WindowsEditor({ plan, programId, onDone }: { plan: VenuePlan; programId
                   </td>
                   <td className="num">{daysIn(r.start, r.end) ?? ''}</td>
                   <td>
-                    <button type="button" className="icon-btn" aria-label={`Remove ${name}`} title="Remove" onClick={() => setRows(rows.filter((_, j) => j !== i))}>
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      aria-label={`Remove ${name}`}
+                      title={hold ? `${hold}. Move ${r.placed === 1 ? 'it' : 'them'} to another window first.` : 'Remove'}
+                      disabled={!!hold}
+                      onClick={() => change(rows.filter((_, j) => j !== i))}
+                    >
                       ×
                     </button>
                   </td>
@@ -352,14 +399,35 @@ function WindowsEditor({ plan, programId, onDone }: { plan: VenuePlan; programId
         <button type="button" className="btn small" onClick={add}>
           Add window
         </button>
-        <button type="button" className="btn small" disabled={rows.length < 2} onClick={() => setRows(sortWindowsByStart(rows.filter((r) => r.start && r.end)).concat(rows.filter((r) => !r.start || !r.end)))}>
+        <button type="button" className="btn small" disabled={rows.length < 2} onClick={() => change(sortWindowsByStart(rows.filter((r) => r.start && r.end)).concat(rows.filter((r) => !r.start || !r.end)))}>
           Sort by start date
         </button>
       </div>
-      {save.error ? <ErrorBox error={save.error} /> : null}
+      {effect && (
+        <div className="callout warn" role="alert" style={{ marginTop: 12 }}>
+          <p style={{ margin: 0 }}>
+            Saving this reprices {effect.rows === 1 ? '1 labor row' : `${effect.rows} labor rows`} at this venue: {effect.rows === 1 ? 'its' : 'their'} days start on {effect.rows === 1 ? 'its' : 'their'} window’s first day, and
+            the new start puts them on different day types.
+            {effect.signedOff > 0
+              ? ` ${effect.signedOff === 1 ? 'One of them is' : `${effect.signedOff} of them are`} on the plan the client has signed off, so the change waits until the plan is reopened.`
+              : ''}
+          </p>
+          <div className="actions" style={{ marginTop: 8 }}>
+            {effect.signedOff === 0 && (
+              <button type="button" className="btn primary small" disabled={busy} onClick={() => save.mutate()}>
+                Save and reprice
+              </button>
+            )}
+            <button type="button" className="btn small" onClick={() => setEffect(null)}>
+              {effect.signedOff === 0 ? 'Go back' : 'Close'}
+            </button>
+          </div>
+        </div>
+      )}
+      {check.error ? <ErrorBox error={check.error} /> : save.error ? <ErrorBox error={save.error} /> : null}
       <div className="action-bar" style={{ marginTop: 12 }}>
-        <button type="submit" className="btn primary small" disabled={save.isPending || errors.size > 0}>
-          {save.isPending ? 'Saving…' : 'Save windows'}
+        <button type="submit" className="btn primary small" disabled={busy || errors.size > 0 || !!effect}>
+          {busy ? 'Saving…' : 'Save windows'}
         </button>
         <button type="button" className="btn small" onClick={onDone}>
           Cancel

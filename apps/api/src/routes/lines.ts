@@ -18,6 +18,7 @@ import {
   quantityRowUpdateSchema,
   type Daily,
   type Principal,
+  venueKey,
 } from '@rolling-forecast/domain';
 import { calculateProgram, type LineResult, type PricedRow } from '@rolling-forecast/engine';
 import { checkAssumptionPick, checkAssumptionPicks } from '../assumptions.js';
@@ -26,7 +27,7 @@ import { readItems, readMixes } from '../rates/catalog.js';
 import { audit, businessFields } from '../audit.js';
 import { principalFor } from '../auth.js';
 import type { Db } from '../db/client.js';
-import { catalogItems, expenseRows, forecastLines, mixProfiles, quantityRows, referenceItems, venues } from '../db/schema.js';
+import { catalogItems, expenseRows, forecastLines, mixProfiles, quantityRows, referenceItems, venueWindows, venues } from '../db/schema.js';
 import { loadProgramInput } from '../forecast/input.js';
 import { readForecastData } from '../forecast/lines-data.js';
 import { conflict, forbidden, HttpError, notFound } from '../http.js';
@@ -98,7 +99,7 @@ export function rowFields(q: QtyRow) {
   const base = { id: q.id, discipline: q.discipline, code: q.code, tier: q.tier, note: q.note, version: q.version };
   if (q.discipline === 'print') return { ...base, quantity: Number(q.quantity) };
   const daily = (q.daily as Daily | null) ?? null;
-  if (q.discipline === 'labor') return { ...base, crew: Number(q.count), days: Number(q.days), phase: q.phase, billable: q.billable, uplift: Number(q.uplift), shiftId: q.shiftId, daily };
+  if (q.discipline === 'labor') return { ...base, crew: Number(q.count), days: Number(q.days), phase: q.phase, windowId: q.windowId, billable: q.billable, uplift: Number(q.uplift), shiftId: q.shiftId, daily };
   return { ...base, units: Number(q.count), days: Number(q.days), daily };
 }
 
@@ -173,10 +174,16 @@ export function lineRoutes(app: FastifyInstance, db: Db) {
     const [shared] = await db.select({ id: venues.id }).from(venues).where(and(eq(venues.programId, programId), eq(venues.isShared, true), isNull(venues.deletedAt))).limit(1);
     if (shared) return shared.id;
     return db.transaction(async (tx) => {
-      const taken = new Set((await tx.select({ code: venues.code }).from(venues).where(and(eq(venues.programId, programId), isNull(venues.deletedAt)))).map((v) => v.code));
-      let code = 'PROGRAM-WIDE';
-      for (let i = 2; taken.has(code); i++) code = `PROGRAM-WIDE-${i}`;
-      const [v] = await tx.insert(venues).values({ programId, code, name: 'Program-wide', isShared: true, createdBy: userId, updatedBy: userId }).returning();
+      // Its code and name must be free, ignoring capitals; either can be changed afterwards on Program setup.
+      const live = await tx.select({ code: venues.code, name: venues.name }).from(venues).where(and(eq(venues.programId, programId), isNull(venues.deletedAt)));
+      const free = (base: string, taken: Set<string>, join: string) => {
+        let value = base;
+        for (let i = 2; taken.has(venueKey(value)); i++) value = `${base}${join}${i}`;
+        return value;
+      };
+      const code = free('PROGRAM-WIDE', new Set(live.map((v) => venueKey(v.code))), '-');
+      const name = free('Program-wide', new Set(live.map((v) => venueKey(v.name))), ' ');
+      const [v] = await tx.insert(venues).values({ programId, code, name, isShared: true, createdBy: userId, updatedBy: userId }).returning();
       await audit(tx as Db, { programId, actorId: userId, entity: 'venue', entityId: v!.id, action: 'create', after: businessFields(v!) });
       return v!.id;
     });
@@ -192,7 +199,7 @@ export function lineRoutes(app: FastifyInstance, db: Db) {
   async function checkLineRefs(
     programId: string,
     body: { venueId?: string; workstream?: string; category?: string; revenueAssumptionKey?: string; marginAssumptionKey?: string },
-    current?: { workstream: string; category: string; revenueAssumptionKey: string; marginAssumptionKey: string },
+    current?: { venueId: string; workstream: string; category: string; revenueAssumptionKey: string; marginAssumptionKey: string },
   ) {
     // A line's revenue estimate and margin each name a live assumption with that purpose.
     await checkAssumptionPicks(db, programId, [
@@ -200,8 +207,10 @@ export function lineRoutes(app: FastifyInstance, db: Db) {
       { key: body.marginAssumptionKey, use: 'lineMargin', current: current?.marginAssumptionKey },
     ]);
     if (body.venueId) {
-      const [v] = await db.select({ id: venues.id }).from(venues).where(and(eq(venues.id, body.venueId), eq(venues.programId, programId), isNull(venues.deletedAt)));
+      const [v] = await db.select({ id: venues.id, name: venues.name, retiredAt: venues.retiredAt }).from(venues).where(and(eq(venues.id, body.venueId), eq(venues.programId, programId), isNull(venues.deletedAt)));
       if (!v) throw badRequest('Unknown venue');
+      // A retired venue keeps the lines it has and takes no new ones.
+      if (v.retiredAt && body.venueId !== current?.venueId) throw badRequest(`${v.name} is a retired venue. Restore it on Program setup to put a line there.`);
     }
     // Values must come from the program's lists, where a list has been set up (PRG-03).
     // A retired value can stay on a line that already has it, but can't be picked anew.
@@ -215,6 +224,21 @@ export function lineRoutes(app: FastifyInstance, db: Db) {
       if (!match) throw badRequest(`'${value}' is not in the ${name} list`);
       if (match.retiredAt) throw badRequest(`'${match.value}' is retired in the ${name} list. Restore it on Program setup to use it on a new line.`);
     }
+  }
+
+  /**
+   * The window a labor row is placed on: one of its line's venue's windows that has a phase.
+   * The row takes its phase from the window. A window the row is already on stays valid.
+   */
+  async function pickWindow(programId: string, venueId: string, windowId: string, current?: string | null) {
+    const [w] = await db
+      .select({ id: venueWindows.id, label: venueWindows.label, phaseId: venueWindows.phaseId, phase: referenceItems.value })
+      .from(venueWindows)
+      .leftJoin(referenceItems, eq(referenceItems.id, venueWindows.phaseId))
+      .where(and(eq(venueWindows.id, windowId), eq(venueWindows.programId, programId), eq(venueWindows.venueId, venueId), isNull(venueWindows.deletedAt)));
+    if (!w) throw badRequest("That window is not one of this line's venue's windows.");
+    if (!w.phaseId && windowId !== current) throw badRequest(`The ${w.label} window has no phase, so it is information only. Pick a window that has a phase.`);
+    return { id: w.id, phase: w.phase ?? null };
   }
 
   /** A row names a live catalog item (or, for print, a mix) by its code. A retired one stays on the rows that have it and is not picked for others. */
@@ -307,6 +331,16 @@ export function lineRoutes(app: FastifyInstance, db: Db) {
       const [has] = await db.select({ id: table.id }).from(table).where(and(eq(table.lineId, lineId), isNull(table.deletedAt))).limit(1);
       if (has) throw badRequest(before.model === 'Expense' ? 'Remove the cost rows before making this a rate-card line.' : 'Remove the quantity rows before making this an expense line.');
     }
+    if (changes.venueId && changes.venueId !== before.venueId) {
+      // A labor row is placed on one of its venue's windows, so the line stays at the venue while rows are placed.
+      const [placed] = await db
+        .select({ n: sql<number>`count(*)::int` })
+        .from(quantityRows)
+        .where(and(eq(quantityRows.lineId, lineId), isNull(quantityRows.deletedAt), sql`${quantityRows.windowId} is not null`));
+      if (placed && placed.n > 0) {
+        throw badRequest(`${placed.n === 1 ? '1 labor row on this line is' : `${placed.n} labor rows on this line are`} placed on a window at its venue. Take ${placed.n === 1 ? 'it' : 'them'} off the window before moving the line.`);
+      }
+    }
     const start = changes.startMonth !== undefined ? changes.startMonth : before.startMonth;
     const end = changes.endMonth !== undefined ? changes.endMonth : before.endMonth;
     if (start && end && start > end) throw badRequest('End month is before start month');
@@ -360,11 +394,16 @@ export function lineRoutes(app: FastifyInstance, db: Db) {
     await assertPlanOpen(db, line.venueId);
     const body = quantityRowSchema.parse(req.body);
     await checkRowCode(programId, body.discipline, body.code);
+    // A labor row placed on a window takes the window's phase; with no window it holds a phase only and its days are not set.
+    const window = body.discipline === 'labor' && body.windowId ? await pickWindow(programId, line.venueId, body.windowId) : null;
     const values =
       body.discipline === 'print'
         ? { quantity: String(body.quantity) }
         : body.discipline === 'labor'
-          ? { count: String(body.crew), days: String(body.days), phase: body.phase, billable: body.billable, uplift: String(body.uplift), shiftId: await pickShift(db, programId, body.shiftId) }
+          ? {
+              count: String(body.crew), days: String(body.days), phase: window?.phase ?? body.phase, windowId: window?.id ?? null, billable: body.billable, uplift: String(body.uplift),
+              shiftId: await pickShift(db, programId, body.shiftId),
+            }
           : { count: String(body.units), days: String(body.days) };
     const created = await db.transaction(async (tx) => {
       const [{ next }] = (await tx
@@ -395,8 +434,17 @@ export function lineRoutes(app: FastifyInstance, db: Db) {
     if (before.daily && (crew !== undefined || units !== undefined || days !== undefined)) {
       throw badRequest('This row is planned day by day. Change its days on the venue plan.');
     }
-    const { shiftId, ...plain } = rest;
+    const { shiftId, windowId, ...plain } = rest;
     const changes: Partial<typeof quantityRows.$inferInsert> = { ...plain };
+    if (before.discipline === 'labor') {
+      const onWindow = windowId !== undefined ? windowId : before.windowId;
+      if (windowId !== undefined) changes.windowId = windowId;
+      if (onWindow) {
+        // The row takes its phase from its window, whatever phase was sent.
+        const window = await pickWindow(programId, line.venueId, onWindow, before.windowId);
+        if (window.phase !== null) changes.phase = window.phase;
+      }
+    }
     if (shiftId !== undefined && before.discipline === 'labor') changes.shiftId = await pickShift(db, programId, shiftId, before.shiftId);
     if (code !== undefined) changes.code = code;
     if (quantity !== undefined) changes.quantity = String(quantity);

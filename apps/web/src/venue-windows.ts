@@ -3,19 +3,36 @@
 import { windowOverlaps } from '@rolling-forecast/domain';
 import type { VenueWindow } from './api';
 
+let next = 0;
+export const newKey = () => `new-${++next}`;
+
 /** A window as typed. `key` is stable while editing; `id` is set once saved. */
 export interface WindowRow {
   key: string;
   id?: string;
   label: string;
+  /** '' for a window with no phase. */
+  phaseId: string;
   start: string;
   end: string;
+  /** Labor rows placed on the saved window. */
+  placed: number;
 }
 
-let next = 0;
-export const newKey = () => `new-${++next}`;
+export const blankWindow = (): WindowRow => ({ key: newKey(), label: '', phaseId: '', start: '', end: '', placed: 0 });
 
-export const toWindowRows = (list: VenueWindow[]): WindowRow[] => list.map((w) => ({ key: w.id, id: w.id, label: w.label, start: w.start, end: w.end }));
+export const toWindowRows = (list: VenueWindow[]): WindowRow[] =>
+  list.map((w) => ({ key: w.id, id: w.id, label: w.label, phaseId: w.phaseId ?? '', start: w.start, end: w.end, placed: w.rows ?? 0 }));
+
+/** A row as the API takes it. */
+export const toWindowBody = (r: WindowRow) => ({ ...(r.id ? { id: r.id } : {}), label: r.label.trim(), phaseId: r.phaseId || null, start: r.start, end: r.end });
+
+/** Why a window's phase is held, or it cannot be removed: labor rows are placed on it. Null when it is free. */
+export function windowHold(r: WindowRow, saved: readonly VenueWindow[]): string | null {
+  if (!r.placed) return null;
+  const was = saved.find((w) => w.id === r.id);
+  return `${r.placed === 1 ? '1 labor row is' : `${r.placed} labor rows are`} on ${was?.label ?? 'this window'}`;
+}
 
 /** The problem with each row that blocks saving, by row key. */
 export function windowErrors(rows: readonly WindowRow[]): Map<string, string> {
@@ -23,7 +40,7 @@ export function windowErrors(rows: readonly WindowRow[]): Map<string, string> {
   const seen = new Set<string>();
   for (const r of rows) {
     const label = r.label.trim();
-    if (!label) out.set(r.key, 'Give the window a label');
+    if (!label) out.set(r.key, 'Give the window a name');
     else if (seen.has(label.toLowerCase())) out.set(r.key, `Another window is already called ${label}`);
     else if (!r.start || !r.end) out.set(r.key, 'Enter a start and an end date');
     else if (r.end < r.start) out.set(r.key, 'End is before start');

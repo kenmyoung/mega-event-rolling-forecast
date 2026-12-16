@@ -202,9 +202,10 @@ export interface LineRow {
   units?: number;
   days?: number;
   phase?: string;
+  /** Labor: the window at the venue the row is placed on. Null = days not set. */
+  windowId?: string | null;
   billable?: boolean;
   uplift?: number;
-  /** Labor: Day or Overnight. */
   /** Labor: the shift worked, one of the program's shifts. */
   shiftId?: string | null;
   /** Labor priced by day type ('' = base day): crew-days and prices. Present only when some days price differently. */
@@ -503,15 +504,22 @@ export type PlanStatus = 'draft' | 'submitted' | 'signed_off';
 
 export interface VenueWindow {
   id: string;
+  /** The window's own name. */
   label: string;
+  /** Its phase, from the Phases list; null for a window that is information only. */
+  phaseId: string | null;
+  phase: string;
   start: string;
   end: string;
+  /** Labor rows placed on it. */
+  rows?: number;
 }
 
 export interface Venue {
   id: string;
   code: string;
   name: string;
+  clusterId: string | null;
   cluster: string;
   ownerId: string | null;
   installManagerId: string | null;
@@ -526,7 +534,11 @@ export interface Venue {
   contactEmail: string;
   windows: VenueWindow[];
   windowsUpdatedAt: string | null;
+  /** The venue's kind: true for the program-wide venue. */
   isShared: boolean;
+  retired: boolean;
+  /** Forecast lines at the venue. */
+  lines: number;
   planStatus: PlanStatus;
   planVersion: number;
   planStatusAt: string | null;
@@ -536,6 +548,8 @@ export interface Venue {
 export interface PhaseWindowView {
   key: string;
   label: string;
+  phaseId: string | null;
+  phase: string;
   start: string;
   end: string;
   days: number;

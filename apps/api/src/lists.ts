@@ -5,14 +5,14 @@
 // its record. Until then the record holds the value's name, so "in use" and
 // rename both work by name here, ignoring capitals and spaces at the ends.
 // Fields that are links already (an assumption's unit, a catalog item's unit
-// and discipline, a mix's unit) are counted through the link and need nothing
-// from a rename.
+// and discipline, a mix's unit, a venue's cluster, a venue window's phase) are
+// counted through the link and need nothing from a rename.
 
 import { and, asc, eq, isNull, sql } from 'drizzle-orm';
 import type { AnyPgColumn, PgTable } from 'drizzle-orm/pg-core';
-import { listKey, LIST_LABELS, REFERENCE_LISTS, STARTER_LIST_VALUES, type ReferenceList, type VenueWindow } from '@rolling-forecast/domain';
+import { listKey, LIST_LABELS, REFERENCE_LISTS, STARTER_LIST_VALUES, type ReferenceList } from '@rolling-forecast/domain';
 import type { Db } from './db/client.js';
-import { assumptionDefs, catalogItems, expenseRows, forecastLines, mixProfiles, quantityRows, referenceItems, teamPositions, venues } from './db/schema.js';
+import { assumptionDefs, catalogItems, expenseRows, forecastLines, mixProfiles, quantityRows, referenceItems, teamPositions, venueWindows, venues } from './db/schema.js';
 
 export type ListRow = typeof referenceItems.$inferSelect;
 
@@ -37,8 +37,9 @@ const USES: Record<ReferenceList, Use[]> = {
   unit: [use(expenseRows, expenseRows.unit, 'expense row', 'expense rows')],
   phase: [use(quantityRows, quantityRows.phase, 'labor row', 'labor rows')],
   discipline: [],
-  cluster: [use(venues, venues.cluster, 'venue', 'venues')],
+  cluster: [],
 };
+const VENUES: [string, string] = ['venue', 'venues'];
 const WINDOWS: [string, string] = ['venue window', 'venue windows'];
 const ASSUMPTIONS: [string, string] = ['assumption', 'assumptions'];
 const ITEMS: [string, string] = ['catalog item', 'catalog items'];
@@ -92,11 +93,8 @@ export async function listUsage(db: Db, programId: string, lists: readonly Refer
     await linked('unit', assumptionDefs, assumptionDefs.perUnitId, ASSUMPTIONS);
   }
   if (lists.includes('discipline')) await linked('discipline', catalogItems, catalogItems.disciplineId, ITEMS);
-  if (lists.includes('phase')) {
-    // A venue window is tied to a phase by its label until venues get a true link.
-    const vs = await db.select({ windows: venues.windows }).from(venues).where(and(eq(venues.programId, programId), isNull(venues.deletedAt)));
-    for (const v of vs) for (const w of (v.windows ?? []) as VenueWindow[]) add('phase', listKey(w.label ?? ''), WINDOWS, 1);
-  }
+  if (lists.includes('cluster')) await linked('cluster', venues, venues.clusterId, VENUES);
+  if (lists.includes('phase')) await linked('phase', venueWindows, venueWindows.phaseId, WINDOWS);
   return out;
 }
 
@@ -105,14 +103,6 @@ export async function renameEverywhere(tx: Db, programId: string, list: Referenc
   const old = listKey(from);
   for (const u of USES[list]) {
     await tx.update(u.table).set({ [u.column.name]: to } as never).where(and(eq(u.programId, programId), sql`lower(btrim(${u.column})) = ${old}`));
-  }
-  if (list === 'phase') {
-    const vs = await tx.select({ id: venues.id, windows: venues.windows }).from(venues).where(eq(venues.programId, programId));
-    for (const v of vs) {
-      const windows = (v.windows ?? []) as VenueWindow[];
-      if (!windows.some((w) => listKey(w.label ?? '') === old)) continue;
-      await tx.update(venues).set({ windows: windows.map((w) => (listKey(w.label ?? '') === old ? { ...w, label: to } : w)) }).where(eq(venues.id, v.id));
-    }
   }
 }
 

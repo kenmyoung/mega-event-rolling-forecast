@@ -10,7 +10,7 @@ import { can } from '@rolling-forecast/domain';
 import { calculateProgram, TEAM_VENUE, type LineResult } from '@rolling-forecast/engine';
 import { principalFor } from '../auth.js';
 import type { Db } from '../db/client.js';
-import { assumptions, clientRates, programs } from '../db/schema.js';
+import { assumptions, clientRates, programs, referenceItems } from '../db/schema.js';
 import { readCommitmentData } from '../forecast/commitments-data.js';
 import { loadProgramInput } from '../forecast/input.js';
 import { readForecastData } from '../forecast/lines-data.js';
@@ -53,14 +53,16 @@ export function cockpitRoutes(app: FastifyInstance, db: Db) {
     if (!can(who, 'costs.view')) throw forbidden();
     const set = (req.query as { set?: string }).set === 'preview' ? 'preview' : 'active';
 
-    const [input, stored, committed, proposedAssumptions, proposedRates, programRow] = await Promise.all([
+    const [input, stored, committed, proposedAssumptions, proposedRates, programRow, clusters] = await Promise.all([
       loadProgramInput(db, programId, set),
       readForecastData(db, programId),
       readCommitmentData(db, programId),
       db.select({ n: sql<number>`count(*)::int` }).from(assumptions).where(and(eq(assumptions.programId, programId), eq(assumptions.status, 'Proposed'), isNull(assumptions.deletedAt))),
       db.select({ n: sql<number>`count(*)::int` }).from(clientRates).where(and(eq(clientRates.programId, programId), eq(clientRates.lifecycle, 'Proposed'), isNull(clientRates.deletedAt))),
       db.select({ stage: programs.stage }).from(programs).where(eq(programs.id, programId)),
+      db.select({ id: referenceItems.id, value: referenceItems.value }).from(referenceItems).where(and(eq(referenceItems.programId, programId), eq(referenceItems.list, 'cluster'))),
     ]);
+    const clusterName = new Map(clusters.map((c) => [c.id, c.value]));
     const stage = programRow[0]?.stage ?? 'Contracted';
     const r = calculateProgram(input);
     const byCode = new Map(r.lines.map((l) => [l.id, l]));
@@ -69,7 +71,7 @@ export function cockpitRoutes(app: FastifyInstance, db: Db) {
       .filter((v) => !v.deletedAt)
       .map((v) => {
         const lines = stored.lines.filter((l) => l.venueId === v.id).map((l) => byCode.get(l.code)).filter((l): l is LineResult => !!l);
-        return { id: v.id, code: v.code, name: v.name, cluster: v.cluster, isShared: v.isShared, ...totals(lines, stage) };
+        return { id: v.id, code: v.code, name: v.name, cluster: v.clusterId ? (clusterName.get(v.clusterId) ?? '') : '', isShared: v.isShared, ...totals(lines, stage) };
       })
       .filter((v) => v.lines > 0)
       .sort((a, b) => Number(a.isShared) - Number(b.isShared) || b.revenueEac - a.revenueEac);

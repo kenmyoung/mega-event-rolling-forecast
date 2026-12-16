@@ -5,7 +5,8 @@
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { cloneElement, useId, useState, type FormEvent, type ReactElement } from 'react';
-import { api, type AssumptionRow, type LineDetail } from '../api';
+import { api, type AssumptionRow, type LineDetail, type VenueWindow } from '../api';
+import { NOT_PLACED, windowChoices } from '../row-windows';
 import { AssumptionSelect } from './AssumptionSelect';
 import { money } from '../format';
 import { pickerValues } from '../lists-view';
@@ -136,11 +137,15 @@ export function LineForm({ programId, line, seesCosts, defaults, onDone, onCance
                 Choose…
               </option>
             )}
-            {(venues.data ?? []).map((x) => (
-              <option key={x.id} value={x.id}>
-                {x.name}
-              </option>
-            ))}
+            {/* A retired venue takes no new lines; it stays on the line that has it. */}
+            {(venues.data ?? [])
+              .filter((x) => !x.retired || x.id === line?.venueId)
+              .map((x) => (
+                <option key={x.id} value={x.id}>
+                  {x.name}
+                  {x.retired ? ' (retired)' : ''}
+                </option>
+              ))}
           </select>
         </Field>
         <Field label="Workstream">
@@ -201,7 +206,7 @@ function rank(itemDiscipline: string, d: Discipline) {
   return name.startsWith(d.slice(0, 4)) ? 0 : 1;
 }
 
-export function AddRowForm({ programId, lineId, tiers, currency, onDone }: { programId: string; lineId: string; tiers: string[]; currency: string; onDone: () => void }) {
+export function AddRowForm({ programId, lineId, windows, tiers, currency, onDone }: { programId: string; lineId: string; windows: readonly VenueWindow[] | undefined; tiers: string[]; currency: string; onDone: () => void }) {
   const qc = useQueryClient();
   const catalog = useCatalog(programId);
   const mixes = useMixes(programId);
@@ -213,13 +218,17 @@ export function AddRowForm({ programId, lineId, tiers, currency, onDone }: { pro
   const [b, setB] = useState('1');
   const [tier, setTier] = useState(tiers[0] ?? '');
   const [phase, setPhase] = useState('');
+  // A labor row goes on one of the venue's windows that has a phase, and takes that window's phase.
+  const places = windowChoices(windows);
+  const [windowId, setWindowId] = useState('');
+  const place = places.find((w) => w.id === windowId);
   const [billable, setBillable] = useState(true);
   const dayRates = useDayRates(programId).data?.dayRates;
   const shifts = shiftChoices(dayRates);
   const [pickedShift, setShift] = useState('');
   // Until one is picked, a new labor row is on the standard shift.
   const shift = pickedShift || standardShift(dayRates)?.id || '';
-  const { dirty } = useUnsavedChanges({ d, code, a, b, tier, phase, billable, shift: pickedShift });
+  const { dirty } = useUnsavedChanges({ d, code, a, b, tier, phase, windowId, billable, shift: pickedShift });
   const leave = useLeaveWithoutAsking();
 
   const items = pickable(catalog.data).filter((i) => i.side !== 'Cost').sort((x, y) => rank(x.discipline, d) - rank(y.discipline, d) || x.code.localeCompare(y.code));
@@ -232,7 +241,7 @@ export function AddRowForm({ programId, lineId, tiers, currency, onDone }: { pro
         d === 'print'
           ? { discipline: d, code, quantity: n(a), tier }
           : d === 'labor'
-            ? { discipline: d, code, crew: n(a), days: n(b), tier, phase, billable, ...(shift ? { shiftId: shift } : {}) }
+            ? { discipline: d, code, crew: n(a), days: n(b), tier, phase: place ? place.phase : phase, windowId: place?.id ?? null, billable, ...(shift ? { shiftId: shift } : {}) }
             : { discipline: d, code, units: n(a), days: n(b), tier };
       return api(`/programs/${programId}/lines/${lineId}/rows`, { method: 'POST', body });
     },
@@ -294,6 +303,27 @@ export function AddRowForm({ programId, lineId, tiers, currency, onDone }: { pro
           </Field>
         )}
         {d === 'labor' && (
+          <Field
+            label="Window"
+            hint={
+              place
+                ? `The row starts on this window’s first day. Its phase is ${place.phase}.`
+                : places.length
+                  ? `With no window the row keeps a phase only and its ${NOT_PLACED.toLowerCase()}.`
+                  : 'This venue has no window with a phase yet. The row keeps a phase only until it is placed on one.'
+            }
+          >
+            <select value={windowId} onChange={(e) => setWindowId(e.target.value)} disabled={!places.length}>
+              <option value="">No window yet</option>
+              {places.map((w) => (
+                <option key={w.id} value={w.id}>
+                  {w.text}
+                </option>
+              ))}
+            </select>
+          </Field>
+        )}
+        {d === 'labor' && !place && (
           <Field label="Phase">
             <ListInput value={phase} onChange={setPhase} options={phases} />
           </Field>

@@ -42,39 +42,45 @@ describe('venue plan', () => {
     const owner = await ctx.as('cluster@example.com');
     const plan = (await owner('GET', url(`/venues/${nar}/plan`))).json();
     expect(plan.canEditDetails).toBe(true);
-    const body = { addressLine1: '2 Sample Street', city: 'Southport', contactName: 'Alex Kim', contactPhone: '+1 555 0199', contactEmail: 'alex@example.com', cluster: 'North', installManagerId: plan.venue.installManagerId, version: plan.venue.version };
+    const body = { addressLine1: '2 Sample Street', city: 'Southport', contactName: 'Alex Kim', contactPhone: '+1 555 0199', contactEmail: 'alex@example.com', clusterId: plan.venue.clusterId, installManagerId: plan.venue.installManagerId, version: plan.venue.version };
     for (const who of ['install@example.com', 'production@example.com']) {
       expect((await (await ctx.as(who))('PUT', url(`/venues/${nar}/details`), body)).statusCode, who).toBe(403);
     }
     expect((await owner('PUT', url(`/venues/${nar}/details`), { ...body, contactEmail: 'not an email' })).statusCode).toBe(400);
     const saved = await owner('PUT', url(`/venues/${nar}/details`), body);
     expect(saved.statusCode).toBe(200);
-    expect(saved.json()).toMatchObject({ addressLine1: '2 Sample Street', city: 'Southport', contactEmail: 'alex@example.com' });
+    expect(saved.json()).toMatchObject({ addressLine1: '2 Sample Street', city: 'Southport', contactEmail: 'alex@example.com', cluster: 'North' });
     expect((await owner('PUT', url(`/venues/${nar}/details`), body)).statusCode).toBe(409);
     const director = await ctx.as('director@example.com');
     expect((await director('PUT', url(`/venues/${nar}/details`), { ...body, version: saved.json().version })).statusCode).toBe(200);
   });
 
-  it('saves windows in the order given, allowing overlaps but not duplicate labels or reversed dates', async () => {
+  it('saves windows in the order given, allowing overlaps but not duplicate names or reversed dates', async () => {
     const nar = await venueId('NAR');
     const owner = await ctx.as('cluster@example.com');
     const { venue } = (await owner('GET', url(`/venues/${nar}/plan`))).json();
+    const [access, install, , , , derig] = venue.windows;
     const windows = [
-      { label: 'Install', start: '2030-05-04', end: '2030-06-09' },
-      { id: venue.windows[0].id, label: 'Site access', start: '2030-05-01', end: '2030-05-05' },
-      { label: 'Derig', start: '2030-07-01', end: '2030-07-01' },
+      install,
+      { ...access, label: 'Site access', end: '2030-05-05' },
+      { ...derig, end: '2030-07-01' },
+      { label: 'Handover', phaseId: null, start: '2030-07-02', end: '2030-07-02' },
     ];
-    expect((await owner('PUT', url(`/venues/${nar}/windows`), { windows: [...windows, { label: 'install', start: '2030-08-01', end: '2030-08-02' }], version: venue.version })).statusCode).toBe(400);
+    expect((await owner('PUT', url(`/venues/${nar}/windows`), { windows: [...windows, { label: ' install ', start: '2030-08-01', end: '2030-08-02' }], version: venue.version })).statusCode).toBe(400);
     expect((await owner('PUT', url(`/venues/${nar}/windows`), { windows: [{ label: 'Backwards', start: '2030-05-04', end: '2030-05-01' }], version: venue.version })).statusCode).toBe(400);
+    expect((await owner('PUT', url(`/venues/${nar}/windows`), { windows: [{ label: 'No such day', start: '2030-02-30', end: '2030-03-01' }], version: venue.version })).statusCode).toBe(400);
     const res = await owner('PUT', url(`/venues/${nar}/windows`), { windows, version: venue.version });
     expect(res.statusCode).toBe(200);
     const saved = res.json().windows;
-    expect(saved.map((w: any) => w.label)).toEqual(['Install', 'Site access', 'Derig']);
-    expect(saved[1].id).toBe(venue.windows[0].id);
-    expect(saved.every((w: any) => typeof w.id === 'string' && w.id)).toBe(true);
+    expect(saved.map((w: any) => [w.label, w.phase])).toEqual([['Install', 'Install'], ['Site access', ''], ['Derig', 'Derig'], ['Handover', '']]);
+    expect(saved.slice(0, 3).map((w: any) => w.id)).toEqual([install.id, access.id, derig.id]);
     const plan = (await owner('GET', url(`/venues/${nar}/plan`))).json();
-    expect(plan.windows.map((w: any) => [w.label, w.days])).toEqual([['Install', 37], ['Site access', 5], ['Derig', 1]]);
-    expect((await (await ctx.as('install@example.com'))('PUT', url(`/venues/${nar}/windows`), { windows, version: plan.venue.version })).statusCode).toBe(403);
+    expect(plan.windows.map((w: any) => [w.label, w.days])).toEqual([['Install', 37], ['Site access', 5], ['Derig', 1], ['Handover', 1]]);
+    expect((await (await ctx.as('install@example.com'))('PUT', url(`/venues/${nar}/windows`), { windows: plan.venue.windows, version: plan.venue.version })).statusCode).toBe(403);
+    // Each window added, changed or removed has its own audit entry.
+    const events = await ctx.db.select().from(auditEvents).where(eq(auditEvents.entity, 'venue_window'));
+    const count = (action: string) => events.filter((e) => e.action === action).length;
+    expect([count('create'), count('update'), count('delete')]).toEqual([1, 3, 3]);
   });
 
   it('only names program members on a venue', async () => {

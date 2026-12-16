@@ -7,7 +7,7 @@
 import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { assumedDaily, can, canEditVenueDetails, chargedQuantity, cleanDaily, dailyTotal, engineCounts, hiredByDay, type Daily, type PlanStatus, type Principal, type Right, PLAN_TIERS, promoteTier, QUANTITY_TIERS, rowDaysSchema, timelineWindows, type VenueWindow } from '@rolling-forecast/domain';
+import { assumedDaily, can, canEditVenueDetails, chargedQuantity, cleanDaily, dailyTotal, engineCounts, hiredByDay, type Daily, type PlanStatus, type Principal, type Right, PLAN_TIERS, promoteTier, QUANTITY_TIERS, rowDaysSchema, timelineWindows } from '@rolling-forecast/domain';
 import { audit, businessFields, type AuditAction } from '../audit.js';
 import { principalFor } from '../auth.js';
 import type { Db } from '../db/client.js';
@@ -17,6 +17,7 @@ import { hiresOf, priceFor, priceHires, splitByDayType } from '@rolling-forecast
 import { resolveProgramRates } from '../rates/book.js';
 import { readItems } from '../rates/catalog.js';
 import { readDayRates, rowShifts } from '../rates/day-rates.js';
+import { readWindows } from '../venue-windows.js';
 import { clientRow, describeCodes, priced, rowFields, venueScope } from './lines.js';
 import { serializeVenue } from './venues.js';
 
@@ -74,8 +75,8 @@ export function venuePlanRoutes(app: FastifyInstance, db: Db) {
     if (venue.planStatus === 'signed_off' && discipline === 'labor' && before.billable) {
       // The client signed off the row's charge. With day-type prices, moving a day
       // can change it even when the crew-days stay the same.
-      const timeline = timelineWindows(venue.windows as VenueWindow[]);
-      const wasDaily = (before.daily as Daily | null) ?? assumedDaily({ discipline: 'labor', count: Number(before.count), days: Number(before.days), phase: before.phase }, timeline);
+      const timeline = timelineWindows((await readWindows(db, programId, venue.id)).get(venue.id) ?? []);
+      const wasDaily = (before.daily as Daily | null) ?? assumedDaily({ discipline: 'labor', count: Number(before.count), days: Number(before.days), windowId: before.windowId }, timeline);
       const [{ book }, dayRates] = await Promise.all([resolveProgramRates(db, programId, 'active'), readDayRates(db, programId)]);
       const item = book.items.get(before.code);
       if (item && item.clientRate > 0) {
@@ -144,11 +145,11 @@ export function venuePlanRoutes(app: FastifyInstance, db: Db) {
     const nameOf = async (id: string | null) => (id ? ((await db.select({ name: users.displayName }).from(users).where(eq(users.id, id)))[0]?.name ?? null) : null);
     const [statusBy, ownerName, installManagerName] = await Promise.all([nameOf(venue.planStatusBy), nameOf(venue.ownerId), nameOf(venue.installManagerId)]);
     const editable = can(who, 'quantities.edit');
-    const windows = venue.windows as VenueWindow[];
-    const timeline = timelineWindows(windows);
+    const view = await serializeVenue(db, venue);
+    const timeline = timelineWindows(view.windows);
     const units = await itemUnits(programId, [...new Set(rows.filter((r) => r.discipline === 'equipment').map((r) => r.code))]);
     return {
-      venue: { ...serializeVenue(venue), planStatusByName: statusBy, ownerName, installManagerName },
+      venue: { ...view, planStatusByName: statusBy, ownerName, installManagerName },
       tiers: PLAN_TIERS,
       windows: timeline,
       canEditDetails: canEditVenueDetails(who, venue),
@@ -163,7 +164,7 @@ export function venuePlanRoutes(app: FastifyInstance, db: Db) {
         const l = lineById.get(r.lineId)!;
         const fields = rowFields(r);
         // Labor and equipment show by day: the days entered, or until then the old front-loaded spread, marked as assumed.
-        const byDay = r.discipline === 'print' ? null : ((r.daily as Daily | null) ?? assumedDaily({ discipline: r.discipline, count: Number(r.count), days: Number(r.days), phase: r.phase }, timeline));
+        const byDay = r.discipline === 'print' ? null : ((r.daily as Daily | null) ?? assumedDaily({ discipline: r.discipline, count: Number(r.count), days: Number(r.days), windowId: r.windowId }, timeline));
         return {
           ...fields, lineId: l.id, lineCode: l.code, description: described.get(r.code)?.description ?? '', unit: described.get(r.code)?.unit ?? '', ...clientRow(pricedRow.get(r.id)),
           ...(r.discipline === 'print' ? {} : { byDay, spreadAssumed: !r.daily && !!byDay, chargedOnPeak: r.discipline === 'equipment' && perUnit(units.get(r.code)) }),

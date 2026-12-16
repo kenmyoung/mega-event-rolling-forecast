@@ -6,7 +6,7 @@
 // with days stores the count and days derived from them here. That keeps the
 // engine, and its reference tests, unchanged.
 
-import { addDays, type PhaseWindow, windowFor } from './venue-plan.js';
+import { addDays, firstPhaseWindow, type PhaseWindow, windowFor } from './venue-plan.js';
 
 /** ISO date → quantity on that day. Days not listed are zero. */
 export type Daily = Record<string, number>;
@@ -72,11 +72,11 @@ export function hiredByDay(item: { unit?: string; pricing?: string } | undefined
 /**
  * Days for a row that has none entered yet, by the rule used before days could
  * be entered: its count on every day from the first day of its window (the one
- * its phase names; equipment uses the venue's first window) for its number of days.
- * Null when there is no window to start from.
+ * a labor row is placed on; equipment uses the venue's earliest window that has
+ * a phase) for its number of days. Null when there is no window to start from.
  */
-export function assumedDaily(row: { discipline: string; count: number; days: number; phase?: string }, windows: readonly PhaseWindow[]): Daily | null {
-  const w = row.discipline === 'labor' ? windowFor(row.phase ?? '', windows) : windows.reduce<PhaseWindow | null>((a, b) => (!a || b.start < a.start ? b : a), null);
+export function assumedDaily(row: { discipline: string; count: number; days: number; windowId?: string | null }, windows: readonly PhaseWindow[]): Daily | null {
+  const w = row.discipline === 'labor' ? windowFor(row.windowId, windows) : firstPhaseWindow(windows);
   if (!w || !(row.count > 0) || !(row.days > 0)) return null;
   const out: Daily = {};
   const whole = Math.floor(row.days);

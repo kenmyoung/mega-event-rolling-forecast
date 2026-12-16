@@ -2,6 +2,7 @@
 // value at client rates.
 
 import { Link } from '@tanstack/react-router';
+import { useState } from 'react';
 import { useProgram } from '../components/Shell';
 import { ErrorBox, Skeletons } from '../components/ui';
 import { date, money } from '../format';
@@ -19,13 +20,22 @@ export function VenuePlansPage() {
     const v = byVenue.get(l.venueId) ?? { count: 0, value: 0 };
     byVenue.set(l.venueId, { count: v.count + 1, value: v.value + l.rateCardRevenue });
   }
-  const shown = (venues.data ?? []).filter((v) => !v.isShared);
+  // Retired venues keep their plans; they stay out of the list unless asked for.
+  const [showRetired, setShowRetired] = useState(false);
+  const own = (venues.data ?? []).filter((v) => !v.isShared);
+  const retiredCount = own.filter((v) => v.retired).length;
+  const shown = own.filter((v) => showRetired || !v.retired);
 
   return (
     <>
       <div className="page-head">
         <h1>Venue plans</h1>
         <span className="hint">Quantities per venue at client rates. Submitting a plan and recording the client’s sign-off firm up its quantities in the forecast.</span>
+        {retiredCount > 0 && (
+          <label className="form-check">
+            <input type="checkbox" checked={showRetired} onChange={(e) => setShowRetired(e.target.checked)} /> Show retired ({retiredCount})
+          </label>
+        )}
       </div>
       {venues.error ? <ErrorBox error={venues.error} /> : null}
       {!venues.data ? (
@@ -33,7 +43,7 @@ export function VenuePlansPage() {
       ) : (
         <section className="card flush">
           {shown.length === 0 ? (
-            <div className="empty">No venues are assigned to you yet.</div>
+            <div className="empty">{own.length ? 'Every venue here is retired. Tick Show retired to see them.' : 'No venues are assigned to you yet.'}</div>
           ) : (
             <div className="table-wrap">
               <table className="data" style={{ minWidth: 640 }}>
@@ -59,6 +69,7 @@ export function VenuePlansPage() {
                           <Link className="row-link" to="/p/$programId/venues/$venueId" params={{ programId, venueId: v.id }} search={preview ? { preview: true } : {}}>
                             {v.name}
                           </Link>
+                          {v.retired && <span className="chip"> Retired</span>}
                         </td>
                         <td>{v.cluster || '—'}</td>
                         <td>

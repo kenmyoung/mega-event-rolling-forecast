@@ -2,10 +2,11 @@
 // engine-shaped lines and rows into the database (used by tests and seeds).
 
 import { and, eq, isNull } from 'drizzle-orm';
-import { assumedDaily, timelineWindows, type Daily, type PhaseWindow, type VenueWindow } from '@rolling-forecast/domain';
+import { assumedDaily, type Daily } from '@rolling-forecast/domain';
 import type { EquipmentRow, ExpenseRow, ForecastLine, LaborRow, PrintRow, SupplierBasis } from '@rolling-forecast/engine';
 import type { Db } from '../db/client.js';
 import { expenseRows, forecastLines, quantityRows, shifts, venues } from '../db/schema.js';
+import { readTimelines, readWindows } from '../venue-windows.js';
 import { seedShifts } from '../rates/day-rates.js';
 
 export interface ForecastData {
@@ -19,22 +20,22 @@ export interface ForecastData {
 const num = (v: string | null) => (v === null ? 0 : Number(v));
 
 export async function readForecastData(db: Db, programId: string) {
-  const [lineRows, rows, venueRows, costRows, shiftRows] = await Promise.all([
+  const [lineRows, rows, venueRows, costRows, shiftRows, windowsOf] = await Promise.all([
     db.select().from(forecastLines).where(and(eq(forecastLines.programId, programId), isNull(forecastLines.deletedAt))),
     db.select().from(quantityRows).where(and(eq(quantityRows.programId, programId), isNull(quantityRows.deletedAt))),
     db.select().from(venues).where(eq(venues.programId, programId)),
     db.select().from(expenseRows).where(and(eq(expenseRows.programId, programId), isNull(expenseRows.deletedAt))),
     db.select({ id: shifts.id, standard: shifts.standard }).from(shifts).where(eq(shifts.programId, programId)),
+    readTimelines(db, programId),
   ]);
   // A row on the standard shift prices at the day's own price; any other shift is named by its id.
   const standardShift = new Set(shiftRows.filter((x) => x.standard).map((x) => x.id));
   const venueName = new Map(venueRows.map((v) => [v.id, v.name]));
   const lineCode = new Map(lineRows.map((l) => [l.id, l.code]));
-  // Labor days split crew-days across day types: the days entered, or the assumed spread from the venue's windows.
-  const windowsOf = new Map<string, PhaseWindow[]>(venueRows.map((v) => [v.id, timelineWindows((v.windows ?? []) as VenueWindow[])]));
+  // Labor days split crew-days across day types: the days entered, or the assumed spread from the window the row is placed on.
   const venueOfLine = new Map(lineRows.map((l) => [l.id, l.venueId]));
   const laborDaily = (r: (typeof rows)[number]): Daily | null =>
-    (r.daily as Daily | null) ?? assumedDaily({ discipline: 'labor', count: num(r.count), days: num(r.days), phase: r.phase }, windowsOf.get(venueOfLine.get(r.lineId) ?? '') ?? []);
+    (r.daily as Daily | null) ?? assumedDaily({ discipline: 'labor', count: num(r.count), days: num(r.days), windowId: r.windowId }, windowsOf.get(venueOfLine.get(r.lineId) ?? '') ?? []);
   const live = rows.filter((r) => lineCode.has(r.lineId)).sort((a, b) => a.sortOrder - b.sortOrder);
   const data: ForecastData = {
     lines: lineRows.map((l) => ({
@@ -77,7 +78,9 @@ export async function readForecastData(db: Db, programId: string) {
 
 /**
  * Loads engine-shaped lines and rows. Venues are matched by name and created
- * when missing. Run inside a transaction.
+ * when missing. Engine rows carry a phase and no window, so a labor row goes on
+ * the first window at its venue that has that phase, when there is one.
+ * Run inside a transaction.
  */
 export async function loadForecastData(tx: Db, programId: string, actorId: string | null, data: ForecastData) {
   const by = { createdBy: actorId, updatedBy: actorId };
@@ -88,6 +91,13 @@ export async function loadForecastData(tx: Db, programId: string, actorId: strin
     const [v] = await tx.insert(venues).values({ programId, code: name.slice(0, 32), name, ...by }).returning();
     venueId.set(name, v!.id);
   }
+  const windows = await readWindows(tx, programId);
+  const venueOfLine = new Map(data.lines.map((l) => [l.id, venueId.get(l.venue)]));
+  const windowFor = (line: string, phase: string | undefined) => {
+    const key = (phase ?? '').trim().toLowerCase();
+    if (!key) return null;
+    return (windows.get(venueOfLine.get(line) ?? '') ?? []).find((w) => w.phaseId && w.phase.trim().toLowerCase() === key)?.id ?? null;
+  };
   const lineId = new Map<string, string>();
   for (const l of data.lines) {
     const [row] = await tx
@@ -107,7 +117,7 @@ export async function loadForecastData(tx: Db, programId: string, actorId: strin
     ...data.printRows.map((r) => ({ discipline: 'print', lineId: lineId.get(r.lineId)!, code: r.code, tier: String(r.tier), quantity: String(r.quantity) })),
     ...data.laborRows.map((r) => ({
       discipline: 'labor', lineId: lineId.get(r.lineId)!, code: r.roleCode, tier: String(r.tier), count: String(r.crew), days: String(r.days),
-      phase: r.phase ?? '', billable: r.billable, uplift: String(r.uplift), shiftId: standard!.id,
+      phase: r.phase ?? '', windowId: windowFor(r.lineId, r.phase), billable: r.billable, uplift: String(r.uplift), shiftId: standard!.id,
     })),
     ...data.equipmentRows.map((r) => ({ discipline: 'equipment', lineId: lineId.get(r.lineId)!, code: r.code, tier: String(r.tier), count: String(r.units), days: String(r.days) })),
   ].filter((r) => r.lineId);

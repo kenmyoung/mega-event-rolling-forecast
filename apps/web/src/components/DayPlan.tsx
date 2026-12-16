@@ -7,6 +7,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { dailyPeak, dailyTotal, type Daily } from '@rolling-forecast/domain';
 import { useMemo, useRef, useState, type ClipboardEvent, type KeyboardEvent, type ReactNode } from 'react';
 import { api, type PlanRow, type VenuePlan } from '../api';
+import { windowText } from '../row-windows';
 import { byWeek, calendar, copyScaled, fillWindow, isWeekend, onSite, pasteFrom, ramp, setDays, shiftDays, weekOf, type Pattern } from '../day-plan';
 import { date, number } from '../format';
 import { FORECAST_KEYS, useDayRates } from '../queries';
@@ -50,6 +51,11 @@ export function DayPlanCard({ plan, programId }: { plan: VenuePlan; programId: s
   const saved = (r: PlanRow): Daily => r.byDay ?? {};
   const current = (r: PlanRow): Daily => drafts[r.id] ?? saved(r);
   const days = useMemo(() => calendar(plan.windows, rows.map((r) => drafts[r.id] ?? r.byDay)), [plan.windows, rows, drafts]);
+  // A labor row names the window it is placed on.
+  const windowName = (id: string | null | undefined) => {
+    const w = plan.windows.find((x) => x.key === id);
+    return w ? windowText(w) : null;
+  };
   const index = useMemo(() => new Map(days.map((d, i) => [d, i])), [days]);
   const labor = rows.filter((r) => r.discipline === 'labor');
   const equipment = rows.filter((r) => r.discipline === 'equipment');
@@ -163,7 +169,7 @@ export function DayPlanCard({ plan, programId }: { plan: VenuePlan; programId: s
       <span className="dp-label" title={`${r.lineCode} · ${r.code}`}>
         <span className="dp-name">{nameOf(r)}</span>
         <span className="hint">
-          {r.discipline === 'labor' ? r.phase || 'no phase' : r.code}
+          {r.discipline === 'labor' ? (windowName(r.windowId) ?? (r.phase || 'no phase')) : r.code}
           {r.spreadAssumed && !drafts[r.id] ? ' · spread assumed' : ''}
           {noDays ? ' · days not set' : ''}
           {r.discipline === 'labor' && r.billable === false ? ' · not billable' : ''}
@@ -370,10 +376,11 @@ export function DayPlanCard({ plan, programId }: { plan: VenuePlan; programId: s
               return (
                 <div key={w.key} style={{ display: 'contents' }}>
                   <span className="dp-label">
-                    <span className="dp-name">{w.label}</span>
+                    <span className={`dp-name${w.phaseId ? '' : ' info'}`}>{w.label}</span>
+                    <span className="hint">{w.phaseId ? w.phase : 'information only'}</span>
                   </span>
                   <span className="dp-total hint">{w.days} d</span>
-                  {placed(s.from, s.len, <span className={`dp-window w${i % 4}`} style={{ gridColumn: `span ${s.len}` }} title={`${w.label}: ${date(w.start)} to ${date(w.end)}`}>{s.len * COL >= 110 ? `${date(w.start)} – ${date(w.end)}` : ''}</span>)}
+                  {placed(s.from, s.len, <span className={w.phaseId ? `dp-window w${i % 4}` : 'dp-window info'} style={{ gridColumn: `span ${s.len}` }} title={`${w.label}${w.phaseId ? ` (${w.phase})` : ', information only'}: ${date(w.start)} to ${date(w.end)}`}>{s.len * COL >= 110 ? `${date(w.start)} – ${date(w.end)}` : ''}</span>)}
                 </div>
               );
             })}
