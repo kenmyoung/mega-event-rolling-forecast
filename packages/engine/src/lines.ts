@@ -33,7 +33,7 @@ export interface LineResult {
   revenueEac: number;
   revenueBasis: RevenueBasis;
   marginUncommitted: number;
-  marginSource: 'Rate cards' | 'Target margin';
+  marginSource: 'Rate cards' | 'Margin assumption';
 
   committedCost: number;
   supplierInvoiced: number;
@@ -182,11 +182,11 @@ export function computeLine(
   const downsideCost =
     costActual +
     costOpenPO * (1 + lump('PO issued').high) +
-    (rcCost > 0 ? (etc * rcDownsideCost) / rcCost : etc * (1 + lump('Target margin').high));
+    (rcCost > 0 ? (etc * rcDownsideCost) / rcCost : etc * (1 + lump('Margin assumption').high));
   const upsideCost =
     costActual +
     costOpenPO * (1 + lump('PO issued').low) +
-    (rcCost > 0 ? (etc * rcUpsideCost) / rcCost : etc * (1 + lump('Target margin').low));
+    (rcCost > 0 ? (etc * rcUpsideCost) / rcCost : etc * (1 + lump('Margin assumption').low));
 
   const monthsPhased = monthSpan(line.startMonth, line.endMonth);
 
@@ -224,7 +224,7 @@ export function computeLine(
     revenueEac,
     revenueBasis,
     marginUncommitted,
-    marginSource: rcRevenue > 0 ? 'Rate cards' : 'Target margin',
+    marginSource: rcRevenue > 0 ? 'Rate cards' : 'Margin assumption',
     committedCost,
     supplierInvoiced,
     sellValueCovered,

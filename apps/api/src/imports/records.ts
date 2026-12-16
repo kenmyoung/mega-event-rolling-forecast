@@ -62,7 +62,7 @@ export const RECORD_FIELDS: Record<Kind, Record<string, FieldSpec>> = {
     quantity: { type: 'amount', fallback: 1 },
     unit: { type: 'text', fallback: '' },
     unitCost: { type: 'amount', required: true },
-    basis: { type: 'choice', choices: EXPENSE_BASES, fallback: 'Fallback' },
+    basis: { type: 'choice', choices: EXPENSE_BASES, fallback: 'Estimated' },
     month: { type: 'month', fallback: null },
     note: { type: 'text', fallback: '' },
   },
@@ -78,7 +78,7 @@ export const RECORD_FIELDS: Record<Kind, Record<string, FieldSpec>> = {
 };
 
 /** Words a sheet may use for a choice, beside the stored values. */
-const CHOICE_ALIASES: Record<string, string> = { estimate: 'Fallback' };
+const CHOICE_ALIASES: Record<string, string> = { estimate: 'Estimated', fallback: 'Estimated' };
 
 export interface CurrentRecords {
   /** Line code → line id. */

@@ -30,7 +30,7 @@ describe('format', () => {
 
 describe('rateStatusLabel', () => {
   it('shows the lowest agreement tier as not submitted, so an adopted rate does not read as a proposal', () => {
-    expect(rateStatusLabel('Proposed')).toBe('Not submitted');
+    expect(rateStatusLabel('Draft')).toBe('Draft');
     expect(rateStatusLabel('Submitted')).toBe('Submitted');
     expect(rateStatusLabel('Agreed')).toBe('Agreed');
   });

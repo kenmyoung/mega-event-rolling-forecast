@@ -45,7 +45,7 @@ describe('catalog visibility', () => {
     // Two suppliers, one signed: blended rate, Quoted basis.
     expect(items.get('PRN-001')).toMatchObject({ supplierRate: 0.6 * 40 + 0.4 * 44, supplierBasis: 'Quoted', costBasis: 'Quoted' });
     // No supplier rate: cost from the fallback margin.
-    expect(items.get('PRN-003')).toMatchObject({ costBasis: 'Fallback', fallbackMargin: 0.45 });
+    expect(items.get('PRN-003')).toMatchObject({ costBasis: 'Estimated', fallbackMargin: 0.45 });
     expect(items.get('PRN-003').cost).toBeCloseTo(28 * 0.55, 10);
     // Recipe: 1.1 × component rate.
     expect(items.get('PRN-004').cost).toBeCloseTo(1.1 * 9.5, 10);
@@ -81,7 +81,7 @@ describe('client rate versions', () => {
     const adopted = await finance('POST', url('/client-rates/adopt'), { note: 'Approved at board', itemIds: [banner.id] });
     expect(adopted.json()).toMatchObject({ adopted: 1 });
     const after = byCode((await finance('GET', url('/catalog'))).json());
-    expect(after.get('PRN-002')).toMatchObject({ clientRate: 38, clientAgreement: 'Proposed', active: { version: 3 }, proposed: null });
+    expect(after.get('PRN-002')).toMatchObject({ clientRate: 38, clientAgreement: 'Draft', active: { version: 3 }, proposed: null });
     expect(after.get('PRN-003')).toMatchObject({ clientRate: 28, proposed: { rate: 29 } });
 
     const history = (await finance('GET', url(`/catalog/${banner.id}/client-rates`))).json();
@@ -155,7 +155,7 @@ describe('supplier rates, recipes and mixes', () => {
     expect((await finance('PATCH', url(`/supplier-rates/${id}`), { rate: 16, version: 1 })).statusCode).toBe(409);
     expect((await finance('DELETE', url(`/supplier-rates/${id}`), { reason: 'Quote withdrawn', version: 2 })).statusCode).toBe(200);
     vinyl = byCode((await finance('GET', url('/catalog'))).json()).get('PRN-003');
-    expect(vinyl.costBasis).toBe('Fallback');
+    expect(vinyl.costBasis).toBe('Estimated');
   });
 
   it('validates recipes and mixes', async () => {
@@ -188,7 +188,7 @@ describe.each(cases)('reference rates through the database: %s', (name) => {
 
     const set = input.settings.assumptionSet === 'preview' ? '?set=preview' : '';
     const rows = byCode((await admin('GET', `/programs/${program.id}/catalog${set}`)).json());
-    const SUPPLIER = ['Fallback', 'Quoted', 'Signed'];
+    const SUPPLIER = ['Estimated', 'Quoted', 'Signed'];
     for (const e of expected.items) {
       const a = rows.get(e.code);
       expect(a, e.code).toBeDefined();

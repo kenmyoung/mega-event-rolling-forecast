@@ -11,10 +11,10 @@ import type { PricingModel, RentalTerms } from './rental.js';
 export type AssumptionSet = 'active' | 'preview';
 
 export type Lifecycle = 'Active' | 'Proposed' | 'Superseded';
-export type ClientAgreement = 'Proposed' | 'Submitted' | 'Agreed';
+export type ClientAgreement = 'Draft' | 'Submitted' | 'Agreed';
 export type SupplierRateStatus = 'Quoted' | 'Signed' | 'Expired';
-export type SupplierBasis = 'Fallback' | 'Quoted' | 'Signed';
-export type QuantityTier = 'Allowance' | 'Design estimate' | 'Approved' | 'Actual';
+export type SupplierBasis = 'Estimated' | 'Quoted' | 'Signed';
+export type QuantityTier = 'Allowance' | 'Estimate' | 'Submitted' | 'Approved' | 'Actual';
 export type ItemSide = 'Sell' | 'Cost' | 'Both';
 /** Expense: cost only, from cost rows; no revenue. */
 export type CommercialModel = 'Rate card' | 'Fixed' | 'Expense';
@@ -32,7 +32,7 @@ export interface Band {
 /**
  * Confidence bands, keyed by tier name. Unknown tier names adjust by 0.
  * lumpSum keys: 'Invoiced', 'Fixed contract', 'Budget approved', 'Assumption',
- * 'PO issued', 'Target margin'.
+ * 'PO issued', 'Margin assumption'.
  */
 export interface Bands {
   quantity: Record<string, Band>;
@@ -191,7 +191,7 @@ export interface ExpenseRow {
   unitCost: number;
   /** Assumption holding the unit cost (a program-wide rate). '' or absent = the typed unit cost. */
   unitCostAssumptionId?: string;
-  /** How firm the cost is: Fallback (an estimate), Quoted or Signed. */
+  /** How firm the cost is: Estimated, Quoted or Signed. */
   basis: SupplierBasis;
   /** 'YYYY-MM' the cost falls in. Null = spread evenly over the line's months. */
   month: string | null;

@@ -9,9 +9,10 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
 import { and, eq } from 'drizzle-orm';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import type { Principal, Role } from '@rolling-forecast/domain';
+import type { Principal } from '@rolling-forecast/domain';
+import { principalsOf } from './access.js';
 import type { Db } from './db/client.js';
-import { programMembers, programs, users } from './db/schema.js';
+import { programMembers, programs, roles as roleTable, users } from './db/schema.js';
 import { HttpError, notFound } from './http.js';
 
 export const SESSION_COOKIE = 'rf_session';
@@ -80,7 +81,11 @@ export function registerAuth(app: FastifyInstance, opts: { db: Db; mode: 'dev' |
     // Lists users so the developer sign-in screen can offer them.
     app.get('/auth/dev-users', async () => {
       const rows = await db.select({ id: users.id, email: users.email, displayName: users.displayName, isSystemAdmin: users.isSystemAdmin }).from(users);
-      const roles = await db.select({ userId: programMembers.userId, role: programMembers.role, program: programs.name }).from(programMembers).innerJoin(programs, eq(programs.id, programMembers.programId));
+      const roles = await db
+        .select({ userId: programMembers.userId, role: roleTable.name, program: programs.name })
+        .from(programMembers)
+        .innerJoin(programs, eq(programs.id, programMembers.programId))
+        .innerJoin(roleTable, eq(roleTable.id, programMembers.roleId));
       return rows.map((u) => ({ ...u, roles: roles.filter((r) => r.userId === u.id).map(({ role, program }) => ({ role, program })) }));
     });
 
@@ -111,18 +116,10 @@ export function requireUser(req: FastifyRequest): SessionUser {
 /** The signed-in user's principal for one program. Non-members get a 404, so programs stay private. */
 export async function principalFor(db: Db, req: FastifyRequest, programId: string): Promise<Principal> {
   const user = requireUser(req);
-  const [program] = await db.select({ id: programs.id, executivesSeeCosts: programs.executivesSeeCosts, deletedAt: programs.deletedAt }).from(programs).where(eq(programs.id, programId));
+  const [program] = await db.select({ id: programs.id, deletedAt: programs.deletedAt }).from(programs).where(eq(programs.id, programId));
   if (!program || program.deletedAt) throw notFound('Program not found');
-  const rows = await db
-    .select({ role: programMembers.role })
-    .from(programMembers)
-    .where(and(eq(programMembers.programId, programId), eq(programMembers.userId, user.id)));
-  const principal: Principal = {
-    userId: user.id,
-    isSystemAdmin: user.isSystemAdmin,
-    roles: rows.map((r) => r.role as Role),
-    executivesSeeCosts: program.executivesSeeCosts,
-  };
-  if (!principal.isSystemAdmin && principal.roles.length === 0) throw notFound('Program not found');
-  return principal;
+  const principal = (await principalsOf(db, user, [programId])).get(programId);
+  if (principal) return principal;
+  if (!user.isSystemAdmin) throw notFound('Program not found');
+  return { userId: user.id, isSystemAdmin: true, roles: [], rights: [], venueAccess: 'all' };
 }

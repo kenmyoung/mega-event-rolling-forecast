@@ -29,7 +29,7 @@ export const KIND_LABELS: Record<ImportKind, string> = {
 /** Who may run each kind, as the server checks it. */
 export const mayImport = (k: ImportKind, can: (c: string) => boolean) =>
   k === 'rate_card'
-    ? can('rates.manage')
+    ? can('catalog.manage') && can('client_rates.manage')
     : k === 'expense_rows'
       ? can('lines.manage') && can('costs.view')
       : k === 'one_time_costs'

@@ -67,6 +67,68 @@ def band_table(ws, first, last):
     return out
 
 
+
+# The app's names for three workbook terms (docs/CALCULATIONS.md, "Tier names").
+# The workbook keeps its own; the cases are written in the app's.
+CLIENT_NAMES = {"Proposed": "Draft"}
+SUPPLIER_NAMES = {"Fallback": "Estimated"}
+LUMP_NAMES = {"Target margin": "Margin assumption"}
+QUANTITY_NAMES = {"Design estimate": "Estimate"}
+# The app has a quantity tier the workbook does not: Submitted, between
+# Estimate and Approved. No workbook row uses it, so it only adds a band to
+# the input and a row of zeros to the certainty grids.
+SUBMITTED_BAND = {"low": -0.1, "high": 0.1}
+
+
+def with_submitted(d, value):
+    out = {}
+    for k, v in d.items():
+        if k == "Approved" and "Submitted" not in d:
+            out["Submitted"] = value
+        out[k] = v
+    return out
+
+
+def app_names(program, expected):
+    def keys(d, names):
+        return {names.get(k, k): v for k, v in d.items()}
+
+    bands = program["bands"]
+    bands["quantity"] = with_submitted(keys(bands["quantity"], QUANTITY_NAMES), dict(SUBMITTED_BAND))
+    for rows in ("printRows", "laborRows", "equipmentRows"):
+        for r in program.get(rows, []):
+            r["tier"] = QUANTITY_NAMES.get(r.get("tier"), r.get("tier"))
+    bands["clientRate"] = keys(bands["clientRate"], CLIENT_NAMES)
+    bands["supplierRate"] = keys(bands["supplierRate"], SUPPLIER_NAMES)
+    bands["lumpSum"] = keys(bands["lumpSum"], LUMP_NAMES)
+    for r in program["clientRates"]:
+        r["agreement"] = CLIENT_NAMES.get(r.get("agreement"), r.get("agreement"))
+
+    def walk(x):
+        if isinstance(x, dict):
+            for k, v in x.items():
+                if k in ("clientStatus", "clientAgreement"):
+                    x[k] = CLIENT_NAMES.get(v, v)
+                elif k in ("supplierBasis", "costBasis"):
+                    x[k] = SUPPLIER_NAMES.get(v, v)
+                elif k == "marginSource":
+                    x[k] = LUMP_NAMES.get(v, v)
+                elif k == "tier" and isinstance(v, str):
+                    x[k] = QUANTITY_NAMES.get(v, v)
+                else:
+                    walk(v)
+        elif isinstance(x, list):
+            for v in x:
+                walk(v)
+
+    walk(expected)
+    grids = expected["dashboard"]
+    for grid, names in (("revenueGrid", CLIENT_NAMES), ("costGrid", SUPPLIER_NAMES)):
+        if grid in grids:
+            renamed = {QUANTITY_NAMES.get(q, q): keys(row, names) for q, row in grids[grid].items()}
+            zero = {k: 0 for k in next(iter(renamed.values()))}
+            grids[grid] = with_submitted(renamed, zero)
+
 def main(path, out_dir):
     wf = openpyxl.load_workbook(path)  # formulas / raw inputs
     wv = openpyxl.load_workbook(path, data_only=True)  # cached values
@@ -370,6 +432,7 @@ def main(path, out_dir):
     }
 
     expected = {"items": exp_items, "lines": exp_lines, "dashboard": dashboard, "phasing": phasing}
+    app_names(program, expected)
 
     with open(f"{out_dir}/input.json", "w") as f:
         json.dump(program, f, indent=1, ensure_ascii=False)

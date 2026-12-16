@@ -14,7 +14,7 @@ function input(positions: TeamPosition[], extra: Partial<ProgramInput> = {}): Pr
     },
     bands: {
       quantity: { Approved: { low: -0.1, high: 0.1 } },
-      clientRate: { Agreed: band, Proposed: { low: -0.2, high: 0 } },
+      clientRate: { Agreed: band, Draft: { low: -0.2, high: 0 } },
       supplierRate: { Signed: band, Quoted: { low: 0, high: 0.05 } },
       lumpSum: {},
     },
@@ -29,7 +29,7 @@ function input(positions: TeamPosition[], extra: Partial<ProgramInput> = {}): Pr
     ],
     clientRates: [
       { itemCode: 'ROLE-A', version: 1, lifecycle: 'Active', agreement: 'Agreed', rate: 1000 },
-      { itemCode: 'ROLE-B', version: 1, lifecycle: 'Active', agreement: 'Proposed', rate: 500 },
+      { itemCode: 'ROLE-B', version: 1, lifecycle: 'Active', agreement: 'Draft', rate: 500 },
     ],
     supplierRates: [], recipes: [], mixes: [], mixComponents: [], printRows: [], laborRows: [], equipmentRows: [], lines: [],
     commitments: [], purchaseOrders: [], risks: [], drawdowns: [],
@@ -119,7 +119,7 @@ describe('team plan', () => {
     const p = r.team.positions[0]!;
     expect(p.bonus).toBe(0);
     expect(p.cost).toBe(15 * 400);
-    expect(p.clientStatus).toBe('Proposed');
+    expect(p.clientStatus).toBe('Draft');
     expect(r.lines[0]!.costQuoted).toBe(6000);
     expect(r.lines[0]!.revRateCardNotAgreed).toBe(7500);
   });

@@ -8,6 +8,23 @@ The engine reproduces the v3 workbook exactly (see `test-data/reference`). Build
 
 2. **"Downside GP %" is risk-adjusted.** The cockpit KPI labelled Downside GP % is the downside *risk-adjusted* GP %. That is downside gross profit, minus open risks at max × probability, minus management reserve, divided by downside revenue. In v3 this shows 4.8%, against 10.0% before risk. *Engine: `kpis.downsideGpPct` follows the workbook; the unadjusted figure is `atCompletion.downside.gpPct`.* → Confirm which one the KPI tile should show, and label it explicitly.
 
+## Tier names
+
+Tiers are system lists in the app: their names and order are fixed, and a program sets only the percentages (see [PROGRAM_SETUP.md](PROGRAM_SETUP.md#tiers)). Some names differ from the v3 workbook. The calculation is the same; only the words changed, and the reference cases in `test-data/reference` carry the app's names (`tools/reference/extract.py` renames them on extraction).
+
+| List | App (least firm first) | v3 workbook name, where it differs |
+| --- | --- | --- |
+| Quantity | Allowance, Estimate, Submitted, Approved, Actual | Estimate was "Design estimate". Submitted is not in the workbook. |
+| Client rate | Draft, Submitted, Agreed | Draft was "Proposed", which also named a rate version waiting to be adopted. |
+| Supplier rate | Estimated, Quoted, Signed | Estimated was "Fallback". |
+| Cost commitment | Margin assumption, PO issued, Invoiced | Margin assumption was "Target margin". Invoiced carries 0% and is not read by the engine. |
+| Revenue commitment | Assumption, Budget approved, Fixed contract | Same names. In the workbook these sat in one "lump sum" list with the cost commitment tiers. |
+
+- **Submitted** sits between Estimate and Approved. No workbook row uses it, so it adds a band to the reference inputs and a row of zeros to the reference certainty grids, and changes no figure. In the app a venue plan moves its rows to Submitted when it goes to the client and to Approved on client sign-off; both moves are fixed.
+- **The engine's `lumpSum` bands** are the cost commitment and revenue commitment lists put together, as the workbook has them.
+- **Revenue commitment tiers are on their way out.** Lump-sum revenue (a fixed contract, an approved budget, an assumption) is still ranged by them, exactly as in the workbook. They go when every forecast line matures through the quantity tiers; that change will be recorded here with its reference cases. A new program starts them level with the quantity tiers that replace them (Assumption = Allowance, Budget approved = Estimate, Fixed contract = Approved).
+- **A blank quantity tier cannot be stored.** The workbook lets a row have no tier (item 8 below) and ranges it at 0%. The database only holds listed tiers, so the app can never produce such a row; the engine keeps the rule for inputs that do.
+
 ## Workbook behaviours to confirm
 
 3. **Revenue basis precedence.** A line's revenue EAC is: the fixed contract (only when its model is Fixed and a contract exists), else rate-card revenue, else the approved budget, else the revenue assumption. A Rate-card line with a signed fixed contract ignores the contract, and a Fixed line with quantities but no contract uses its rate-card revenue.
@@ -36,7 +53,7 @@ The team plan is new in the app, so it has no workbook reference. Details are in
 - **Revenue.** Charged days × the role's client day rate. Charged days = days × charged share, and 0 inside an uncharged window.
 - **Cost is not derived from revenue.** Forecast lines cost uncommitted revenue at a margin. Team lines take cost directly from pay, so uncharged time still costs money and lowers GP.
 - **Phasing.** Team lines are phased from their monthly amounts, not spread evenly between start and end months.
-- **Confidence.** Revenue counts as rate-card revenue, Agreed or not by the role's client-rate status. Pay entered for a person counts as Signed cost. Budget pay (open seats, and people whose pay is not entered yet) counts as Quoted, an estimated cost as Fallback. Months with recorded actuals count as Actual cost and replace that month's planned cost. Ranges use the quantity band for the position's tier and the client- and supplier-rate bands; revenue from open seats uses the tier one step less firm (tiers are listed least firm first).
+- **Confidence.** Revenue counts as rate-card revenue, Agreed or not by the role's client-rate status. Pay entered for a person counts as Signed cost. Budget pay (open seats, and people whose pay is not entered yet) counts as Quoted, an estimated cost as Estimated. Months with recorded actuals count as Actual cost and replace that month's planned cost. Ranges use the quantity band for the position's tier and the client- and supplier-rate bands; revenue from open seats uses the tier one step less firm (tiers are listed least firm first).
 
 ### Seats and people
 
@@ -71,7 +88,7 @@ A forecast line can use the commercial model **Expense** for costs that don't co
 - **Cost rows.** Each row is quantity × unit cost. The unit cost is typed, or taken from an assumption, so it previews and adopts with assumptions. Each row has a basis (Estimate, Quoted or Signed) and an optional month.
 - **Cost EAC.** Planned = the sum of row costs. Cost EAC = committed (POs, or invoices where higher) + max(0, planned − committed). When commitments pass the plan the line shows the check "Committed above plan".
 - **Phasing.** A row with a month falls in that month. Rows without one spread evenly over the line's months. The profile is scaled to the cost EAC.
-- **Range.** Downside and upside use the supplier band for each row's basis (Estimate = Fallback); cost already on a PO uses the lump band.
+- **Range.** Downside and upside use the supplier rate band for each row's basis (Estimated, Quoted or Signed); cost already on a PO uses the PO issued band.
 - **No revenue.** Expense lines are not billed to the client, so revenue is 0 and GP is −cost EAC.
 - **Venue.** An expense line can sit on a venue or, by default, on the program's shared "Program-wide" venue, which is created when first needed. Venue-scoped roles don't see expense lines, and venue plans leave them out.
 

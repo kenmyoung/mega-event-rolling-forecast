@@ -24,7 +24,7 @@ describe('venue plan', () => {
     expect(res.statusCode).toBe(200);
     const plan = res.json();
     expect(plan.venue).toMatchObject({ code: 'NAR', planStatus: 'draft', planVersion: 1 });
-    expect(plan.tiers).toEqual({ submitted: 'Design estimate', signedOff: 'Approved' });
+    expect(plan.tiers).toEqual({ submitted: 'Submitted', signedOff: 'Approved' });
     expect(plan.windows.map((w: any) => w.label)).toEqual(['Exclusive use', 'Install', 'Event', 'Rehearsals', 'Transition', 'Derig']);
     expect(plan.venue).toMatchObject({ city: 'Northport', contactName: 'Sam Rivera', ownerName: expect.any(String), installManagerName: expect.any(String) });
     expect(plan.canEditDetails).toBe(false);
@@ -102,9 +102,9 @@ describe('venue plan', () => {
 
     const submitted = await install('POST', url(`/venues/${nar}/plan/submit`), { version: plan.venue.version });
     expect(submitted.statusCode).toBe(200);
-    expect(submitted.json()).toMatchObject({ planStatus: 'submitted', rowsMoved: 1, tier: 'Design estimate' });
+    expect(submitted.json()).toMatchObject({ planStatus: 'submitted', rowsMoved: 6, tier: 'Submitted' });
     let after = (await install('GET', url(`/venues/${nar}/plan`))).json();
-    expect(new Set(after.rows.map((r: any) => r.tier))).toEqual(new Set(['Design estimate']));
+    expect(new Set(after.rows.map((r: any) => r.tier))).toEqual(new Set(['Submitted']));
     expect(after.venue.planStatusByName).toBeTruthy();
 
     const signed = await install('POST', url(`/venues/${nar}/plan/sign-off`), { version: after.venue.version });

@@ -2,14 +2,14 @@
 // people and team roles, venues and lists.
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { STARTER_BANDS, STARTER_ROLES } from '@rolling-forecast/domain';
 import { setup } from './helpers.js';
 
 let ctx: Awaited<ReturnType<typeof setup>>;
 beforeAll(async () => { ctx = await setup(); });
 afterAll(async () => { await ctx.close(); });
 
-const EMPTY_BANDS = { quantity: [], clientRate: [], supplierRate: [], lumpSum: [] };
-const base = { name: 'Test event', client: 'Test client', currency: 'USD', asOfDate: '2031-01-31', phasingStart: '2031-01', phasingMonths: 6, contingencyBudget: 0, managementReservePct: 0, bands: EMPTY_BANDS };
+const base = { name: 'Test event', client: 'Test client', currency: 'USD', asOfDate: '2031-01-31', phasingStart: '2031-01', phasingMonths: 6 };
 
 describe('creating a program', () => {
   it('is for system admins only', async () => {
@@ -17,26 +17,45 @@ describe('creating a program', () => {
     expect((await director('POST', '/programs', { ...base, code: 'NOPE' })).statusCode).toBe(403);
   });
 
-  it('starts blank, makes the creator its director, and the screens work with no data', async () => {
+  it('starts with no data but with its tiers and roles in place, puts the creator in charge, and the screens work', async () => {
     const admin = await ctx.as('admin@example.com');
     const res = await admin('POST', '/programs', { ...base, code: 'BLANK' });
     expect(res.statusCode).toBe(201);
     const id = res.json().id;
+    // Defaults a new program takes when nothing is said.
+    expect(res.json()).toMatchObject({ stage: 'Pursuit', contingencyBudget: 0, managementReservePct: 0, drawdownApprovalThreshold: 0 });
+    // Every tier is there from the start, with the starter percentages.
+    expect(res.json().bands).toEqual(STARTER_BANDS);
+    // So are the starter roles, as the program's own rows, and the creator holds the one that can manage roles and members.
+    const { roles } = (await admin('GET', `/programs/${id}/roles`)).json();
+    expect(roles.map((r: any) => ({ name: r.name, venueAccess: r.venueAccess, rights: r.rights }))).toEqual(STARTER_ROLES);
     const members = (await admin('GET', `/programs/${id}/members`)).json();
-    expect(members).toEqual([expect.objectContaining({ email: 'admin@example.com', role: 'program_director' })]);
+    expect(members).toHaveLength(1);
+    expect(members[0]).toMatchObject({ email: 'admin@example.com' });
+    expect(roles.find((r: any) => r.id === members[0].roleId).rights).toEqual(expect.arrayContaining(['roles.manage', 'members.manage']));
     for (const path of ['/cockpit', '/lines', '/venues', '/reference', '/assumptions', '/risks', '/contingency', '/snapshots', '/imports', '/catalog']) {
       const r = await admin('GET', `/programs/${id}${path}`);
       expect(r.statusCode, `${path}: ${r.body.slice(0, 200)}`).toBe(200);
     }
   });
 
-  it('can copy tiers, lists and assumptions from another program', async () => {
+  it('can copy roles, tier percentages, lists and assumptions from another program', async () => {
     const admin = await ctx.as('admin@example.com');
-    const res = await admin('POST', '/programs', { ...base, code: 'COPY', copyFrom: { programId: ctx.programId, parts: ['bands', 'lists', 'assumptions'] } });
+    // A role the source program made for itself comes across with its rights.
+    const own = await admin('POST', `/programs/${ctx.programId}/roles`, { name: 'Copy check', venueAccess: 'assigned', rights: ['program.read', 'risks.manage'] });
+    expect(own.statusCode).toBe(201);
+    const res = await admin('POST', '/programs', { ...base, code: 'COPY', copyFrom: { programId: ctx.programId, parts: ['roles', 'bands', 'lists', 'assumptions'] } });
     expect(res.statusCode).toBe(201);
     const id = res.json().id;
     const src = (await admin('GET', `/programs/${ctx.programId}`)).json();
     expect(res.json().bands).toEqual(src.bands);
+    expect(res.json().bands).not.toEqual(STARTER_BANDS);
+    const shape = (l: any[]) => l.map((r) => ({ name: r.name, venueAccess: r.venueAccess, rights: r.rights }));
+    const copiedRoles = (await admin('GET', `/programs/${id}/roles`)).json().roles;
+    expect(shape(copiedRoles)).toEqual(shape((await admin('GET', `/programs/${ctx.programId}/roles`)).json().roles));
+    // They are the new program's own rows, not links to the source's.
+    expect(copiedRoles.map((r: any) => r.id)).not.toContain(own.json().id);
+    await admin('DELETE', `/programs/${ctx.programId}/roles/${own.json().id}`, { version: own.json().version });
     const lists = (l: any[]) => l.map((r) => `${r.list}:${r.value}`).sort();
     expect(lists((await admin('GET', `/programs/${id}/reference`)).json())).toEqual(lists((await admin('GET', `/programs/${ctx.programId}/reference`)).json()));
     const keys = (l: any[]) => l.map((a) => `${a.key}=${a.active?.value ?? a.value}`).sort();
@@ -56,9 +75,15 @@ describe('people and team', () => {
     expect(created.json().email).toBe('new.person@example.com');
     expect((await director('POST', '/users', { email: 'new.person@example.com', displayName: 'Again' })).statusCode).toBe(409);
     const url = `/programs/${ctx.programId}/members`;
-    expect((await director('POST', url, { userId: created.json().id, role: 'area_manager' })).statusCode).toBe(201);
-    expect((await director('POST', url, { userId: created.json().id, role: 'area_manager' })).statusCode).toBe(409);
-    expect((await director('GET', url)).json()).toEqual(expect.arrayContaining([expect.objectContaining({ displayName: 'New Person', role: 'area_manager' })]));
+    const roleId = await ctx.roleId('Production / Install / Logistics manager');
+    expect((await director('POST', url, { userId: created.json().id, roleId })).statusCode).toBe(201);
+    expect((await director('POST', url, { userId: created.json().id, roleId })).statusCode).toBe(409);
+    expect((await director('GET', url)).json()).toEqual(expect.arrayContaining([expect.objectContaining({ displayName: 'New Person', roleId, role: 'Production / Install / Logistics manager' })]));
+    // A role must be one of this program's own.
+    const admin = await ctx.as('admin@example.com');
+    const other = (await admin('POST', '/programs', { ...base, code: 'OTHER' })).json();
+    const foreign = (await admin('GET', `/programs/${other.id}/roles`)).json().roles[0].id;
+    expect((await director('POST', url, { userId: created.json().id, roleId: foreign })).statusCode).toBe(404);
     // They can now sign in (developer sign-in) and see the program.
     const login = await ctx.app.inject({ method: 'POST', url: '/auth/dev-login', payload: { userId: created.json().id } });
     const rf_session = login.cookies.find((c) => c.name === 'rf_session')!.value;

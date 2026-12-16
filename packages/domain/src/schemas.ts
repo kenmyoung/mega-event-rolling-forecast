@@ -1,42 +1,11 @@
 // Input schemas shared by the API and, later, the web app.
 
 import { z } from 'zod';
-import { ROLES } from './roles.js';
+import { RIGHTS, VENUE_ACCESS } from './roles.js';
+import { CLIENT_RATE_TIERS, QUANTITY_TIERS, SUPPLIER_RATE_TIERS } from './tiers.js';
 
 const month = z.string().regex(/^\d{4}-\d{2}$/, 'Use YYYY-MM');
 const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use YYYY-MM-DD');
-const tierBand = z.object({
-  tier: z.string().trim().min(1).max(60),
-  low: z.number().min(-1).max(5),
-  high: z.number().min(-1).max(5),
-});
-
-/** Tiers in display order, weakest first. Tier names must be unique within a list. */
-const tierList = z
-  .array(tierBand)
-  .max(20)
-  .refine((l) => new Set(l.map((b) => b.tier)).size === l.length, 'Tier names must be unique');
-
-/** Confidence bands per tier (PRG-04), stored as ordered lists so tier order is kept. */
-export const bandsSchema = z.object({
-  quantity: tierList,
-  clientRate: tierList,
-  supplierRate: tierList,
-  lumpSum: tierList,
-});
-export type BandLists = z.infer<typeof bandsSchema>;
-
-/** Converts ordered band lists to the engine's lookup shape. */
-export function bandsToEngine(b: BandLists) {
-  const toRecord = (l: BandLists['quantity']) => Object.fromEntries(l.map((x) => [x.tier, { low: x.low, high: x.high }]));
-  return {
-    quantity: toRecord(b.quantity),
-    clientRate: toRecord(b.clientRate),
-    supplierRate: toRecord(b.supplierRate),
-    lumpSum: toRecord(b.lumpSum),
-  };
-}
-
 /**
  * Where the program's deal stands with the client, earliest first. While a
  * program is still being pursued nothing has been awarded, so every revenue
@@ -49,23 +18,19 @@ export const programCreateSchema = z.object({
   code: z.string().trim().min(2).max(32).regex(/^[A-Za-z0-9_-]+$/),
   name: z.string().trim().min(1).max(200),
   client: z.string().trim().max(200).default(''),
-  stage: z.enum(PROGRAM_STAGES).default('Contracted'),
+  stage: z.enum(PROGRAM_STAGES).default('Pursuit'),
   currency: z.string().length(3).toUpperCase(),
   asOfDate: isoDate,
   phasingStart: month,
   phasingMonths: z.number().int().min(1).max(120),
-  contingencyBudget: z.number().min(0),
-  managementReservePct: z.number().min(0).max(1),
-  executivesSeeCosts: z.boolean().default(false),
-  bands: bandsSchema,
-  /** Tiers a venue plan moves rows to. Unset means the 2nd and 3rd quantity tiers. */
+  contingencyBudget: z.number().min(0).default(0),
+  managementReservePct: z.number().min(0).max(1).default(0),
   drawdownApprovalThreshold: z.number().min(0).default(0),
-  venuePlanTiers: z.object({ submitted: z.string().trim().min(1).optional(), signedOff: z.string().trim().min(1).optional() }).default({}),
 });
 export type ProgramCreate = z.infer<typeof programCreateSchema>;
 
 /** Updates carry the version the client last read (optimistic locking, NFR-06). */
-export const programUpdateSchema = programCreateSchema.omit({ code: true }).partial().extend({ version: z.number().int() });
+export const programUpdateSchema = programCreateSchema.partial().extend({ version: z.number().int() });
 
 /** Program setup creates a venue and names its owner; the owner keeps the rest on the Venue plan page. */
 export const venueCreateSchema = z.object({
@@ -129,7 +94,27 @@ export const referenceCreateSchema = z.object({
 /** Soft delete always needs a reason (NFR-04). */
 export const deleteSchema = z.object({ reason: z.string().trim().min(3).max(500), version: z.number().int() });
 
-export const memberSchema = z.object({ userId: z.string().uuid(), role: z.enum(ROLES) });
+export const memberSchema = z.object({ userId: z.string().uuid(), roleId: z.string().uuid() });
+
+/** A role: a name the program chooses, the rights it holds and which venues those rights reach. */
+export const roleCreateSchema = z.object({
+  name: z.string().trim().min(1).max(80),
+  venueAccess: z.enum(VENUE_ACCESS).default('all'),
+  rights: z
+    .array(z.enum(RIGHTS))
+    .max(RIGHTS.length)
+    .default([])
+    .transform((r) => [...new Set(r)]),
+});
+export const roleUpdateSchema = z.object({
+  name: z.string().trim().min(1).max(80).optional(),
+  venueAccess: z.enum(VENUE_ACCESS).optional(),
+  rights: z
+    .array(z.enum(RIGHTS))
+    .max(RIGHTS.length)
+    .transform((r) => [...new Set(r)])
+    .optional(),
+});
 
 /** A person who can be added to programs. With Microsoft sign-in they are matched by email on first sign-in. */
 export const userCreateSchema = z.object({
@@ -138,7 +123,7 @@ export const userCreateSchema = z.object({
 });
 
 /** Parts of an existing program's setup a new program can start from. */
-export const PROGRAM_COPY_PARTS = ['bands', 'lists', 'assumptions'] as const;
+export const PROGRAM_COPY_PARTS = ['roles', 'bands', 'lists', 'assumptions'] as const;
 export const programCopySchema = z.object({
   programId: z.string().uuid(),
   parts: z.array(z.enum(PROGRAM_COPY_PARTS)).min(1),
@@ -219,7 +204,8 @@ export const rentalTermsSchema = z.object({
   minHireDays: z.number().int().min(0).max(365).optional(),
 });
 export type RentalTermsInput = z.infer<typeof rentalTermsSchema>;
-export const CLIENT_AGREEMENTS = ['Proposed', 'Submitted', 'Agreed'] as const;
+/** How firm a client rate is: the client rate tiers. */
+export const CLIENT_AGREEMENTS = CLIENT_RATE_TIERS;
 export const SUPPLIER_RATE_STATUSES = ['Quoted', 'Signed', 'Expired'] as const;
 
 export const catalogItemCreateSchema = z.object({
@@ -243,9 +229,9 @@ export const clientRateProposalSchema = z.object({
   note,
   /** dayPrices left out keeps the item's current day prices. */
   /** rental left out keeps the item's current hire periods and charges. */
-  /** agreement: the client status the proposal carries when adopted (default Proposed = not submitted). */
+  /** agreement: the client status the proposal carries when adopted (default Draft = not submitted). */
   items: z
-    .array(z.object({ itemId: z.string().uuid(), rate: money, dayPrices: dayPricesSchema.optional(), rental: rentalTermsSchema.optional(), agreement: z.enum(['Proposed', 'Submitted', 'Agreed']).optional() }))
+    .array(z.object({ itemId: z.string().uuid(), rate: money, dayPrices: dayPricesSchema.optional(), rental: rentalTermsSchema.optional(), agreement: z.enum(CLIENT_AGREEMENTS).optional() }))
     .min(1)
     .max(5000),
 });
@@ -514,7 +500,7 @@ export const lineUpdateSchema = z
   .extend({ version: z.number().int() });
 
 const qty = z.number().finite().min(0).max(1e9);
-const tier = z.string().trim().min(1).max(60);
+const tier = z.enum(QUANTITY_TIERS);
 
 export const quantityRowSchema = z.discriminatedUnion('discipline', [
   z.object({ discipline: z.literal('print'), code, quantity: qty, tier, note: z.string().trim().max(500).default('') }),
@@ -644,7 +630,7 @@ export const teamPositionCreateSchema = z.object({
   title: z.string().trim().min(1).max(200),
   employment: z.enum(EMPLOYMENT_TYPES).default('Employee'),
   roleCode: z.string().trim().max(64).default(''),
-  tier: z.string().trim().min(1).max(60),
+  tier: z.enum(QUANTITY_TIERS),
   annualSalary: money.default(0),
   dayCost: money.default(0),
   benefitsAssumptionKey: z.string().trim().max(64).default(''),
@@ -754,8 +740,8 @@ export const teamOneTimeEntrySchema = z.object({
   note: z.string().trim().max(1000).default(''),
 });
 
-/** How firm an expense row's cost is. Fallback is shown as "Estimate". */
-export const EXPENSE_BASES = ['Fallback', 'Quoted', 'Signed'] as const;
+/** How firm an expense row's cost is: the supplier rate tiers. */
+export const EXPENSE_BASES = SUPPLIER_RATE_TIERS;
 
 const expenseRowFields = {
   description: z.string().trim().min(1).max(200),
@@ -764,7 +750,7 @@ const expenseRowFields = {
   /** Typed unit cost; ignored when an assumption is set. */
   unitCost: money.default(0),
   unitCostAssumptionKey: z.string().trim().max(64).default(''),
-  basis: z.enum(EXPENSE_BASES).default('Fallback'),
+  basis: z.enum(EXPENSE_BASES).default('Estimated'),
   /** 'YYYY-MM' the cost falls in; null = spread over the line's months. */
   month: month.nullable().default(null),
   note: z.string().trim().max(1000).default(''),

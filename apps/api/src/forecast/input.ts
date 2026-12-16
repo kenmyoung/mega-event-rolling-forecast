@@ -1,8 +1,9 @@
 // Assembles the engine's ProgramInput from the database.
 
 import { desc, eq } from 'drizzle-orm';
-import { bandsToEngine, type BandLists } from '@rolling-forecast/domain';
+import { bandsToEngine } from '@rolling-forecast/domain';
 import type { AssumptionSet, ProgramInput } from '@rolling-forecast/engine';
+import { readBands } from '../access.js';
 import type { Db } from '../db/client.js';
 import { programs, snapshots } from '../db/schema.js';
 import { notFound } from '../http.js';
@@ -16,7 +17,8 @@ import { readTeamData } from './team-data.js';
 export async function loadProgramInput(db: Db, programId: string, set: AssumptionSet): Promise<ProgramInput> {
   const [p] = await db.select().from(programs).where(eq(programs.id, programId));
   if (!p) throw notFound('Program not found');
-  const [{ data }, { data: forecast }, { data: committed }, { data: risk }, { team }, [prior]] = await Promise.all([
+  const [bands, { data }, { data: forecast }, { data: committed }, { data: risk }, { team }, [prior]] = await Promise.all([
+    readBands(db, programId),
     readRateData(db, programId),
     readForecastData(db, programId),
     readCommitmentData(db, programId),
@@ -37,7 +39,7 @@ export async function loadProgramInput(db: Db, programId: string, set: Assumptio
       phasingStart: p.phasingStart.slice(0, 7),
       phasingMonths: p.phasingMonths,
     },
-    bands: bandsToEngine(p.bands as BandLists),
+    bands: bandsToEngine(bands),
     ...data,
     ...forecast,
     ...(engineDayRates(p.dayRates) ? { dayRates: engineDayRates(p.dayRates) } : {}),

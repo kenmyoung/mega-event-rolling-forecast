@@ -8,7 +8,7 @@ const band = { low: 0, high: 0 };
 function input(rows: EquipmentRow[], extra: Partial<ProgramInput> = {}): ProgramInput {
   return {
     settings: { name: 'Test', currency: 'USD', asOfDate: '2030-01-01', assumptionSet: 'active', contingencyBudget: 0, managementReservePct: 0, phasingStart: '2030-01', phasingMonths: 12 },
-    bands: { quantity: { Approved: band }, clientRate: { Agreed: band }, supplierRate: { Signed: band, Quoted: band, Fallback: band }, lumpSum: {} },
+    bands: { quantity: { Approved: band }, clientRate: { Agreed: band }, supplierRate: { Signed: band, Quoted: band, Estimated: band }, lumpSum: {} },
     assumptions: [{ id: 'FM', version: 1, status: 'Active', value: 0.25 }],
     catalog: [
       { code: 'VAN', discipline: 'vehicle', unit: 'vehicle', side: 'Both', minHireDays: 0, fallbackMarginId: 'FM', pricing: 'Rental' },

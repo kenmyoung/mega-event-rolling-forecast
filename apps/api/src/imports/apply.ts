@@ -75,7 +75,7 @@ export async function applyPlan(
       return {
         programId, itemId, versionNo: (top.get(itemId) ?? 0) + 1,
         lifecycle: r.mode === 'active' ? 'Active' : 'Proposed',
-        agreement: r.mode === 'active' ? o.agreement : 'Proposed',
+        agreement: r.mode === 'active' ? o.agreement : 'Draft',
         rate: String(r.rate), dayPrices: r.dayPrices ?? {}, rental: r.rental ?? {}, changeId: change!.id, ...by,
       };
     });

@@ -9,7 +9,7 @@ import { loadForecastData } from '../src/forecast/lines-data.js';
 import { parseAmount, parseDate } from '../src/imports/records.js';
 import { readCsv } from '../src/imports/csv.js';
 import { loadRateData } from '../src/rates/book.js';
-import { setup } from './helpers.js';
+import { createReferenceProgram, setup, storable } from './helpers.js';
 
 let ctx: Awaited<ReturnType<typeof setup>>;
 beforeAll(async () => { ctx = await setup(); });
@@ -246,18 +246,18 @@ describe.each(cases)('reference lines with commitments through the API: %s', (na
     const expected = JSON.parse(readFileSync(join(ROOT, name, 'expected.json'), 'utf8'));
     const admin = await ctx.as('admin@example.com');
     const template = (await admin('GET', url(''))).json();
-    const toList = (r: Record<string, { low: number; high: number }>) => Object.entries(r).map(([tier, b]) => ({ tier, ...b }));
     const s = input.settings;
-    const program = (
-      await admin('POST', '/programs', {
+    const program = await createReferenceProgram(
+      admin,
+      {
         ...template, code: `CM-${name}`.slice(0, 32), name, asOfDate: s.asOfDate, phasingStart: s.phasingStart, phasingMonths: s.phasingMonths,
         contingencyBudget: s.contingencyBudget, managementReservePct: s.managementReservePct,
-        bands: { quantity: toList(input.bands.quantity), clientRate: toList(input.bands.clientRate), supplierRate: toList(input.bands.supplierRate), lumpSum: toList(input.bands.lumpSum) },
-      })
-    ).json();
+      },
+      input,
+    );
     await ctx.db.transaction(async (tx) => {
       await loadRateData(tx as Db, program.id, null, input, name);
-      await loadForecastData(tx as Db, program.id, null, input);
+      await loadForecastData(tx as Db, program.id, null, storable(input));
       await loadCommitmentData(tx as Db, program.id, null, input);
       await loadRiskData(tx as Db, program.id, null, input);
     });

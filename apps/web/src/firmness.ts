@@ -15,7 +15,7 @@ export const COST_FIRMNESS: { key: 'actual' | 'openPO' | 'signed' | 'quoted' | '
   { key: 'openPO', name: 'Open POs', fill: '#2F5BD3' },
   { key: 'signed', name: 'Signed supplier rates', fill: '#4E77DE' },
   { key: 'quoted', name: 'Quoted supplier rates', fill: '#8FAAEC' },
-  { key: 'fallback', name: 'Fallback margin', fill: '#C9D6F5' },
+  { key: 'fallback', name: 'Estimated', fill: '#C9D6F5' },
 ];
 
 /** Each segment's share of the whole, for widths. Negative parts count as zero. */

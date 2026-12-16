@@ -518,3 +518,14 @@ tr.clickable.open td.pin { background: var(--blue-50); }
 .error-text { color: var(--risk); margin: 0; }
 .item-editor .rental-grid { grid-template-columns: repeat(auto-fill, minmax(440px, 1fr)); }
 .new-item-fields { margin: 4px 0 16px; }
+
+/* Roles & Rights: rights down the rows, the program's roles across the columns. */
+.rights-matrix { min-width: max-content; }
+.rights-matrix th[scope='row'], .rights-matrix thead th:first-child { position: sticky; left: 0; background: var(--surface); z-index: 1; min-width: 260px; max-width: 320px; white-space: normal; font-weight: 500; color: var(--ink); text-align: left; }
+.rights-matrix thead th, .rights-matrix thead td { vertical-align: bottom; padding-top: 8px; padding-bottom: 8px; border-bottom: 1px solid var(--line-soft); }
+.rights-matrix thead tr:last-child th, .rights-matrix thead tr:last-child td { border-bottom: 1px solid var(--line); }
+.rights-matrix thead .field { width: 184px; }
+.rights-matrix td.tick { text-align: center; }
+.rights-matrix td.tick input { width: 18px; height: 18px; }
+.rights-matrix tr.group th { position: sticky; left: 0; }
+.rights-matrix .confirm { display: inline-flex; align-items: center; gap: 6px; }

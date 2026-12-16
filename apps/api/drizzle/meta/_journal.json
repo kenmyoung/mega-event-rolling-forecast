@@ -134,6 +134,13 @@
       "when": 1797359414797,
       "tag": "0018_pricing_models",
       "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1797372642828,
+      "tag": "0019_roles_rights_tiers",
+      "breakpoints": true
     }
   ]
 }

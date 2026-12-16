@@ -3,7 +3,6 @@
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from '@tanstack/react-router';
-import { ROLE_LABELS, type Role } from '@rolling-forecast/domain';
 import { api } from '../api';
 import { ErrorBox } from '../components/ui';
 
@@ -53,7 +52,7 @@ export function SignInPage() {
                 <strong style={{ fontWeight: 600 }}>{u.displayName}</strong>
                 <span className="sub">{u.email}</span>
               </span>
-              <span className="chip">{u.isSystemAdmin ? 'System admin' : u.roles.map((r) => ROLE_LABELS[r.role as Role] ?? r.role).join(', ') || 'No role'}</span>
+              <span className="chip">{u.isSystemAdmin ? 'System admin' : u.roles.map((r) => r.role).join(', ') || 'No role'}</span>
             </button>
           ))}
         </div>

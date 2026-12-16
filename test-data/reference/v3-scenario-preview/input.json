@@ -16,9 +16,13 @@
     "low": -0.3,
     "high": 0.25
    },
-   "Design estimate": {
+   "Estimate": {
     "low": -0.15,
     "high": 0.15
+   },
+   "Submitted": {
+    "low": -0.1,
+    "high": 0.1
    },
    "Approved": {
     "low": -0.05,
@@ -30,7 +34,7 @@
    }
   },
   "clientRate": {
-   "Proposed": {
+   "Draft": {
     "low": -0.1,
     "high": 0
    },
@@ -44,7 +48,7 @@
    }
   },
   "supplierRate": {
-   "Fallback": {
+   "Estimated": {
     "low": -0.1,
     "high": 0.25
    },
@@ -78,7 +82,7 @@
     "low": -0.02,
     "high": 0.05
    },
-   "Target margin": {
+   "Margin assumption": {
     "low": -0.15,
     "high": 0.3
    }
@@ -8052,7 +8056,7 @@
    "itemCode": "LOK-PAN-005",
    "version": 1,
    "lifecycle": "Active",
-   "agreement": "Proposed",
+   "agreement": "Draft",
    "rate": 122.25
   },
   {
@@ -12712,7 +12716,7 @@
    "lineId": "L-001",
    "code": "LOK-PAN-001",
    "quantity": 1200,
-   "tier": "Design estimate"
+   "tier": "Estimate"
   },
   {
    "lineId": "L-001",
@@ -12742,7 +12746,7 @@
    "lineId": "L-004",
    "code": "LOK-PAN-003",
    "quantity": 600,
-   "tier": "Design estimate"
+   "tier": "Estimate"
   },
   {
    "lineId": "L-004",
@@ -12772,7 +12776,7 @@
    "days": 14,
    "billable": true,
    "uplift": 0,
-   "tier": "Design estimate"
+   "tier": "Estimate"
   },
   {
    "lineId": "L-003",
@@ -12811,7 +12815,7 @@
    "code": "LNS-VEH-001",
    "units": 2,
    "days": 3,
-   "tier": "Design estimate"
+   "tier": "Estimate"
   },
   {
    "lineId": "L-003",

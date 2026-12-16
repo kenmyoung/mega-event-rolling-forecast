@@ -42,9 +42,9 @@ The engine recalculates a full-size program (150 lines, 1,500 items, 20,000 rows
 
 ### Permissions
 
-Roles from the requirements: Steering Committee, Program Director, Finance / Commercial lead, Production / Install / Logistics managers, Venue Cluster Manager, Installation Manager, Executive viewer, System admin. HR (added for the team plan) staffs positions and sees pay but no rates, revenue or margin.
+Rights are a fixed system list in `packages/domain` (`RIGHTS`). Roles are each program's own data: a name, the rights it holds and its venue access, kept in `roles` and `role_rights`. The roles from the requirements (Steering Committee, Program Director, Finance / Commercial lead, Production / Install / Logistics manager, Venue Owner, Install Manager, Executive viewer, HR) are only the starter rows a new program is given. No code refers to a role by name. The system admin sits outside roles. See [PROGRAM_SETUP.md](PROGRAM_SETUP.md#roles--rights).
 
-- Role checks live in `packages/domain` and run on every API route.
+- Right checks live in `packages/domain` and run on every API route.
 - Responses are built from role-specific serializers. A venue-role serializer has no cost, supplier or margin fields, so they cannot leak by accident. Tests assert this for every venue-facing endpoint.
 - Venue-level scoping: planners can only read and write their assigned venues (NFR-02).
 - Who may adopt Proposed versions and mark rate cards Agreed is configuration (open question in §9.3 of the requirements).
@@ -94,7 +94,7 @@ From §9.3 of the requirements, these affect milestones 1–5:
 
 1. Do client rates vary by region or venue? (affects the client-rate schema in milestone 2; for now one client rate per item per program)
 2. Which finance / ERP system issues POs, and what export does it offer? (milestone 5 import format; **2026-12-10**: no export yet and the final format comes later, so the importer is driven by a column mapping and needs no code change when it arrives)
-3. Who may adopt Proposed versions and mark rate cards Agreed? (**answered for assumptions, 2026-12-10**: `assumptions.propose` = Program Director, Finance lead, area managers; `assumptions.adopt` = Program Director, Finance lead, Steering Committee. Rate cards: `rates.manage` = Program Director, Finance lead. Commitments, POs and invoices (**confirmed 2026-12-10**): `commitments.manage` = Program Director, Finance lead)
+3. Who may adopt Proposed versions and mark rate cards Agreed? (The answers below are now the starter roles' rights; since Roles & Rights each program changes them on its own setup screen, and `rates.manage` is split into `catalog.manage` and `client_rates.manage`. **answered for assumptions, 2026-12-10**: `assumptions.propose` = Program Director, Finance lead, area managers; `assumptions.adopt` = Program Director, Finance lead, Steering Committee. Rate cards: `rates.manage` = Program Director, Finance lead. Commitments, POs and invoices (**confirmed 2026-12-10**): `commitments.manage` = Program Director, Finance lead)
 4. Which rate applies where the two cards differ for the same code? (milestone 2 load rules)
 
 Calculation questions found while building the engine are in [CALCULATIONS.md](CALCULATIONS.md).

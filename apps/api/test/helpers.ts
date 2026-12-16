@@ -1,4 +1,6 @@
 import { fileURLToPath } from 'node:url';
+import { COST_COMMITMENT_TIERS, QUANTITY_TIERS, REVENUE_COMMITMENT_TIERS, type BandLists } from '@rolling-forecast/domain';
+import type { ProgramInput } from '@rolling-forecast/engine';
 import { PGlite } from '@electric-sql/pglite';
 import { drizzle } from 'drizzle-orm/pglite';
 import { migrate } from 'drizzle-orm/pglite/migrator';
@@ -30,5 +32,47 @@ export async function setup() {
       app.inject({ method, url, payload: payload as any, cookies: { rf_session: value } });
   }
 
-  return { app, db, client, programId: seeded.programId!, userId, as, cookie, close: async () => { await app.close(); await client.close(); } };
+  /** The id of one of the demo program's roles, by its name. */
+  async function roleId(name: string) {
+    const admin = await as('admin@example.com');
+    const { roles } = (await admin('GET', `/programs/${seeded.programId}/roles`)).json() as { roles: { id: string; name: string }[] };
+    return roles.find((r) => r.name === name)!.id;
+  }
+
+  return { app, db, client, programId: seeded.programId!, userId, roleId, as, cookie, close: async () => { await app.close(); await client.close(); } };
+}
+
+type Send = Awaited<ReturnType<Awaited<ReturnType<typeof setup>>['as']>>;
+
+/** A reference case's tier percentages as the program stores them: the engine's lump-sum bands are the two commitment lists. */
+export function referenceBands(bands: ProgramInput['bands']): BandLists {
+  const list = (r: Record<string, { low: number; high: number }>, names?: readonly string[]) => (names ?? Object.keys(r)).map((tier) => ({ tier, ...r[tier]! }));
+  return {
+    quantity: list(bands.quantity),
+    clientRate: list(bands.clientRate),
+    supplierRate: list(bands.supplierRate),
+    costCommitment: list(bands.lumpSum, COST_COMMITMENT_TIERS),
+    revenueCommitment: list(bands.lumpSum, REVENUE_COMMITMENT_TIERS),
+  };
+}
+
+/** Creates a program and gives it a reference case's tier percentages. */
+export async function createReferenceProgram(admin: Send, body: Record<string, unknown>, input: ProgramInput) {
+  const { bands: _bands, access: _access, id: _id, version: _version, updatedAt: _updatedAt, ...rest } = body;
+  const created = await admin('POST', '/programs', rest);
+  if (created.statusCode !== 201) throw new Error(`Could not create the program: ${created.body}`);
+  const program = created.json() as { id: string; version: number };
+  const set = await admin('PATCH', `/programs/${program.id}`, { version: program.version, bands: referenceBands(input.bands) });
+  if (set.statusCode !== 200) throw new Error(`Could not set the tier percentages: ${set.body}`);
+  return set.json() as { id: string; version: number };
+}
+
+/**
+ * The reference workbook has a quantity row with no tier, which it ranges at
+ * zero. A stored row must name a listed tier, so that row is stored at Actual,
+ * whose range in the reference cases is also zero.
+ */
+export function storable<T extends Pick<ProgramInput, 'printRows' | 'laborRows' | 'equipmentRows'>>(input: T): T {
+  const fix = <R extends { tier: string }>(rows: R[]) => rows.map((r) => ((QUANTITY_TIERS as readonly string[]).includes(r.tier) ? r : { ...r, tier: 'Actual' }));
+  return { ...input, printRows: fix(input.printRows), laborRows: fix(input.laborRows), equipmentRows: fix(input.equipmentRows) };
 }

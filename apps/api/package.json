@@ -9,6 +9,7 @@
     "db:generate": "drizzle-kit generate",
     "db:migrate": "tsx src/db/migrate.ts",
     "db:seed": "tsx src/db/seed.ts",
+    "db:reset": "tsx src/db/reset.ts",
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
     "db:backup": "tsx src/db/backup.ts backup",

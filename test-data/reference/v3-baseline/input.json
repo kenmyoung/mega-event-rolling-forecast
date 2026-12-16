@@ -16,9 +16,13 @@
     "low": -0.3,
     "high": 0.25
    },
-   "Design estimate": {
+   "Estimate": {
     "low": -0.15,
     "high": 0.15
+   },
+   "Submitted": {
+    "low": -0.1,
+    "high": 0.1
    },
    "Approved": {
     "low": -0.05,
@@ -30,7 +34,7 @@
    }
   },
   "clientRate": {
-   "Proposed": {
+   "Draft": {
     "low": -0.1,
     "high": 0
    },
@@ -44,7 +48,7 @@
    }
   },
   "supplierRate": {
-   "Fallback": {
+   "Estimated": {
     "low": -0.1,
     "high": 0.25
    },
@@ -78,7 +82,7 @@
     "low": -0.02,
     "high": 0.05
    },
-   "Target margin": {
+   "Margin assumption": {
     "low": -0.15,
     "high": 0.3
    }

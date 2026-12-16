@@ -7,11 +7,11 @@
 import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { assumedDaily, can, canEditVenueDetails, chargedQuantity, cleanDaily, dailyTotal, engineCounts, hiredByDay, type Daily, type PlanStatus, type Principal, promoteTier, resolvePlanTiers, rowDaysSchema, timelineWindows, type VenueWindow } from '@rolling-forecast/domain';
+import { assumedDaily, can, canEditVenueDetails, chargedQuantity, cleanDaily, dailyTotal, engineCounts, hiredByDay, type Daily, type PlanStatus, type Principal, type Right, PLAN_TIERS, promoteTier, QUANTITY_TIERS, rowDaysSchema, timelineWindows, type VenueWindow } from '@rolling-forecast/domain';
 import { audit, businessFields, type AuditAction } from '../audit.js';
 import { principalFor } from '../auth.js';
 import type { Db } from '../db/client.js';
-import { catalogItems, forecastLines, programs, quantityRows, users, venues } from '../db/schema.js';
+import { catalogItems, forecastLines, quantityRows, users, venues } from '../db/schema.js';
 import { conflict, forbidden, HttpError, notFound } from '../http.js';
 import { hiresOf, priceFor, priceHires, splitByDayType } from '@rolling-forecast/engine';
 import { resolveProgramRates } from '../rates/book.js';
@@ -21,11 +21,15 @@ import { serializeVenue } from './venues.js';
 
 const versionBody = z.object({ version: z.number().int() });
 
-const STEPS: Record<'submit' | 'sign-off' | 'reopen', { from: PlanStatus; to: PlanStatus; promote: 'submitted' | 'signedOff' | null; action: AuditAction }> = {
-  submit: { from: 'draft', to: 'submitted', promote: 'submitted', action: 'plan_submit' },
-  'sign-off': { from: 'submitted', to: 'signed_off', promote: 'signedOff', action: 'plan_sign_off' },
-  reopen: { from: 'signed_off', to: 'draft', promote: null, action: 'plan_reopen' },
+// Submitting to the client and recording the client's approval are separate
+// rights. Reopening starts a new version to submit, so it goes with submitting.
+const STEPS: Record<'submit' | 'sign-off' | 'reopen', { from: PlanStatus; to: PlanStatus; promote: 'submitted' | 'signedOff' | null; action: AuditAction; right: Right }> = {
+  submit: { from: 'draft', to: 'submitted', promote: 'submitted', action: 'plan_submit', right: 'plan.submit' },
+  'sign-off': { from: 'submitted', to: 'signed_off', promote: 'signedOff', action: 'plan_sign_off', right: 'plan.approve' },
+  reopen: { from: 'signed_off', to: 'draft', promote: null, action: 'plan_reopen', right: 'plan.submit' },
 };
+/** The right needed for the step a plan in each state takes next. */
+const NEXT_STEP_RIGHT: Record<PlanStatus, Right> = { draft: STEPS.submit.right, submitted: STEPS['sign-off'].right, signed_off: STEPS.reopen.right };
 
 const STATUS_TEXT: Record<PlanStatus, string> = { draft: 'a draft', submitted: 'submitted to the client', signed_off: 'signed off' };
 
@@ -35,12 +39,6 @@ export function venuePlanRoutes(app: FastifyInstance, db: Db) {
     const scope = await venueScope(db, who, programId);
     if (!venue || (scope && !scope.has(venue.id))) throw notFound('Venue not found');
     return venue;
-  }
-
-  async function planTiers(programId: string) {
-    const [p] = await db.select({ bands: programs.bands, venuePlanTiers: programs.venuePlanTiers }).from(programs).where(eq(programs.id, programId));
-    const order = ((p?.bands as { quantity?: { tier: string }[] } | undefined)?.quantity ?? []).map((b) => b.tier);
-    return { order, tiers: resolvePlanTiers(order, (p?.venuePlanTiers ?? {}) as { submitted?: string; signedOff?: string }) };
   }
 
   async function itemUnits(programId: string, codes: string[]) {
@@ -137,7 +135,7 @@ export function venuePlanRoutes(app: FastifyInstance, db: Db) {
     const who = await principalFor(db, req, programId);
     const venue = await requireVenue(programId, venueId, who);
     const { set } = req.query as { set?: string };
-    const [{ stored, pricedRow }, { tiers }] = await Promise.all([priced(db, programId, set === 'preview' ? 'preview' : 'active'), planTiers(programId)]);
+    const { stored, pricedRow } = await priced(db, programId, set === 'preview' ? 'preview' : 'active');
     // Expense lines are cost only and have no quantities, so they stay off the venue plan.
     const lines = stored.lines.filter((l) => l.venueId === venue.id && l.model !== 'Expense').sort((a, b) => a.code.localeCompare(b.code));
     const lineById = new Map(lines.map((l) => [l.id, l]));
@@ -151,7 +149,7 @@ export function venuePlanRoutes(app: FastifyInstance, db: Db) {
     const units = await itemUnits(programId, [...new Set(rows.filter((r) => r.discipline === 'equipment').map((r) => r.code))]);
     return {
       venue: { ...serializeVenue(venue), planStatusByName: statusBy, ownerName, installManagerName },
-      tiers,
+      tiers: PLAN_TIERS,
       windows: timeline,
       canEditDetails: canEditVenueDetails(who, venue),
       // Windows are context, so they stay editable after sign-off; the plan says when they changed since.
@@ -159,7 +157,7 @@ export function venuePlanRoutes(app: FastifyInstance, db: Db) {
       canEdit: editable && venue.planStatus !== 'signed_off',
       // Days stay editable after sign-off; the totals the client approved hold.
       canEditDays: editable,
-      canChangeStatus: editable && tiers !== null,
+      canChangeStatus: can(who, NEXT_STEP_RIGHT[venue.planStatus as PlanStatus] ?? 'plan.submit'),
       lines: lines.map((l) => ({ id: l.id, code: l.code, workstream: l.workstream, category: l.category, subcategory: l.subcategory })),
       rows: rows.map((r) => {
         const l = lineById.get(r.lineId)!;
@@ -178,13 +176,11 @@ export function venuePlanRoutes(app: FastifyInstance, db: Db) {
     app.post(`/programs/:programId/venues/:venueId/plan/${step}`, async (req) => {
       const { programId, venueId } = req.params as { programId: string; venueId: string };
       const who = await principalFor(db, req, programId);
-      if (!can(who, 'quantities.edit')) throw forbidden();
+      if (!can(who, rule.right)) throw forbidden();
       const { version } = versionBody.parse(req.body);
       const venue = await requireVenue(programId, venueId, who);
       if (venue.planStatus !== rule.from) throw conflict(`This plan is ${STATUS_TEXT[venue.planStatus as PlanStatus] ?? venue.planStatus}. Reload to see its current state.`);
-      const { order, tiers } = await planTiers(programId);
-      if (!tiers) throw new HttpError(400, 'This program has no quantity tiers set up for venue plans.');
-      const target = rule.promote ? tiers[rule.promote] : null;
+      const target = rule.promote ? PLAN_TIERS[rule.promote] : null;
 
       return db.transaction(async (tx) => {
         const [after] = await tx
@@ -209,7 +205,7 @@ export function venuePlanRoutes(app: FastifyInstance, db: Db) {
             .from(quantityRows)
             .where(and(eq(quantityRows.programId, programId), isNull(quantityRows.deletedAt), sql`${quantityRows.lineId} in (select id from forecast_lines where venue_id = ${venue.id} and deleted_at is null)`));
           for (const r of rows) {
-            const tier = promoteTier(r.tier, target, order);
+            const tier = promoteTier(r.tier, target, QUANTITY_TIERS);
             if (tier === r.tier) continue;
             await tx.update(quantityRows).set({ tier, version: sql`${quantityRows.version} + 1`, updatedAt: new Date(), updatedBy: who.userId }).where(eq(quantityRows.id, r.id));
             promoted++;

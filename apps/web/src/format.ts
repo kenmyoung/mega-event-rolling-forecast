@@ -56,13 +56,11 @@ export function monthRange(start: string | null, end: string | null): string {
 }
 
 /**
- * How a client rate's agreement status reads on screen. The lowest tier is
- * stored as "Proposed" (the engine's name for it), but an adopted rate in that
- * tier is live in the forecast; it has simply not gone to the client yet. Showing
- * it as "Proposed" made it look as if adopting had not worked.
+ * How a client rate's tier reads on screen: by its own name (Draft, Submitted,
+ * Agreed). Draft means the rate is live in the forecast but has not gone to
+ * the client yet.
  */
 export function rateStatusLabel(status: string | null | undefined, empty = 'No rate'): string {
   if (!status || status === 'None') return empty;
-  if (status === 'Proposed') return 'Not submitted';
   return status;
 }

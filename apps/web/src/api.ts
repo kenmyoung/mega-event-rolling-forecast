@@ -64,19 +64,17 @@ export interface Program {
   stage: ProgramStage;
   currency: string;
   asOfDate: string;
-  /** Tier bands, ordered softest to firmest. Venue roles get quantity and client-rate bands only. */
-  bands: { quantity: Band[]; clientRate: Band[]; supplierRate?: Band[]; lumpSum?: Band[] };
-  access: { roles: string[]; capabilities: string[]; venueScoped: boolean };
+  /** Tier percentages, each list least firm first. Names and order are fixed. People who do not see costs get the client-side lists only. */
+  bands: { quantity: Band[]; clientRate: Band[]; revenueCommitment: Band[]; supplierRate?: Band[]; costCommitment?: Band[] };
+  /** The roles the user holds here, and the rights those roles add up to. */
+  access: { roles: { id: string; name: string }[]; capabilities: string[]; venueScoped: boolean };
   version: number;
   phasingStart: string;
   phasingMonths: number;
-  /** Tiers a venue plan moves rows to; unset means the 2nd and 3rd quantity tiers. */
-  venuePlanTiers: { submitted?: string; signedOff?: string };
-  /** Cost-side settings, sent only to roles that see costs. */
+  /** Cost-side settings, sent only to people who see costs. */
   contingencyBudget?: number;
   managementReservePct?: number;
   drawdownApprovalThreshold?: number;
-  executivesSeeCosts?: boolean;
 }
 
 export type FirmnessKey = 'locked' | 'priced' | 'budget' | 'assumption';
@@ -244,7 +242,7 @@ export interface ExpenseRow {
   unitCost: number;
   unitCostAssumptionKey: string;
   /** Fallback (shown as Estimate), Quoted or Signed. */
-  basis: 'Fallback' | 'Quoted' | 'Signed';
+  basis: 'Estimated' | 'Quoted' | 'Signed';
   month: string | null;
   note: string;
   version: number;
@@ -267,7 +265,25 @@ export interface Member {
   userId: string;
   displayName: string;
   email: string;
+  roleId: string;
+  /** The role's name, for display. */
   role: string;
+}
+
+/** A program role: a name the program chose, the rights it holds and which venues they reach. */
+export interface RoleRow {
+  id: string;
+  name: string;
+  venueAccess: 'all' | 'assigned';
+  rights: string[];
+  sortOrder: number;
+  version: number;
+  /** How many people hold it. */
+  members: number;
+}
+export interface RolesView {
+  canManage: boolean;
+  roles: RoleRow[];
 }
 
 export interface Person {

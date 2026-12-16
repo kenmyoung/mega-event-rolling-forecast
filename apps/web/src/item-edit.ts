@@ -7,7 +7,7 @@ import type { CatalogItem, PricingModel, RentalTerms, SupplierRate } from './api
 import { readDayPrices } from './day-types-view';
 import { draftFrom, readRental, type RentalDraft } from './rental-view';
 
-export type ClientStatus = 'Proposed' | 'Submitted' | 'Agreed';
+export type ClientStatus = 'Draft' | 'Submitted' | 'Agreed';
 export type QuoteStatus = SupplierRate['status'];
 
 export interface DetailsDraft {
@@ -70,7 +70,7 @@ export function startDraft(item: CatalogItem, supplierRates: readonly SupplierRa
   };
 }
 
-const asStatus = (a: string | undefined): ClientStatus => (a === 'Submitted' || a === 'Agreed' ? a : 'Proposed');
+const asStatus = (a: string | undefined): ClientStatus => (a === 'Submitted' || a === 'Agreed' ? a : 'Draft');
 
 export type ReadPrices = { rate: number; dayPrices?: Record<string, number>; rental?: RentalTerms };
 
@@ -110,7 +110,7 @@ export interface SavePlan {
   asksWhen: boolean;
 }
 
-const STATUS_WORD: Record<ClientStatus, string> = { Proposed: 'not submitted', Submitted: 'submitted', Agreed: 'agreed' };
+const STATUS_WORD: Record<ClientStatus, string> = { Draft: 'draft', Submitted: 'submitted', Agreed: 'agreed' };
 
 /**
  * The saves for an edited item, in order: details, supplier quotes, then the
@@ -168,7 +168,7 @@ export function planSave(item: CatalogItem, supplierRates: readonly SupplierRate
     const status = STATUS_WORD[draft.status];
     if (pricesChanged && !read) {
       if (from) return { error: 'Enter a client price. Remove the item instead if it is no longer priced.' };
-    } else if (pricesChanged || (waiting && statusChanged) || (!waiting && statusChanged && draft.status === 'Proposed' && item.active)) {
+    } else if (pricesChanged || (waiting && statusChanged) || (!waiting && statusChanged && draft.status === 'Draft' && item.active)) {
       // A new version of the client rate: a proposal (replacing any waiting one).
       const prices = read ?? { rate: from!.rate };
       steps.push({ kind: 'propose', body: { itemId: item.id, ...prices, agreement: draft.status } });
@@ -185,7 +185,7 @@ export function planSave(item: CatalogItem, supplierRates: readonly SupplierRate
         steps.push({ kind: 'adopt' });
         words.push(`Adopt proposal v${waiting.version} into the forecast`);
       }
-    } else if (statusChanged && item.active && draft.status !== 'Proposed') {
+    } else if (statusChanged && item.active && draft.status !== 'Draft') {
       steps.push({ kind: 'agreement', agreement: draft.status });
       words.push(`Mark the client rate in use ${status}`);
     }

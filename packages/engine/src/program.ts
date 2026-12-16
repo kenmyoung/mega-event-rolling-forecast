@@ -248,8 +248,8 @@ export function calculateProgram(input: ProgramInput): ProgramResult {
   const revenueGrid: Record<string, Record<string, number>> = {};
   const costGrid: Record<string, Record<string, number>> = {};
   for (const q of qTiers) {
-    revenueGrid[q] = { Agreed: 0, Submitted: 0, Proposed: 0 };
-    costGrid[q] = { Signed: 0, Quoted: 0, Fallback: 0 };
+    revenueGrid[q] = { Agreed: 0, Submitted: 0, Draft: 0 };
+    costGrid[q] = { Signed: 0, Quoted: 0, Estimated: 0 };
   }
   for (const r of [...rows, ...team.rows]) {
     const rg = revenueGrid[r.tier];
@@ -354,7 +354,7 @@ export function calculateProgram(input: ProgramInput): ProgramResult {
       proposedChanges:
         input.assumptions.filter((a) => a.status === 'Proposed').length +
         input.clientRates.filter((r) => r.lifecycle === 'Proposed').length,
-      itemsOnFallback: [...rates.items.values()].filter((i) => i.costBasis === 'Fallback').length,
+      itemsOnFallback: [...rates.items.values()].filter((i) => i.costBasis === 'Estimated').length,
       fallbackItemsInUse: fallbackItemsInUse(rows, rates, input.mixComponents),
       phasingPeriod: { start: windowMonths[0]!, end: windowMonths[windowMonths.length - 1]! },
       pendingCOs: t.pendingCOs,
@@ -375,9 +375,9 @@ export function calculateProgram(input: ProgramInput): ProgramResult {
 /** Distinct item codes, sorted, behind quantity rows whose cost rests on a fallback margin. */
 function fallbackItemsInUse(rows: PricedRow[], rates: RateBook, mixComponents: { mixCode: string; itemCode: string }[]): string[] {
   const out = new Set<string>();
-  const onFallback = (code: string) => rates.items.get(code)?.costBasis === 'Fallback';
+  const onFallback = (code: string) => rates.items.get(code)?.costBasis === 'Estimated';
   for (const r of rows) {
-    if (r.supplierBasis !== 'Fallback' || (r.quantity === 0 && r.cost === 0)) continue;
+    if (r.supplierBasis !== 'Estimated' || (r.quantity === 0 && r.cost === 0)) continue;
     if (onFallback(r.code)) out.add(r.code);
     else if (rates.mixes.has(r.code)) for (const c of mixComponents) if (c.mixCode === r.code && onFallback(c.itemCode)) out.add(c.itemCode);
   }

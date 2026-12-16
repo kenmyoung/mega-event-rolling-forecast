@@ -1,9 +1,11 @@
-// Loads fictional demo data for local development: users for every role, one
+// Loads fictional demo data for local development: users for every starter role, one
 // program, venues, reference lists, rate cards and forecast lines. Safe to run twice.
 
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { eq } from 'drizzle-orm';
+import { STARTER_BANDS, STARTER_ROLES, type BandLists } from '@rolling-forecast/domain';
+import { seedRoles, writeBands } from '../access.js';
 import { config } from '../config.js';
 import { loadForecastData } from '../forecast/lines-data.js';
 import { loadRiskData } from '../forecast/risks-data.js';
@@ -26,11 +28,16 @@ export async function seedDemo(db: Db, file = new URL('../../seed/demo.json', im
     ids[u.key] = row!.id;
   }
   const p = data.program;
+  const roleNames = new Set((data.members as { role: string }[]).map((m) => m.role));
+  const unknown = [...roleNames].filter((n) => !STARTER_ROLES.some((r) => r.name === n));
+  if (unknown.length) throw new Error(`The demo data names roles that are not starter roles: ${unknown.join(', ')}`);
   const [program] = await db
     .insert(programs)
     .values({ ...p, phasingStart: `${p.phasingStart}-01`, contingencyBudget: String(p.contingencyBudget), managementReservePct: String(p.managementReservePct), drawdownApprovalThreshold: String(p.drawdownApprovalThreshold ?? 0), createdBy: ids.admin })
     .returning();
-  for (const m of data.members) await db.insert(programMembers).values({ programId: program!.id, userId: ids[m.user]!, role: m.role });
+  await writeBands(db, program!.id, ids.admin ?? null, { ...STARTER_BANDS, ...(data.bands as Partial<BandLists> | undefined) });
+  const roles = await seedRoles(db, program!.id, ids.admin ?? null);
+  for (const m of data.members) await db.insert(programMembers).values({ programId: program!.id, userId: ids[m.user]!, roleId: roles.find((r) => r.name === m.role)!.id });
   for (const v of data.venues) {
     await db.insert(venues).values({
       programId: program!.id,
