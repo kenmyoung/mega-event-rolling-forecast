@@ -7,7 +7,9 @@ import { catalogItems, clientRates, rateChanges, supplierRates, suppliers } from
 import { readRateData } from '../rates/book.js';
 import { readDayRates } from '../rates/day-rates.js';
 import type { CurrentRates, RateCardPlan } from './rate-card.js';
-import type { RentalTermsInput } from '@rolling-forecast/domain';
+import { listKey, type RentalTermsInput } from '@rolling-forecast/domain';
+import { audit, businessFields } from '../audit.js';
+import { addListValues, readLists } from '../lists.js';
 
 export async function currentRates(db: Db, programId: string): Promise<CurrentRates> {
   const { data, rows } = await readRateData(db, programId);
@@ -32,6 +34,8 @@ export async function currentRates(db: Db, programId: string): Promise<CurrentRa
     activeClientRental: new Map(data.clientRates.filter((r) => r.lifecycle === 'Active').map((r) => [r.itemCode, (r.rental ?? {}) as RentalTermsInput])),
     proposedClientRental: new Map(data.clientRates.filter((r) => r.lifecycle === 'Proposed').map((r) => [r.itemCode, (r.rental ?? {}) as RentalTermsInput])),
     dayTypeCodes: new Set((await readDayRates(db, programId))?.dayTypes.map((d) => d.code) ?? []),
+    units: new Set((await readLists(db, programId, 'unit')).map((r) => listKey(r.value))),
+    disciplines: new Set((await readLists(db, programId, 'discipline')).map((r) => listKey(r.value))),
   };
 }
 
@@ -46,6 +50,14 @@ export async function applyPlan(
     .insert(rateChanges)
     .values({ programId, kind: 'import', note: o.note || `Imported ${o.fileName}`, itemCount: plan.clientRates.length + plan.supplierRates.length, detail: { fileName: o.fileName, summary: plan.summary }, createdBy: actorId })
     .returning();
+
+  // New units and disciplines join the program's lists, so every item's value is one the list has.
+  for (const list of ['unit', 'discipline'] as const) {
+    const values = plan.newListValues?.[list] ?? [];
+    if (!values.length) continue;
+    const { added } = await addListValues(tx, programId, list, values, actorId);
+    for (const row of added) await audit(tx, { programId, actorId, entity: 'reference_item', entityId: row.id, action: 'create', after: { ...businessFields(row), from: `Import of ${o.fileName}` } });
+  }
 
   if (plan.newItems.length) {
     for (let i = 0; i < plan.newItems.length; i += 500) {

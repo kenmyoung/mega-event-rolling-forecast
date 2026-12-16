@@ -10,6 +10,14 @@ Under **New import**, a rate-card manager can download a template for each prici
 `GET /programs/:id/imports/rate-card-template?model=labor|rental|unit`. Each holds the template sheet
 (headings on row 5, **Supplier** and **Supplier status** on rows 2–3), an Instructions sheet and a hidden
 Lists sheet with the program's units and disciplines for the dropdowns.
+The dropdowns offer the program's Units and Disciplines lists in their own order, without retired
+values, followed by any other unit or discipline its catalog items already use.
+
+**New units and disciplines.** When a file (template or mapped) creates an item whose unit or
+discipline is not in the program's Units or Disciplines list, the preview names it under **New list
+values**. Committing adds those names to the end of the lists, in the same recorded change. Names
+are matched ignoring capitals and end spaces, and a retired value counts as being in the list. If a
+name is a misspelling, fix the file and upload it again before committing.
 
 | Template | Headings |
 |---|---|

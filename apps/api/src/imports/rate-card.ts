@@ -3,7 +3,7 @@
 // load log. Pure: no database access, so the same plan can be previewed and
 // then re-checked at commit.
 
-import type { PricingModel, RateCardMapping, RentalTermsInput } from '@rolling-forecast/domain';
+import { listKey, type PricingModel, type RateCardMapping, type RentalTermsInput } from '@rolling-forecast/domain';
 import { columnIndex, type Cell, type Sheet } from './workbook.js';
 
 export interface CurrentRates {
@@ -21,6 +21,9 @@ export interface CurrentRates {
   proposedClientRental?: Map<string, RentalTermsInput>;
   /** The program's day type codes; a mapping can load prices for these and 'overnight'. */
   dayTypeCodes?: Set<string>;
+  /** Names already in the program's Units and Disciplines lists, as name keys (see listKey). */
+  units?: Set<string>;
+  disciplines?: Set<string>;
 }
 
 export type LogLevel = 'info' | 'warning' | 'error';
@@ -92,6 +95,8 @@ export interface RateCardPlan {
   clientRates: PlannedClientRate[];
   supplierRates: PlannedSupplierRate[];
   newSuppliers: string[];
+  /** Units and disciplines on the new items that the program's lists don't have yet. A commit adds them. */
+  newListValues: { unit: string[]; discipline: string[] };
   log: LogEntry[];
   summary: {
     rowsRead: number;
@@ -409,12 +414,19 @@ export function planRateCard(sheets: Sheet[], mapping: RateCardMapping, current:
   }
 
   const rates = [...clientRates.values()];
+  const missingFrom = (have: Set<string> | undefined, values: string[]) => {
+    const seen = new Set(have ?? []);
+    return values.filter((v) => v.trim() && !seen.has(listKey(v)) && seen.add(listKey(v))).map((v) => v.trim());
+  };
+  const created = [...newItems.values()];
+  const newListValues = { unit: missingFrom(current.units, created.map((i) => i.unit)), discipline: missingFrom(current.disciplines, created.map((i) => i.discipline)) };
   const count = (t: LogType) => log.filter((l) => l.type === t).length;
   return {
     newItems: [...newItems.values()],
     clientRates: rates,
     supplierRates,
     newSuppliers: [...newSuppliers],
+    newListValues,
     log,
     summary: {
       rowsRead,

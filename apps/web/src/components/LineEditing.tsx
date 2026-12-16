@@ -7,6 +7,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { cloneElement, useId, useState, type FormEvent, type ReactElement } from 'react';
 import { api, type AssumptionRow, type LineDetail } from '../api';
 import { money } from '../format';
+import { pickerValues } from '../lists-view';
 import { FORECAST_KEYS, useCatalog, useMixes, useReference, useVenues } from '../queries';
 import { ErrorBox } from './ui';
 import { UnsavedNote, useLeaveWithoutAsking, useUnsavedChanges } from './Unsaved';
@@ -52,7 +53,6 @@ export interface LineFormValues {
   venueId: string;
   workstream: string;
   category: string;
-  subcategory: string;
   owner: string;
   startMonth: string;
   endMonth: string;
@@ -62,7 +62,7 @@ export interface LineFormValues {
   note: string;
 }
 
-const EMPTY: LineFormValues = { code: '', venueId: '', workstream: '', category: '', subcategory: '', owner: '', startMonth: '', endMonth: '', model: 'Rate card', revenueAssumptionKey: '', marginAssumptionKey: '', note: '' };
+const EMPTY: LineFormValues = { code: '', venueId: '', workstream: '', category: '', owner: '', startMonth: '', endMonth: '', model: 'Rate card', revenueAssumptionKey: '', marginAssumptionKey: '', note: '' };
 
 export function LineForm({ programId, line, seesCosts, defaults, onDone, onCancel }: { programId: string; line?: LineDetail; seesCosts: boolean; defaults?: Partial<LineFormValues>; onDone: (id: string) => void; onCancel: () => void }) {
   const qc = useQueryClient();
@@ -72,7 +72,7 @@ export function LineForm({ programId, line, seesCosts, defaults, onDone, onCance
   const [v, setV] = useState<LineFormValues>(() =>
     line
       ? {
-          code: line.code, venueId: line.venueId, workstream: line.workstream, category: line.category, subcategory: line.subcategory, owner: line.owner,
+          code: line.code, venueId: line.venueId, workstream: line.workstream, category: line.category, owner: line.owner,
           startMonth: line.startMonth ?? '', endMonth: line.endMonth ?? '', model: line.model, note: line.note,
           revenueAssumptionKey: line.revenueAssumptionKey ?? '', marginAssumptionKey: line.marginAssumptionKey ?? '',
         }
@@ -81,14 +81,13 @@ export function LineForm({ programId, line, seesCosts, defaults, onDone, onCance
   const set = (patch: Partial<LineFormValues>) => setV((x) => ({ ...x, ...patch }));
   const { dirty } = useUnsavedChanges(v);
   const leave = useLeaveWithoutAsking();
-  const list = (name: string) => (reference.data ?? []).filter((r) => r.list === name).map((r) => r.value);
   const keys = (assumptions.data ?? []).map((a) => a.key);
 
   const save = useMutation({
     mutationFn: () => {
       const body = {
         // An expense line with no venue goes on the program-wide (shared) venue.
-        venueId: v.venueId || (v.model === 'Expense' && !line ? null : v.venueId), workstream: v.workstream, category: v.category, subcategory: v.subcategory, owner: v.owner,
+        venueId: v.venueId || (v.model === 'Expense' && !line ? null : v.venueId), workstream: v.workstream, category: v.category, owner: v.owner,
         startMonth: v.startMonth || null, endMonth: v.endMonth || null, model: v.model, note: v.note,
         ...(seesCosts ? { revenueAssumptionKey: v.revenueAssumptionKey, marginAssumptionKey: v.marginAssumptionKey } : {}),
       };
@@ -142,13 +141,10 @@ export function LineForm({ programId, line, seesCosts, defaults, onDone, onCance
           </select>
         </Field>
         <Field label="Workstream">
-          <ListInput value={v.workstream} onChange={(x) => set({ workstream: x })} options={list('workstream')} required />
+          <ListInput value={v.workstream} onChange={(x) => set({ workstream: x })} options={pickerValues(reference.data, 'workstream', line?.workstream)} required />
         </Field>
         <Field label="Category">
-          <ListInput value={v.category} onChange={(x) => set({ category: x })} options={list('category')} required />
-        </Field>
-        <Field label="Subcategory">
-          <ListInput value={v.subcategory} onChange={(x) => set({ subcategory: x })} options={list('subcategory')} />
+          <ListInput value={v.category} onChange={(x) => set({ category: x })} options={pickerValues(reference.data, 'revenue_category', line?.category)} required />
         </Field>
         <Field label="Owner">
           <input value={v.owner} onChange={(e) => set({ owner: e.target.value })} maxLength={100} />
@@ -207,7 +203,7 @@ export function AddRowForm({ programId, lineId, tiers, currency, onDone }: { pro
   const catalog = useCatalog(programId);
   const mixes = useMixes(programId);
   const reference = useReference(programId);
-  const phases = (reference.data ?? []).filter((r) => r.list === 'labor_phase').map((r) => r.value);
+  const phases = pickerValues(reference.data, 'phase');
   const [d, setD] = useState<Discipline>('labor');
   const [code, setCode] = useState('');
   const [a, setA] = useState('1');

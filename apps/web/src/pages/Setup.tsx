@@ -3,21 +3,22 @@
 // tab shows only to people with the right to change it. The tab lives in the
 // URL (?tab=…).
 
-import { COST_TIER_LISTS, PLAN_TIERS, REFERENCE_LISTS, windowsSpan, type TierList } from '@rolling-forecast/domain';
+import { COST_TIER_LISTS, PLAN_TIERS, windowsSpan, type TierList } from '@rolling-forecast/domain';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate } from '@tanstack/react-router';
 import { useId, useState, type ReactNode } from 'react';
-import { api, type Band, type Member, type Person, type Program, type ReferenceItem, type Venue } from '../api';
+import { api, type Band, type Member, type Person, type Program, type Venue } from '../api';
 import { DeleteWithReason } from '../components/LineEditing';
 import { useProgram } from '../components/Shell';
 import { UnsavedNote, UnsavedScope, useDiscardGuard, useUnsavedChanges } from '../components/Unsaved';
 import { ErrorBox, Skeletons } from '../components/ui';
 import { date } from '../format';
-import { FORECAST_KEYS, useMembers, useReference, useRoles, useVenues } from '../queries';
+import { FORECAST_KEYS, useMembers, useRoles, useVenues } from '../queries';
 import { setupRoute, type SetupTab } from '../router';
 import { rowsToBands, toRows, type BandRow } from '../setup-rules';
 import { PersonPicker } from '../components/PersonPicker';
 import { DayTypesTab } from '../components/DayTypesSetup';
+import { ListsTab } from './ListsSetup';
 import { RolesTab } from './RolesRights';
 
 const TABS: { key: SetupTab; label: string; cap: string }[] = [
@@ -245,89 +246,6 @@ function VenueForm({ venue, members, onDone }: { venue?: Venue; members: Member[
         <UnsavedNote dirty={dirty} />
       </div>
     </form>
-  );
-}
-
-// --------------------------------------------------------------------- lists
-
-const LIST_LABELS: Record<string, { name: string; hint: string }> = {
-  workstream: { name: 'Workstreams', hint: 'The top level of every forecast line' },
-  category: { name: 'Categories', hint: 'Within a workstream' },
-  subcategory: { name: 'Subcategories', hint: 'Within a category' },
-  unit: { name: 'Units', hint: 'Units of measure for quantities' },
-  labor_phase: { name: 'Labor phases', hint: 'Phases labor rows are planned in' },
-};
-
-function ListsTab() {
-  const { programId } = useProgram();
-  const ref = useReference(programId);
-  if (ref.error) return <ErrorBox error={ref.error} />;
-  if (!ref.data) return <Skeletons count={2} />;
-  return (
-    <div className="lists-grid">
-      {REFERENCE_LISTS.map((l) => (
-        <ListCard key={l} list={l} items={ref.data.filter((r) => r.list === l)} />
-      ))}
-    </div>
-  );
-}
-
-function ListCard({ list, items }: { list: string; items: ReferenceItem[] }) {
-  const { programId } = useProgram();
-  const qc = useQueryClient();
-  const [value, setValue] = useState('');
-  useUnsavedChanges(value.trim(), { baseline: '' });
-  const id = useId();
-  const refresh = () => qc.invalidateQueries({ queryKey: ['reference', programId] });
-  const add = useMutation({
-    mutationFn: () => api(`/programs/${programId}/reference`, { method: 'POST', body: { list, value: value.trim(), sortOrder: (items.at(-1)?.sortOrder ?? -1) + 1 } }),
-    onSuccess: async () => {
-      setValue('');
-      await refresh();
-    },
-  });
-  const remove = useMutation({
-    mutationFn: (r: ReferenceItem) => api(`/programs/${programId}/reference/${r.id}`, { method: 'DELETE', body: { reason: 'Removed on the setup screen', version: r.version } }),
-    onSuccess: refresh,
-  });
-  const dupe = items.some((i) => i.value.toLowerCase() === value.trim().toLowerCase());
-  const meta = LIST_LABELS[list] ?? { name: list, hint: '' };
-  return (
-    <section className="card" aria-label={meta.name}>
-      <div className="card-head">
-        <h2>{meta.name}</h2>
-        <span className="hint">{meta.hint}</span>
-      </div>
-      <ul className="chip-list">
-        {items.map((r) => (
-          <li key={r.id} className="chip">
-            {r.value}
-            <button type="button" className="chip-x" onClick={() => remove.mutate(r)} aria-label={`Remove ${r.value}`} disabled={remove.isPending}>
-              ×
-            </button>
-          </li>
-        ))}
-        {!items.length && <li className="hint">None yet</li>}
-      </ul>
-      <form
-        className="action-bar"
-        style={{ marginTop: 12 }}
-        onSubmit={(e) => {
-          e.preventDefault();
-          if (value.trim() && !dupe) add.mutate();
-        }}
-      >
-        <label htmlFor={id} className="visually-hidden">
-          New {meta.name.toLowerCase()} entry
-        </label>
-        <input id={id} className="field" value={value} onChange={(e) => setValue(e.target.value)} placeholder="Add an entry" maxLength={100} style={{ flex: 1, minWidth: 0 }} />
-        <button type="submit" className="btn small" disabled={!value.trim() || dupe || add.isPending}>
-          Add
-        </button>
-      </form>
-      {dupe && <p className="hint">Already in the list.</p>}
-      {(add.error || remove.error) && <ErrorBox error={add.error ?? remove.error} />}
-    </section>
   );
 }
 

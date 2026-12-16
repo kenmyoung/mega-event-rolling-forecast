@@ -14,7 +14,7 @@ import { useMe, usePrograms } from '../queries';
 const PARTS = [
   { key: 'roles', label: 'Roles & Rights', hint: 'Its roles and the rights each one holds, without its people' },
   { key: 'bands', label: 'Tier percentages', hint: 'The low and high percentages on every tier' },
-  { key: 'lists', label: 'Lists', hint: 'Workstreams, categories, subcategories, units and labor phases' },
+  { key: 'lists', label: 'Lists', hint: 'The names in each list, in their order. Retired values are left behind' },
   { key: 'assumptions', label: 'Assumptions', hint: 'Margins and other drivers, at their current values' },
 ] as const;
 
@@ -146,7 +146,7 @@ Can be changed later in Program settings
               <p className="hint">Venues, team, rate cards, lines and commitments are never copied.</p>
             </div>
           ) : (
-            <p className="hint">A new program starts with the standard tiers and the starter roles, and no lists or assumptions yet. You can change the roles, their rights and the tier percentages on the setup screen.</p>
+            <p className="hint">A new program starts with the standard tiers, the starter roles and the starter units. Its other lists and its assumptions start empty. You can change the roles, their rights and the tier percentages on the setup screen.</p>
           )}
         </fieldset>
 

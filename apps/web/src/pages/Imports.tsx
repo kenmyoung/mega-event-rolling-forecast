@@ -14,7 +14,7 @@ import { date, money, number } from '../format';
 import { rentalSummary } from '../rental-view';
 import { missingFields, recordPreviewBody, startingMapping } from '../import-mapping';
 import { guessedPicks, headingsAt, initialPicker, marginChoices, previewBody, roleFor, samplesAt, setPick, type PickerState } from '../rate-card-picker';
-import { CLIENT_AGREEMENTS, COLUMN_ROLE_LABELS, OVERNIGHT_CODE, picksProblems, PRICING_TEMPLATES, type PricingTemplate, type ColumnPick, type ColumnRole, type DayTypeRef, type RoleKind, type SheetPicks } from '@rolling-forecast/domain';
+import { CLIENT_AGREEMENTS, COLUMN_ROLE_LABELS, LIST_LABELS, OVERNIGHT_CODE, picksProblems, PRICING_TEMPLATES, type PricingTemplate, type ColumnPick, type ColumnRole, type DayTypeRef, type RoleKind, type SheetPicks } from '@rolling-forecast/domain';
 import { FORECAST_KEYS, useCatalog } from '../queries';
 import { importsRoute } from '../router';
 
@@ -829,9 +829,37 @@ function PreviewPanel({ detail, cur }: { detail: ImportDetail; cur: string }) {
           ))}
         </div>
       </section>
+      <NewListValues detail={detail} />
       <LoadLog log={detail.log ?? []} />
       {detail.kind === 'rate_card' ? <RateChanges detail={detail} cur={cur} /> : <RecordChanges detail={detail} cur={cur} />}
     </>
+  );
+}
+
+/** Units and disciplines the file names that the program's lists do not have yet. */
+function NewListValues({ detail }: { detail: ImportDetail }) {
+  const groups = (['unit', 'discipline'] as const).map((l) => ({ list: l, values: detail.newListValues?.[l] ?? [] })).filter((g) => g.values.length);
+  if (!groups.length) return null;
+  const done = detail.status === 'committed';
+  return (
+    <section className="card" aria-label="New list values">
+      <div className="card-head">
+        <h2>New list values</h2>
+        <span className="hint">{done ? 'Added to the program lists by this import' : 'Not in the program lists yet. Committing adds them. If one is a misspelling, fix the file and upload it again.'}</span>
+      </div>
+      {groups.map((g) => (
+        <div key={g.list} className="new-list-values">
+          <span className="hint">{LIST_LABELS[g.list].name}</span>
+          <ul className="chip-list">
+            {g.values.map((v) => (
+              <li key={v} className="chip blue">
+                {v}
+              </li>
+            ))}
+          </ul>
+        </div>
+      ))}
+    </section>
   );
 }
 

@@ -118,6 +118,21 @@ describe.each(fixtures.map((f) => [f.version, f] as const))('upgrading a v%s dat
       expect(now!.agreement, `client rate ${r.id}`).toBe(r.agreement === 'Proposed' ? 'Draft' : r.agreement);
     }
 
+    // Lists (pass 2): categories became revenue categories and labor phases became phases, value for value.
+    // Subcategories were removed: the rows are kept, marked deleted. Nothing joined the new lists by itself.
+    type OldItem = { id: string; list: string; value: string; deleted_at: string | null };
+    const nowItems = new Map((await client.query<{ id: string; list: string; value: string; deleted_at: string | null; retired_at: string | null }>('select id, list, value, deleted_at, retired_at from reference_items')).rows.map((r) => [r.id, r]));
+    const LIST_NOW: Record<string, string> = { workstream: 'workstream', unit: 'unit', category: 'revenue_category', labor_phase: 'phase', subcategory: 'subcategory' };
+    for (const old of fixture.tables.reference_items as OldItem[]) {
+      const now = nowItems.get(old.id)!;
+      expect(now.list, `${old.list} ${old.value}`).toBe(LIST_NOW[old.list]);
+      expect(now.value).toBe(old.value.trim());
+      expect(now.retired_at).toBeNull();
+      if (old.list === 'subcategory') expect(now.deleted_at).not.toBeNull();
+      else expect(now.deleted_at === null).toBe(old.deleted_at === null);
+    }
+    expect([...nowItems.values()].some((r) => r.list === 'expense_category' || r.list === 'discipline' || r.list === 'cluster')).toBe(false);
+
     // Seeding again leaves the existing program alone.
     expect(await seedDemo(db)).toEqual({ skipped: true });
 
@@ -142,4 +157,31 @@ describe.each(fixtures.map((f) => [f.version, f] as const))('upgrading a v%s dat
       await client.close();
     }
   }, 60_000); // Applies every migration on PGlite and loads each screen: well past the 5 s default on CI runners.
+});
+
+describe('upgrading lists that would break the new rules', () => {
+  it('keeps one of two names that differ only by capitals, and sets aside a list the app does not have', async () => {
+    const fixture = fixtures.at(-1)!;
+    const client = new PGlite();
+    const db = drizzle(client, { schema }) as unknown as Db;
+    const old = migrationsUpTo(fixture.migrations.length);
+    try {
+      await migrate(db as any, { migrationsFolder: old.folder });
+    } finally {
+      old.cleanup();
+    }
+    await load(client, fixture);
+    const programId = (fixture.tables.programs as { id: string }[])[0]!.id;
+    const first = (fixture.tables.reference_items as { list: string; value: string; sort_order: number }[]).find((r) => r.list === 'unit')!;
+    await client.query(`insert into reference_items (program_id, list, value, sort_order) values ($1, 'unit', $2, 99), ($1, 'unit', $3, 98), ($1, 'colours', 'Red', 0)`, [programId, first.value.toUpperCase() + ' ', ` ${first.value}`]);
+    try {
+      await migrate(db as any, { migrationsFolder: MIGRATIONS });
+      const rows = (await client.query<{ list: string; value: string; deleted_at: string | null; delete_reason: string | null }>(`select list, value, deleted_at, delete_reason from reference_items where program_id = $1 and (lower(value) = lower($2) or value = 'Red') order by sort_order`, [programId, first.value])).rows;
+      const live = rows.filter((r) => !r.deleted_at);
+      expect(live).toEqual([{ list: 'unit', value: first.value, deleted_at: null, delete_reason: null }]);
+      expect(rows.filter((r) => r.deleted_at).map((r) => r.delete_reason).sort()).toEqual(['Not a list the app has: colours', 'Same name as another value in the list', 'Same name as another value in the list']);
+    } finally {
+      await client.close();
+    }
+  }, 60_000);
 });

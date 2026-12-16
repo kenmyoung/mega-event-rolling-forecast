@@ -13,6 +13,7 @@ import {
   isVenueScoped,
   lineCreateSchema,
   lineUpdateSchema,
+  listKey,
   quantityRowSchema,
   quantityRowUpdateSchema,
   type Daily,
@@ -187,17 +188,25 @@ export function lineRoutes(app: FastifyInstance, db: Db) {
     if (!k) throw badRequest(`Unknown assumption "${b.unitCostAssumptionKey}"`);
   }
 
-  async function checkLineRefs(programId: string, body: { venueId?: string; workstream?: string; category?: string; subcategory?: string }) {
+  /** A line's Category picks from the Revenue categories until lines get their two category fields. */
+  const LINE_LISTS = [['workstream', 'workstream', 'Workstreams'], ['category', 'revenue_category', 'Revenue categories']] as const;
+
+  async function checkLineRefs(programId: string, body: { venueId?: string; workstream?: string; category?: string }, current?: { workstream: string; category: string }) {
     if (body.venueId) {
       const [v] = await db.select({ id: venues.id }).from(venues).where(and(eq(venues.id, body.venueId), eq(venues.programId, programId), isNull(venues.deletedAt)));
       if (!v) throw badRequest('Unknown venue');
     }
-    // Values must come from the program's reference lists, where a list has been set up (PRG-03).
+    // Values must come from the program's lists, where a list has been set up (PRG-03).
+    // A retired value can stay on a line that already has it, but can't be picked anew.
     const lists = await db.select().from(referenceItems).where(and(eq(referenceItems.programId, programId), isNull(referenceItems.deletedAt)));
-    for (const list of ['workstream', 'category', 'subcategory'] as const) {
-      const value = body[list];
-      const allowed = lists.filter((r) => r.list === list).map((r) => r.value);
-      if (value && allowed.length && !allowed.includes(value)) throw badRequest(`'${value}' is not in the ${list} list`);
+    for (const [field, list, name] of LINE_LISTS) {
+      const value = body[field];
+      if (!value || (current && listKey(current[field]) === listKey(value))) continue;
+      const values = lists.filter((r) => r.list === list);
+      if (!values.length) continue;
+      const match = values.find((r) => listKey(r.value) === listKey(value));
+      if (!match) throw badRequest(`'${value}' is not in the ${name} list`);
+      if (match.retiredAt) throw badRequest(`'${match.value}' is retired in the ${name} list. Restore it on Program setup to use it on a new line.`);
     }
   }
 
@@ -276,7 +285,7 @@ export function lineRoutes(app: FastifyInstance, db: Db) {
     if (!can(who, 'lines.manage')) throw forbidden();
     const { version, ...changes } = lineUpdateSchema.parse(req.body);
     const before = await requireLine(programId, lineId, who);
-    await checkLineRefs(programId, changes);
+    await checkLineRefs(programId, changes, before);
     if (changes.model && (changes.model === 'Expense') !== (before.model === 'Expense')) {
       const table = before.model === 'Expense' ? expenseRows : quantityRows;
       const [has] = await db.select({ id: table.id }).from(table).where(and(eq(table.lineId, lineId), isNull(table.deletedAt))).limit(1);

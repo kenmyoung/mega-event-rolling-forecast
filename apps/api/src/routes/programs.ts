@@ -22,8 +22,9 @@ import { assertStillManageable, creatorRoles, insertRoles, loadRoles, principals
 import { audit, businessFields } from '../audit.js';
 import { principalFor, requireUser } from '../auth.js';
 import type { Db } from '../db/client.js';
-import { assumptions, programMembers, programs, referenceItems, roleRights, roles, users } from '../db/schema.js';
+import { assumptions, programMembers, programs, roleRights, roles, users } from '../db/schema.js';
 import { conflict, forbidden, notFound } from '../http.js';
+import { copyLists, seedLists } from '../lists.js';
 
 type ProgramRow = typeof programs.$inferSelect;
 
@@ -117,10 +118,9 @@ export function programRoutes(app: FastifyInstance, db: Db) {
       // The creator runs the new program until they add its team.
       const mine = creatorRoles(seeded);
       if (mine.length) await t.insert(programMembers).values(mine.map((r) => ({ programId: p!.id, userId: user.id, roleId: r.id, createdBy: user.id })));
-      if (source && copy?.parts.includes('lists')) {
-        const items = await t.select().from(referenceItems).where(and(eq(referenceItems.programId, source.id), isNull(referenceItems.deletedAt)));
-        if (items.length) await t.insert(referenceItems).values(items.map((r) => ({ programId: p!.id, list: r.list, value: r.value, sortOrder: r.sortOrder, createdBy: user.id, updatedBy: user.id })));
-      }
+      // Lists start with the unit starters, or with the copied program's values.
+      if (source && copy?.parts.includes('lists')) await copyLists(t, source.id, p!.id, user.id);
+      else await seedLists(t, p!.id, user.id);
       if (source && copy?.parts.includes('assumptions')) {
         const rows = await t.select().from(assumptions).where(and(eq(assumptions.programId, source.id), eq(assumptions.status, 'Active'), isNull(assumptions.deletedAt)));
         if (rows.length) {

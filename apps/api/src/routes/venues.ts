@@ -1,11 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { and, asc, eq, isNull, or, sql } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
-import { can, canEditVenueDetails, deleteSchema, isVenueScoped, referenceCreateSchema, venueCreateSchema, venueDetailsSchema, venueUpdateSchema, venueWindowsSchema, type VenueWindow } from '@rolling-forecast/domain';
+import { can, canEditVenueDetails, deleteSchema, isVenueScoped, venueCreateSchema, venueDetailsSchema, venueUpdateSchema, venueWindowsSchema, type VenueWindow } from '@rolling-forecast/domain';
 import { audit, businessFields } from '../audit.js';
 import { principalFor } from '../auth.js';
 import type { Db } from '../db/client.js';
-import { forecastLines, programMembers, referenceItems, venues } from '../db/schema.js';
+import { forecastLines, programMembers, venues } from '../db/schema.js';
 import { conflict, forbidden, HttpError, notFound } from '../http.js';
 import { venueScope } from './lines.js';
 
@@ -152,47 +152,6 @@ export function venueRoutes(app: FastifyInstance, db: Db) {
         .returning();
       if (!after) throw conflict('This venue was changed by someone else. Reload and try again.');
       await audit(tx as Db, { programId, actorId: who.userId, entity: 'venue', entityId: venueId, action: 'delete', before: businessFields(before), after: { reason } });
-    });
-    return { ok: true };
-  });
-
-  // Reference lists: workstreams, categories, subcategories, units, labor phases (PRG-03).
-  app.get('/programs/:programId/reference', async (req) => {
-    const { programId } = req.params as { programId: string };
-    await principalFor(db, req, programId);
-    const { list } = req.query as { list?: string };
-    const where = and(eq(referenceItems.programId, programId), isNull(referenceItems.deletedAt), list ? eq(referenceItems.list, list) : undefined);
-    const rows = await db.select().from(referenceItems).where(where).orderBy(asc(referenceItems.list), asc(referenceItems.sortOrder), asc(referenceItems.value));
-    return rows.map((r) => ({ id: r.id, list: r.list, value: r.value, sortOrder: r.sortOrder, version: r.version }));
-  });
-
-  app.post('/programs/:programId/reference', async (req, reply) => {
-    const { programId } = req.params as { programId: string };
-    const who = await principalFor(db, req, programId);
-    if (!can(who, 'reference.manage')) throw forbidden();
-    const body = referenceCreateSchema.parse(req.body);
-    const created = await db.transaction(async (tx) => {
-      const [r] = await tx.insert(referenceItems).values({ ...body, programId, createdBy: who.userId, updatedBy: who.userId }).returning();
-      await audit(tx as Db, { programId, actorId: who.userId, entity: 'reference_item', entityId: r!.id, action: 'create', after: businessFields(r!) });
-      return r!;
-    });
-    reply.status(201);
-    return { id: created.id, list: created.list, value: created.value, sortOrder: created.sortOrder, version: created.version };
-  });
-
-  app.delete('/programs/:programId/reference/:itemId', async (req) => {
-    const { programId, itemId } = req.params as { programId: string; itemId: string };
-    const who = await principalFor(db, req, programId);
-    if (!can(who, 'reference.manage')) throw forbidden();
-    const { reason, version } = deleteSchema.parse(req.body);
-    await db.transaction(async (tx) => {
-      const [after] = await tx
-        .update(referenceItems)
-        .set({ deletedAt: new Date(), deletedBy: who.userId, deleteReason: reason, version: sql`${referenceItems.version} + 1` })
-        .where(and(eq(referenceItems.id, itemId), eq(referenceItems.programId, programId), eq(referenceItems.version, version), isNull(referenceItems.deletedAt)))
-        .returning();
-      if (!after) throw conflict('This item was changed or removed by someone else. Reload and try again.');
-      await audit(tx as Db, { programId, actorId: who.userId, entity: 'reference_item', entityId: itemId, action: 'delete', after: { reason } });
     });
     return { ok: true };
   });
