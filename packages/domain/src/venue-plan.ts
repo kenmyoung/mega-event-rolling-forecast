@@ -17,14 +17,20 @@ export function promoteTier(current: string, target: string, order: readonly str
 
 // ---- Venue windows ----
 //
-// A venue's windows are labelled date ranges the team sets, in their own
-// order. They are context for when quantities are set, may overlap or leave
-// gaps, and are what labor rows are placed on: a row starts on the first day
-// of the window whose label matches its phase.
+// A venue's windows are named date ranges the team sets, in their own order.
+// They may overlap or leave gaps. A window either has a phase, picked from the
+// program's Phases list, or is information only. A venue can have several
+// windows of the same phase. A labor row is placed on one window that has a
+// phase: it starts on that window's first day and takes its phase from it.
 
 export interface VenueWindow {
   id: string;
+  /** The window's own name, unique within its venue. */
   label: string;
+  /** The phase the window belongs to, or null for a window that is information only. */
+  phaseId: string | null;
+  /** That phase's name, '' when the window has none. */
+  phase: string;
   /** First day, ISO date. */
   start: string;
   /** Last day, inclusive, ISO date. */
@@ -34,6 +40,8 @@ export interface VenueWindow {
 export interface PhaseWindow {
   key: string;
   label: string;
+  phaseId: string | null;
+  phase: string;
   /** First day, ISO date. */
   start: string;
   /** Last day, inclusive, ISO date. */
@@ -51,7 +59,7 @@ export const isSunday = (iso: string) => new Date(toTime(iso)).getUTCDay() === 0
 export function timelineWindows(windows: readonly VenueWindow[]): PhaseWindow[] {
   return windows
     .filter((w) => w.start && w.end && w.end >= w.start)
-    .map((w) => ({ key: w.id, label: w.label, start: w.start, end: w.end, days: daysBetween(w.start, w.end) + 1 }));
+    .map((w) => ({ key: w.id, label: w.label, phaseId: w.phaseId ?? null, phase: w.phase ?? '', start: w.start, end: w.end, days: daysBetween(w.start, w.end) + 1 }));
 }
 
 /** First and last day covered by any window, or null when there are none. */
@@ -84,7 +92,8 @@ export function sortWindowsByStart<T extends { start: string; end: string }>(win
 
 export interface CrewInput {
   id: string;
-  phase: string;
+  /** The window the row is placed on, or null when its days are not set. */
+  windowId: string | null;
   crew: number;
   days: number;
 }
@@ -94,21 +103,28 @@ export interface ScheduledRow {
   window: PhaseWindow | null;
   /** Days placed on the timeline, from the window's first day. */
   placedDays: number;
-  /** Days that did not fit inside the phase. */
+  /** Days that did not fit inside the window. */
   overflowDays: number;
 }
 
-/** Matches a labor row's phase to a window by name, ignoring case and spacing. */
-export function windowFor(phase: string, windows: readonly PhaseWindow[]): PhaseWindow | null {
-  const p = phase.trim().toLowerCase().replace(/\s+/g, ' ');
-  if (!p) return null;
-  return windows.find((w) => w.label.toLowerCase() === p || w.label.toLowerCase().startsWith(`${p} `) || p.startsWith(w.label.toLowerCase())) ?? null;
+/** The window a labor row is placed on, by the row's link to it. */
+export function windowFor(windowId: string | null | undefined, windows: readonly PhaseWindow[]): PhaseWindow | null {
+  if (!windowId) return null;
+  return windows.find((w) => w.key === windowId) ?? null;
 }
 
-/** Places each labor row at the start of its phase for its number of days. */
+/** The windows a labor row can be placed on: those that have a phase. */
+export const rowWindows = <T extends { phaseId: string | null }>(windows: readonly T[]): T[] => windows.filter((w) => !!w.phaseId);
+
+/** Where equipment with no days entered starts: the earliest window that has a phase. */
+export function firstPhaseWindow(windows: readonly PhaseWindow[]): PhaseWindow | null {
+  return rowWindows(windows).reduce<PhaseWindow | null>((a, b) => (!a || b.start < a.start ? b : a), null);
+}
+
+/** Places each labor row at the start of its window for its number of days. */
 export function scheduleLabor(rows: readonly CrewInput[], windows: readonly PhaseWindow[]): ScheduledRow[] {
   return rows.map((r) => {
-    const window = windowFor(r.phase, windows);
+    const window = windowFor(r.windowId, windows);
     const wanted = Math.max(0, Math.ceil(r.days));
     if (!window) return { id: r.id, window: null, placedDays: 0, overflowDays: wanted };
     const placedDays = Math.min(wanted, window.days);

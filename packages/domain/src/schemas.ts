@@ -2,10 +2,13 @@
 
 import { z } from 'zod';
 import { RIGHTS, VENUE_ACCESS } from './roles.js';
+import { VENUE_PASTE_MAX } from './venues.js';
 import { CLIENT_RATE_TIERS, QUANTITY_TIERS, SUPPLIER_RATE_TIERS } from './tiers.js';
 
 const month = z.string().regex(/^\d{4}-\d{2}$/, 'Use YYYY-MM');
 const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use YYYY-MM-DD');
+/** A date that exists on the calendar (2030-02-31 does not). */
+const calendarDate = isoDate.refine((d) => new Date(`${d}T00:00:00Z`).toISOString().slice(0, 10) === d, 'That date is not on the calendar');
 /**
  * Where the program's deal stands with the client, earliest first. While a
  * program is still being pursued nothing has been awarded, so every revenue
@@ -37,9 +40,21 @@ export const venueCreateSchema = z.object({
   code: z.string().trim().min(1).max(32),
   name: z.string().trim().min(1).max(200),
   ownerId: z.string().uuid().nullable().default(null),
+  /** The venue's kind: true for the program-wide venue. A program has one at most. */
   isShared: z.boolean().default(false),
 });
 export const venueUpdateSchema = venueCreateSchema.partial().extend({ version: z.number().int() });
+
+/** Several venues added at once. A cluster is named as it is in the Clusters list, or left out. */
+export const venuePasteSchema = z.object({
+  venues: z
+    .array(z.object({ code: z.string().trim().min(1).max(32), name: z.string().trim().min(1).max(200), cluster: z.string().trim().max(100).default('') }))
+    .min(1)
+    .max(VENUE_PASTE_MAX),
+});
+
+/** Retire or restore a venue. */
+export const venueRetireSchema = z.object({ retired: z.boolean(), version: z.number().int() });
 
 const text = (max: number) => z.string().trim().max(max).default('');
 
@@ -55,17 +70,21 @@ export const venueDetailsSchema = z.object({
   contactPhone: text(40),
   contactEmail: z.union([z.literal(''), z.string().trim().email('Enter an email address like name@example.com').max(200)]).default(''),
   installManagerId: z.string().uuid().nullable().default(null),
-  cluster: text(100),
+  /** One of the program's clusters, or none. */
+  clusterId: z.string().uuid().nullable().default(null),
   version: z.number().int(),
 });
 export type VenueDetails = z.infer<typeof venueDetailsSchema>;
 
 export const venueWindowSchema = z
   .object({
-    id: z.string().trim().min(1).max(64).optional(),
-    label: z.string().trim().min(1, 'Give the window a label').max(60),
-    start: isoDate,
-    end: isoDate,
+    id: z.string().uuid().optional(),
+    /** The window's own name. */
+    label: z.string().trim().min(1, 'Give the window a name').max(60),
+    /** One of the program's phases, or null for a window that is information only. */
+    phaseId: z.string().uuid().nullable().default(null),
+    start: calendarDate,
+    end: calendarDate,
   })
   .refine((w) => w.end >= w.start, { message: 'End is before start', path: ['end'] });
 
@@ -76,7 +95,7 @@ export const venueWindowsSchema = z.object({
     .superRefine((list, ctx) => {
       const seen = new Map<string, number>();
       list.forEach((w, i) => {
-        const key = w.label.toLowerCase();
+        const key = w.label.trim().toLowerCase();
         if (seen.has(key)) ctx.addIssue({ code: z.ZodIssueCode.custom, message: `Another window is already called ${w.label}`, path: [i, 'label'] });
         else seen.set(key, i);
       });
@@ -531,6 +550,8 @@ export const quantityRowSchema = z.discriminatedUnion('discipline', [
   z.object({
     discipline: z.literal('labor'), code, crew: qty, days: qty, tier,
     phase: z.string().trim().max(60).default(''),
+    /** The window at the line's venue the row is placed on. The row's phase is then the window's. Left out, the row's days are not set. */
+    windowId: z.string().uuid().nullable().default(null),
     billable: z.boolean().default(true),
     uplift: z.number().min(0).max(5).default(0),
     /** One of the program's shifts. Left out, the row is on the standard shift. */
@@ -545,7 +566,7 @@ export type QuantityRowInput = z.infer<typeof quantityRowSchema>;
 export const quantityRowUpdateSchema = z
   .object({
     code, quantity: qty, crew: qty, days: qty, units: qty, tier,
-    phase: z.string().trim().max(60), billable: z.boolean(), uplift: z.number().min(0).max(5), shiftId: z.string().uuid(), note: z.string().trim().max(500),
+    phase: z.string().trim().max(60), windowId: z.string().uuid().nullable(), billable: z.boolean(), uplift: z.number().min(0).max(5), shiftId: z.string().uuid(), note: z.string().trim().max(500),
   })
   .partial()
   .extend({ version: z.number().int() });

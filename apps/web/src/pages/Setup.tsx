@@ -3,17 +3,17 @@
 // tab shows only to people with the right to change it. The tab lives in the
 // URL (?tab=…).
 
-import { COST_TIER_LISTS, PLAN_TIERS, windowsSpan, type TierList } from '@rolling-forecast/domain';
+import { COST_TIER_LISTS, parsePastedVenues, PLAN_TIERS, VENUE_PASTE_MAX, windowsSpan, type TierList } from '@rolling-forecast/domain';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate } from '@tanstack/react-router';
-import { useId, useState, type ReactNode } from 'react';
+import { Fragment, useId, useMemo, useState, type ReactNode } from 'react';
 import { api, type Band, type Member, type Person, type Program, type Venue } from '../api';
 import { DeleteWithReason } from '../components/LineEditing';
 import { useProgram } from '../components/Shell';
 import { UnsavedNote, UnsavedScope, useDiscardGuard, useUnsavedChanges } from '../components/Unsaved';
 import { ErrorBox, Skeletons } from '../components/ui';
 import { date } from '../format';
-import { FORECAST_KEYS, useMembers, useRoles, useVenues } from '../queries';
+import { FORECAST_KEYS, useMembers, useReference, useRoles, useVenues } from '../queries';
 import { setupRoute, type SetupTab } from '../router';
 import { rowsToBands, toRows, type BandRow } from '../setup-rules';
 import { PersonPicker } from '../components/PersonPicker';
@@ -88,10 +88,16 @@ function VenuesTab() {
   const { programId } = useProgram();
   const venues = useVenues(programId);
   const members = useMembers(programId);
-  const [editing, setEditing] = useState<string | null>(null);
-  const [removing, setRemoving] = useState<Venue | null>(null);
+  const [open, setOpen] = useState<string | null>(null);
+  const [removing, setRemoving] = useState<string | null>(null);
+  const [showRetired, setShowRetired] = useState(false);
   const edit = useDiscardGuard();
   const qc = useQueryClient();
+  const refresh = () => Promise.all(['venues', 'venue-plan'].map((k) => qc.invalidateQueries({ queryKey: [k] })));
+  const retire = useMutation({
+    mutationFn: (v: Venue) => api(`/programs/${programId}/venues/${v.id}/retire`, { method: 'POST', body: { retired: !v.retired, version: v.version } }),
+    onSuccess: refresh,
+  });
   if (venues.error) return <ErrorBox error={venues.error} />;
   if (!venues.data) return <Skeletons count={1} />;
   const name = (id: string | null) => members.data?.find((m) => m.userId === id)?.displayName;
@@ -100,61 +106,61 @@ function VenuesTab() {
     const s = windowsSpan(v.windows);
     return s ? `${date(s.start)} – ${date(s.end)}` : <span className="muted">No windows yet</span>;
   };
+  const retiredCount = venues.data.filter((v) => v.retired).length;
+  const shown = venues.data.filter((v) => showRetired || !v.retired);
+  const programWide = venues.data.find((v) => v.isShared);
   return (
     <UnsavedScope scope={edit.scope}>
     <section className="card" aria-label="Venues">
       <div className="card-head">
         <h2>Venues</h2>
-        {editing !== 'new' && (
-          <button type="button" className="btn primary small" onClick={() => void edit.guard(() => (setEditing('new'), setRemoving(null)))}>
-            Add venue
-          </button>
-        )}
+        <div className="actions">
+          {retiredCount > 0 && (
+            <label className="form-check">
+              <input type="checkbox" checked={showRetired} onChange={(e) => setShowRetired(e.target.checked)} /> Show retired ({retiredCount})
+            </label>
+          )}
+          {open !== 'paste' && (
+            <button type="button" className="btn small" onClick={() => void edit.guard(() => (setOpen('paste'), setRemoving(null)))}>
+              Paste several
+            </button>
+          )}
+          {open !== 'new' && (
+            <button type="button" className="btn primary small" onClick={() => void edit.guard(() => (setOpen('new'), setRemoving(null)))}>
+              Add venue
+            </button>
+          )}
+        </div>
       </div>
       <p className="hint" style={{ marginTop: 0 }}>
-        Create each venue and name its Venue Owner. The owner keeps the address, contact, Install Manager and windows on the venue’s page in Venue plans.
+        Create each venue and name its Venue Owner. The owner keeps the address, contact, Install Manager, cluster and windows on the venue’s page in Venue plans. A venue that has forecast lines is retired, not removed: it keeps its
+        lines, plan and history and is not offered for new lines.
       </p>
-      {editing === 'new' && <VenueForm members={members.data ?? []} onDone={() => setEditing(null)} />}
-      {!venues.data.length && editing !== 'new' ? (
-        <p className="empty">No venues yet. Add the first one to start planning.</p>
+      {open === 'new' && <VenueForm members={members.data ?? []} programWide={programWide} onDone={() => setOpen(null)} />}
+      {open === 'paste' && <PasteVenues venues={venues.data} onDone={() => setOpen(null)} />}
+      {retire.error && <ErrorBox error={retire.error} />}
+      {!shown.length && open !== 'new' && open !== 'paste' ? (
+        <p className="empty">{venues.data.length ? 'Every venue is retired. Tick Show retired to see them.' : 'No venues yet. Add the first one, or paste several, to start planning.'}</p>
       ) : (
         <div className="table-wrap">
-          <table className="data" style={{ minWidth: 860 }}>
+          <table className="data" style={{ minWidth: 980 }}>
             <thead>
               <tr>
                 <th>Code</th>
                 <th>Name</th>
+                <th>Cluster</th>
                 <th>Venue Owner</th>
                 <th>Install Manager</th>
                 <th>Windows</th>
+                <th className="num">Lines</th>
+                <th>Status</th>
                 <th />
               </tr>
             </thead>
             <tbody>
-              {venues.data.map((v) =>
-                editing === v.id ? (
-                  <tr key={v.id}>
-                    <td colSpan={6}>
-                      <VenueForm venue={v} members={members.data ?? []} onDone={() => setEditing(null)} />
-                    </td>
-                  </tr>
-                ) : removing?.id === v.id ? (
-                  <tr key={v.id}>
-                    <td colSpan={6}>
-                      <DeleteWithReason
-                        what={`venue ${v.code}`}
-                        path={`/programs/${programId}/venues/${v.id}`}
-                        version={v.version}
-                        onDone={async () => {
-                          setRemoving(null);
-                          await qc.invalidateQueries({ queryKey: ['venues', programId] });
-                        }}
-                        onCancel={() => setRemoving(null)}
-                      />
-                    </td>
-                  </tr>
-                ) : (
-                  <tr key={v.id}>
+              {shown.map((v) => (
+                <Fragment key={v.id}>
+                  <tr>
                     <td className="mono">{v.code}</td>
                     <td>
                       {v.isShared ? (
@@ -164,23 +170,58 @@ function VenuesTab() {
                           {v.name}
                         </Link>
                       )}
-                      {v.isShared && <span className="chip"> Shared</span>}
+                      {v.isShared && <span className="chip"> Program-wide</span>}
                       {v.city && <div className="hint">{v.city}</div>}
                     </td>
+                    <td>{v.cluster}</td>
                     <td>{v.isShared ? '' : person(v.ownerId)}</td>
                     <td>{v.isShared ? '' : person(v.installManagerId)}</td>
                     <td>{v.isShared ? '' : span(v)}</td>
-                    <td style={{ whiteSpace: 'nowrap', textAlign: 'right' }}>
-                      <button type="button" className="btn small" onClick={() => void edit.guard(() => (setEditing(v.id), setRemoving(null)))} aria-label={`Edit ${v.name}`}>
+                    <td className="num">{v.lines || ''}</td>
+                    <td>
+                      <span className={`chip ${v.retired ? '' : 'good'}`}>{v.retired ? 'Retired' : 'Active'}</span>
+                    </td>
+                    <td className="nowrap" style={{ textAlign: 'right' }}>
+                      <button type="button" className="link-button" aria-label={`Edit ${v.name}`} onClick={() => void edit.guard(() => (setRemoving(null), setOpen(open === v.id ? null : v.id)))}>
                         Edit
                       </button>{' '}
-                      <button type="button" className="icon-btn" onClick={() => void edit.guard(() => (setRemoving(v), setEditing(null)))} aria-label={`Remove ${v.name}`} title="Remove">
-                        ×
-                      </button>
+                      {!v.isShared && (
+                        <button type="button" className="link-button" aria-label={`${v.retired ? 'Restore' : 'Retire'} ${v.name}`} disabled={retire.isPending} onClick={() => retire.mutate(v)}>
+                          {v.retired ? 'Restore' : 'Retire'}
+                        </button>
+                      )}{' '}
+                      {v.lines === 0 && (
+                        <button type="button" className="link-button" aria-label={`Remove ${v.name}`} onClick={() => void edit.guard(() => (setOpen(null), setRemoving(removing === v.id ? null : v.id)))}>
+                          Remove
+                        </button>
+                      )}
                     </td>
                   </tr>
-                ),
-              )}
+                  {open === v.id && (
+                    <tr className="detail-row">
+                      <td colSpan={9}>
+                        <VenueForm venue={v} members={members.data ?? []} programWide={programWide} onDone={() => setOpen(null)} />
+                      </td>
+                    </tr>
+                  )}
+                  {removing === v.id && (
+                    <tr className="detail-row">
+                      <td colSpan={9}>
+                        <DeleteWithReason
+                          what={`venue ${v.code}`}
+                          path={`/programs/${programId}/venues/${v.id}`}
+                          version={v.version}
+                          onDone={async () => {
+                            setRemoving(null);
+                            await refresh();
+                          }}
+                          onCancel={() => setRemoving(null)}
+                        />
+                      </td>
+                    </tr>
+                  )}
+                </Fragment>
+              ))}
             </tbody>
           </table>
         </div>
@@ -190,7 +231,7 @@ function VenuesTab() {
   );
 }
 
-function VenueForm({ venue, members, onDone }: { venue?: Venue; members: Member[]; onDone: () => void }) {
+function VenueForm({ venue, members, programWide, onDone }: { venue?: Venue; members: Member[]; programWide?: Venue; onDone: () => void }) {
   const { programId } = useProgram();
   const qc = useQueryClient();
   const [f, setF] = useState({
@@ -200,6 +241,8 @@ function VenueForm({ venue, members, onDone }: { venue?: Venue; members: Member[
     ownerId: venue?.ownerId ?? '',
   });
   const { dirty } = useUnsavedChanges({ f });
+  // A program has one program-wide venue, so the kind is offered only while no other venue has it.
+  const taken = programWide && programWide.id !== venue?.id ? programWide : undefined;
   const save = useMutation({
     mutationFn: () => {
       const body = { code: f.code.trim(), name: f.name.trim(), isShared: f.isShared, ownerId: f.isShared ? null : f.ownerId || null };
@@ -222,18 +265,30 @@ function VenueForm({ venue, members, onDone }: { venue?: Venue; members: Member[
       }}
     >
       <div className="form-grid">
-        <Field label="Code">{(id) => <input id={id} value={f.code} onChange={(e) => setF({ ...f, code: e.target.value })} required maxLength={32} />}</Field>
+        <Field label="Code" hint="Up to 32 characters. No other venue has the same one.">
+          {(id) => <input id={id} value={f.code} onChange={(e) => setF({ ...f, code: e.target.value })} required maxLength={32} />}
+        </Field>
         <Field label="Name" wide>
           {(id) => <input id={id} value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} required maxLength={200} />}
+        </Field>
+        <Field
+          label="Kind"
+          hint={taken ? `${taken.name} is this program’s program-wide venue. A program has one.` : 'The program-wide venue holds the lines that belong to no one venue. A program has one.'}
+        >
+          {(id) => (
+            <select id={id} value={f.isShared ? 'program' : 'venue'} onChange={(e) => setF({ ...f, isShared: e.target.value === 'program' })}>
+              <option value="venue">Venue</option>
+              <option value="program" disabled={!!taken || !!venue?.retired}>
+                Program-wide
+              </option>
+            </select>
+          )}
         </Field>
         {!f.isShared && (
           <Field label="Venue Owner" hint="Anyone on the team. They keep this venue’s details and windows.">
             {(id) => <PersonPicker id={id} value={f.ownerId} onChange={(ownerId) => setF({ ...f, ownerId })} members={members} />}
           </Field>
         )}
-        <label className="form-check">
-          <input type="checkbox" checked={f.isShared} onChange={(e) => setF({ ...f, isShared: e.target.checked })} /> Shared venue (holds program-wide lines)
-        </label>
       </div>
       {save.error && <ErrorBox error={save.error} />}
       <div className="action-bar" style={{ marginTop: 12 }}>
@@ -244,6 +299,89 @@ function VenueForm({ venue, members, onDone }: { venue?: Venue; members: Member[
           Cancel
         </button>
         <UnsavedNote dirty={dirty} />
+      </div>
+    </form>
+  );
+}
+
+/** Add several venues from pasted rows. They are read and shown first; nothing is added until every row is right. */
+function PasteVenues({ venues, onDone }: { venues: Venue[]; onDone: () => void }) {
+  const { programId } = useProgram();
+  const qc = useQueryClient();
+  const lists = useReference(programId);
+  const [text, setText] = useState('');
+  const { dirty } = useUnsavedChanges(text);
+  const id = useId();
+  const clusters = useMemo(() => (lists.data ?? []).filter((r) => r.list === 'cluster' && !r.retired).map((r) => r.value), [lists.data]);
+  const rows = useMemo(
+    () => parsePastedVenues(text, { codes: venues.map((v) => v.code), names: venues.map((v) => v.name), clusters }),
+    [text, venues, clusters],
+  );
+  const bad = rows.filter((r) => r.problem).length;
+  const tooMany = rows.length > VENUE_PASTE_MAX;
+  const ready = rows.length > 0 && bad === 0 && !tooMany;
+  const create = useMutation({
+    mutationFn: () => api(`/programs/${programId}/venues/paste`, { method: 'POST', body: { venues: rows.map((r) => ({ code: r.code, name: r.name, cluster: r.cluster })) } }),
+    onSuccess: async () => {
+      await Promise.all(['venues', 'venue-plan'].map((k) => qc.invalidateQueries({ queryKey: [k] })));
+      onDone();
+    },
+  });
+  return (
+    <form
+      className="inline-form"
+      aria-label="Paste several venues"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (ready) create.mutate();
+      }}
+    >
+      <div className="form-field wide">
+        <label htmlFor={id}>One venue per line: code, name, cluster</label>
+        <textarea id={id} className="field list-paste" rows={6} value={text} onChange={(e) => setText(e.target.value)} placeholder={'CODE, Venue name, Cluster\nCODE, Venue name'} autoFocus />
+        <span className="hint">
+          Paste from a spreadsheet (two or three columns) or separate with commas. The cluster is optional and must be in the Clusters list
+          {clusters.length ? `: ${clusters.join(', ')}` : ', which is empty: add clusters under Lists first, or leave the column out'}. Owners, details and windows are added afterwards, on each venue.
+        </span>
+      </div>
+      {rows.length > 0 && (
+        <div className="table-wrap" style={{ marginTop: 10 }}>
+          <table className="data compact">
+            <thead>
+              <tr>
+                <th scope="col">Line</th>
+                <th scope="col">Code</th>
+                <th scope="col">Name</th>
+                <th scope="col">Cluster</th>
+                <th scope="col">Check</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((r) => (
+                <tr key={r.line}>
+                  <td>{r.line}</td>
+                  <td className="mono">{r.code}</td>
+                  <td>{r.name}</td>
+                  <td>{r.cluster}</td>
+                  <td className={r.problem ? 'risk-text' : undefined}>{r.problem ?? 'Ready'}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {create.error ? <ErrorBox error={create.error} /> : null}
+      <div className="action-bar" style={{ marginTop: 12 }}>
+        <button type="submit" className="btn primary small" disabled={!ready || create.isPending}>
+          {ready && rows.length ? `Add ${rows.length} venue${rows.length === 1 ? '' : 's'}` : 'Add venues'}
+        </button>
+        <button type="button" className="btn small" onClick={onDone}>
+          Cancel
+        </button>
+        <UnsavedNote dirty={dirty} />
+        <span className="small" role="status">
+          {tooMany ? `At most ${VENUE_PASTE_MAX} at a time.` : bad ? `${bad} line${bad === 1 ? ' needs' : 's need'} fixing before anything is added.` : rows.length ? 'All lines are ready.' : ''}
+        </span>
       </div>
     </form>
   );

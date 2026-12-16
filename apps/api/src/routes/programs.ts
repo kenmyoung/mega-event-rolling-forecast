@@ -27,6 +27,7 @@ import { conflict, forbidden, notFound } from '../http.js';
 import { copyAssumptions } from '../assumptions.js';
 import { copyDaySettings, seedShifts } from '../rates/day-rates.js';
 import { copyLists, seedLists } from '../lists.js';
+import { venuesNaming } from './venues.js';
 
 type ProgramRow = typeof programs.$inferSelect;
 
@@ -311,6 +312,17 @@ export function programRoutes(app: FastifyInstance, db: Db) {
         .where(and(eq(programMembers.programId, programId), eq(programMembers.userId, userId), eq(programMembers.roleId, roleId)))
         .returning();
       if (!removed.length) throw notFound('No such membership');
+      // A Venue Owner or Install Manager is a link to a team member, so the person stays on the team while a venue names them.
+      const [stillOn] = await tx.select({ userId: programMembers.userId }).from(programMembers).where(and(eq(programMembers.programId, programId), eq(programMembers.userId, userId))).limit(1);
+      if (!stillOn) {
+        const named = await venuesNaming(t, programId, userId);
+        if (named.length) {
+          const list = named.slice(0, 5).map((v) => `${v.code} ${v.name}`).join(', ');
+          throw conflict(
+            `This person is the Venue Owner or Install Manager of ${named.length === 1 ? '1 venue' : `${named.length} venues`}: ${list}${named.length > 5 ? ' and more' : ''}. Name someone else there first, then take them off the team.`,
+          );
+        }
+      }
       await assertStillManageable(t, programId, 'Removing this role');
       const [role] = await tx.select({ name: roles.name }).from(roles).where(eq(roles.id, roleId));
       await audit(t, { programId, actorId: who.userId, entity: 'program_member', entityId: `${userId}:${roleId}`, action: 'remove_member', before: { userId, roleId, role: role?.name } });

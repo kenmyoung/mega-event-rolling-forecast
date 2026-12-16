@@ -10,12 +10,13 @@ import { useProgram } from '../components/Shell';
 import { ErrorBox, Kpi, Skeletons } from '../components/ui';
 import { AddRowForm, DeleteWithReason, LineForm } from '../components/LineEditing';
 import { ExpenseLineBody } from '../components/ExpenseRows';
-import { QtyInput, ShiftSelect } from '../components/QtyInput';
+import { QtyInput, ShiftSelect, WindowSelect } from '../components/QtyInput';
+import { NOT_PLACED, windowText } from '../row-windows';
 import { dayTypeName, shiftNote } from '../day-types-view';
 import { mixWords } from '../rental-view';
 import { cellColors, cellFirmness } from '../firmness-grid';
 import { money, monthRange, number, pct, rateStatusLabel } from '../format';
-import { useDayRates, useLine } from '../queries';
+import { useDayRates, useLine, useVenues } from '../queries';
 import { lineRoute } from '../router';
 
 const DISCIPLINE = { print: 'Print', labor: 'Labor', equipment: 'Equipment' } as const;
@@ -34,6 +35,7 @@ export function LineDetailPage() {
   const seesCosts = can('costs.view');
   const cur = program?.currency ?? 'USD';
   const dayRates = useDayRates(programId).data?.dayRates;
+  const venues = useVenues(programId);
   const [cell, setCell] = useState<{ tier: string; status: string } | null>(null);
   const [picked, setPicked] = useState<string | null>(null);
   const line = q.data;
@@ -69,8 +71,15 @@ export function LineDetailPage() {
   const locked = line.planStatus === 'signed_off';
   const editsRows = can('quantities.edit') && !locked;
   const rowsPath = `/programs/${programId}/lines/${line.id}/rows`;
+  // A labor row is placed on one of its line's venue's windows.
+  const venueWindows = venues.data?.find((v) => v.id === line.venueId)?.windows;
+  const rowPlace = (r: LineRow) => {
+    const w = venueWindows?.find((x) => x.id === r.windowId);
+    if (w) return windowText(w);
+    return [r.phase, r.daily ? '' : NOT_PLACED.toLowerCase()].filter(Boolean).join(' · ');
+  };
   const addRow = adding ? (
-    <AddRowForm programId={programId} lineId={line.id} tiers={tiers.map((t) => t.tier)} currency={cur} onDone={() => setAdding(false)} />
+    <AddRowForm programId={programId} lineId={line.id} windows={venueWindows} tiers={tiers.map((t) => t.tier)} currency={cur} onDone={() => setAdding(false)} />
   ) : null;
   const rowTools = (
     <>
@@ -266,7 +275,7 @@ export function LineDetailPage() {
                             <strong style={{ fontWeight: 600 }}>{r.description || r.code}</strong>
                             <span className="sub">
                               {r.code} · {DISCIPLINE[r.discipline]}
-                              {r.phase ? ` · ${r.phase}` : ''}
+                              {r.discipline === 'labor' ? ` · ${rowPlace(r)}` : ''}
                               {shiftNote(dayRates, r.shiftId) ? ` · ${shiftNote(dayRates, r.shiftId)} shift` : ''}
                             </span>
                           </button>
@@ -289,6 +298,7 @@ export function LineDetailPage() {
                             </div>
                             )}
                             {r.discipline === 'labor' && <ShiftSelect row={{ ...r, lineId: line.id }} programId={programId} disabled={line.planStatus === 'signed_off'} />}
+                            {r.discipline === 'labor' && <WindowSelect row={{ ...r, lineId: line.id }} windows={venueWindows} programId={programId} disabled={line.planStatus === 'signed_off'} />}
                           </td>
                         )}
                         <td className="r">{number(r.billableQuantity, 2)}</td>

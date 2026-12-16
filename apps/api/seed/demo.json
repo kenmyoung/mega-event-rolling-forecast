@@ -212,6 +212,7 @@
         },
         {
           "label": "Install",
+          "phase": "Install",
           "start": "2030-05-04",
           "end": "2030-06-09"
         },
@@ -232,6 +233,7 @@
         },
         {
           "label": "Derig",
+          "phase": "Derig",
           "start": "2030-07-01",
           "end": "2030-07-10"
         }

@@ -3,7 +3,7 @@
 // columns with a reason (NFR-04). Every write is recorded in audit_events (NFR-03).
 
 import { sql } from 'drizzle-orm';
-import { ASSUMPTION_PURPOSES, ASSUMPTION_STATUSES, CLIENT_RATE_TIERS, ITEM_SIDES, PRICING_MODELS, PROGRAM_STAGES, PURPOSE_VALUE_TYPE, QUANTITY_TIERS, RATE_LIFECYCLES, REFERENCE_LISTS, RIGHTS, SUPPLIER_RATE_STATUSES, SUPPLIER_RATE_TIERS, TIER_LISTS, VALUE_TYPES, VENUE_ACCESS } from '@rolling-forecast/domain';
+import { ASSUMPTION_PURPOSES, ASSUMPTION_STATUSES, CLIENT_RATE_TIERS, ITEM_SIDES, PRICING_MODELS, PLAN_STATUSES, PROGRAM_STAGES, PURPOSE_VALUE_TYPE, QUANTITY_TIERS, RATE_LIFECYCLES, REFERENCE_LISTS, RIGHTS, SUPPLIER_RATE_STATUSES, SUPPLIER_RATE_TIERS, TIER_LISTS, VALUE_TYPES, VENUE_ACCESS } from '@rolling-forecast/domain';
 import {
   type AnyPgColumn,
   bigserial,
@@ -157,7 +157,8 @@ export const venues = pgTable(
     programId: uuid('program_id').notNull().references(() => programs.id),
     code: text('code').notNull(),
     name: text('name').notNull(),
-    cluster: text('cluster').notNull().default(''),
+    /** One of the program's clusters, or none. */
+    clusterId: uuid('cluster_id').references(() => referenceItems.id),
     /** Named in Program setup. Can keep this venue's details and windows on its Venue plan page. */
     ownerId: uuid('owner_id').references(() => users.id),
     installManagerId: uuid('install_manager_id').references(() => users.id),
@@ -171,11 +172,12 @@ export const venues = pgTable(
     contactName: text('contact_name').notNull().default(''),
     contactPhone: text('contact_phone').notNull().default(''),
     contactEmail: text('contact_email').notNull().default(''),
-    /** Labelled date windows in the order the team set: [{ id, label, start, end }]. */
-    windows: jsonb('windows').notNull().default([]),
+    /** When the venue's windows (venue_windows) last changed. */
     windowsUpdatedAt: timestamp('windows_updated_at', { withTimezone: true }),
-    /** The bucket for lines shared across venues. */
+    /** The venue's kind: true for the program-wide venue, which holds lines that belong to no one venue. A program has one at most. */
     isShared: boolean('is_shared').notNull().default(false),
+    /** A retired venue keeps its lines, plan and history and is not offered for new lines. */
+    retiredAt: timestamp('retired_at', { withTimezone: true }),
     /** Venue plan workflow: draft, submitted (to the client) or signed_off. */
     planStatus: text('plan_status').notNull().default('draft'),
     /** Bumped when a signed-off plan is reopened for changes. */
@@ -185,8 +187,41 @@ export const venues = pgTable(
     ...audited(),
   },
   (t) => [
-    uniqueIndex('venues_code_live').on(t.programId, t.code).where(sql`${t.deletedAt} is null`),
+    // Codes and names are each unique within a program, ignoring capitals and spaces at the ends.
+    uniqueIndex('venues_code_live').on(t.programId, sql`lower(btrim(${t.code}))`).where(sql`${t.deletedAt} is null`),
+    uniqueIndex('venues_name_live').on(t.programId, sql`lower(btrim(${t.name}))`).where(sql`${t.deletedAt} is null`),
+    uniqueIndex('venues_one_program_wide').on(t.programId).where(sql`${t.isShared} and ${t.deletedAt} is null`),
     index('venues_program').on(t.programId),
+    check('venues_plan_status_listed', sql`${t.planStatus} in (${oneOf(PLAN_STATUSES)})`),
+  ],
+);
+
+/**
+ * A venue's windows: named date ranges in the order the team set. A window
+ * with a phase is one labor rows can be placed on; one without is information
+ * only. A venue can have several windows of the same phase.
+ */
+export const venueWindows = pgTable(
+  'venue_windows',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    programId: uuid('program_id').notNull().references(() => programs.id),
+    venueId: uuid('venue_id').notNull().references(() => venues.id),
+    /** The window's own name. */
+    label: text('label').notNull(),
+    /** One of the program's phases, or none for a window that is information only. */
+    phaseId: uuid('phase_id').references(() => referenceItems.id),
+    /** First and last day, inclusive. */
+    start: date('starts_on').notNull(),
+    end: date('ends_on').notNull(),
+    sortOrder: integer('sort_order').notNull().default(0),
+    ...audited(),
+  },
+  (t) => [
+    uniqueIndex('venue_windows_label_live').on(t.venueId, sql`lower(btrim(${t.label}))`).where(sql`${t.deletedAt} is null`),
+    index('venue_windows_venue').on(t.venueId),
+    index('venue_windows_program').on(t.programId),
+    check('venue_windows_dates', sql`${t.end} >= ${t.start}`),
   ],
 );
 
@@ -629,6 +664,8 @@ export const quantityRows = pgTable(
     /** Labor and equipment: days. */
     days: numeric('days'),
     phase: text('phase').notNull().default(''),
+    /** Labor: the window at the line's venue the row is placed on. None = days not set. */
+    windowId: uuid('window_id').references(() => venueWindows.id),
     /** Labor and equipment on a venue plan: ISO date → people or units that day. Null = days not entered; count and days then stand alone. */
     daily: jsonb('daily'),
     billable: boolean('billable').notNull().default(true),
@@ -644,6 +681,8 @@ export const quantityRows = pgTable(
     index('quantity_rows_program').on(t.programId),
     check('quantity_rows_tier_listed', sql`${t.tier} in (${oneOf(QUANTITY_TIERS)})`),
     check('quantity_rows_labor_shift', sql`${t.discipline} <> 'labor' or ${t.shiftId} is not null`),
+    check('quantity_rows_labor_window', sql`${t.discipline} = 'labor' or ${t.windowId} is null`),
+    index('quantity_rows_window').on(t.windowId),
   ],
 );
 

@@ -32,10 +32,10 @@ export function listChoices(items: ReferenceItem[] | undefined, list: ReferenceL
 }
 
 /** Picks a value of a program list. An empty list says where its values are added. */
-export function ListSelect({ id, items, list, value, onChange, required, disabled }: { id: string; items: ReferenceItem[] | undefined; list: ReferenceList; value: string; onChange: (id: string) => void; required?: boolean; disabled?: boolean }) {
+export function ListSelect({ id, items, list, value, onChange, required, disabled, ariaLabel }: { id: string; items: ReferenceItem[] | undefined; list: ReferenceList; value: string; onChange: (id: string) => void; ariaLabel?: string; required?: boolean; disabled?: boolean }) {
   const choices = listChoices(items, list, value);
   return (
-    <select id={id} value={value} onChange={(e) => onChange(e.target.value)} required={required} disabled={disabled}>
+    <select id={id} value={value} onChange={(e) => onChange(e.target.value)} required={required} disabled={disabled} aria-label={ariaLabel}>
       <option value="">{required ? 'Choose…' : 'None'}</option>
       {choices.map((c) => (
         <option key={c.id} value={c.id}>

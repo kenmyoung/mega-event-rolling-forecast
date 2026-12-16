@@ -48,7 +48,7 @@ describe('the lists', () => {
     expect(ws.find((r) => r.value === 'Look')).toMatchObject({ uses: 3, usedBy: '3 forecast lines' });
     expect(ws.find((r) => r.value === 'Signage')).toMatchObject({ uses: 1, usedBy: '1 forecast line' });
     expect(ws.find((r) => r.value === 'Wayfinding')).toMatchObject({ uses: 0, usedBy: '' });
-    // A phase is used by labor rows and by the venue windows that carry its name.
+    // A phase is used by labor rows and by the venue windows tied to it.
     expect(await named(send, 'phase', 'Install')).toMatchObject({ uses: 3, usedBy: '2 labor rows and 1 venue window' });
     expect(await named(send, 'unit', 'm²')).toMatchObject({ usedBy: '5 catalog items and 1 mix profile' });
     expect(await named(send, 'discipline', 'Print')).toMatchObject({ usedBy: '5 catalog items' });
@@ -115,13 +115,14 @@ describe('renaming', () => {
     expect((await send('GET', url('/cockpit'))).statusCode).toBe(200);
   });
 
-  it('carries a phase to labor rows and venue windows, and a unit to items and mixes', async () => {
+  it('carries a phase to labor rows and to the windows tied to it, and a unit to items and mixes', async () => {
     const send = await director();
     const install = await named(send, 'phase', 'Install');
     expect((await send('PATCH', url(`/reference/${install.id}`), { value: 'Build', version: install.version })).statusCode).toBe(200);
     expect(await named(send, 'phase', 'Build')).toMatchObject({ usedBy: '2 labor rows and 1 venue window' });
-    const venues = (await send('GET', url('/venues'))).json() as { windows: { label: string }[] }[];
-    expect(venues.flatMap((v) => v.windows.map((w) => w.label))).toEqual(['Exclusive use', 'Build', 'Event', 'Rehearsals', 'Transition', 'Derig']);
+    // A window keeps its own name; its phase is a link, so it reads the new name at once.
+    const venues = (await send('GET', url('/venues'))).json() as { windows: { label: string; phase: string }[] }[];
+    expect(venues.flatMap((v) => v.windows.map((w) => [w.label, w.phase]))).toEqual([['Exclusive use', ''], ['Install', 'Build'], ['Event', ''], ['Rehearsals', ''], ['Transition', ''], ['Derig', 'Derig']]);
 
     const sqm = await named(send, 'unit', 'm²');
     expect((await send('PATCH', url(`/reference/${sqm.id}`), { value: 'sqm', version: sqm.version })).statusCode).toBe(200);

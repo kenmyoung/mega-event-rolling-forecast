@@ -5,7 +5,7 @@
 
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { windowFor, windowsSpan } from '@rolling-forecast/domain';
+import { windowsSpan } from '@rolling-forecast/domain';
 import { useMemo, useState } from 'react';
 import { api, type PlanRow, type VenuePlan } from '../api';
 import { useProgram } from '../components/Shell';
@@ -13,7 +13,8 @@ import { VenueDetailsCard, WindowsCard } from '../components/VenueDetails';
 import { ErrorBox, Kpi, Skeletons } from '../components/ui';
 import { date, money, number, rateStatusLabel } from '../format';
 import { FORECAST_KEYS, useVenuePlan } from '../queries';
-import { QtyInput } from '../components/QtyInput';
+import { QtyInput, WindowSelect } from '../components/QtyInput';
+import { NOT_PLACED, windowText } from '../row-windows';
 import { venuePlanRoute } from '../router';
 import { planTotals, STATUS_STEPS, statusLabel } from '../venue-plan-view';
 import { onSite } from '../day-plan';
@@ -56,7 +57,9 @@ export function VenuePlanPage() {
           {program?.access.venueScoped ? 'Client rates only. Costs and margins are hidden for your role.' : 'Shown at client rates'}
         </span>
         <div className="page-head">
-          <h1 style={{ fontSize: 26 }}>{plan.venue.name} venue plan</h1>
+          <h1 style={{ fontSize: 26 }}>
+            {plan.venue.name} venue plan{plan.venue.retired && <span className="chip" style={{ marginLeft: 8, verticalAlign: 'middle' }}>Retired</span>}
+          </h1>
           <span className="hint">
             {[plan.venue.city, plan.venue.cluster && `${plan.venue.cluster} cluster`, `Plan version ${plan.venue.planVersion}`, span ? `${date(span.start)} to ${date(span.end)}` : null].filter(Boolean).join(' · ')}
           </span>
@@ -161,9 +164,16 @@ function StatusCard({ plan, programId }: { plan: VenuePlan; programId: string })
 
 // ------------------------------------------------------------ quantities
 
-function phaseWindowTitle(phase: string, windows: VenuePlan['windows']): string {
-  const w = windowFor(phase, windows);
-  return w ? `${w.label}, ${date(w.start)} to ${date(w.end)}` : 'No window with this name at this venue';
+/** Where a labor row sits: its window with the window's dates, or its phase alone with a note that its days are not set. */
+function RowPlace({ row, plan }: { row: PlanRow; plan: VenuePlan }) {
+  const w = plan.venue.windows.find((x) => x.id === row.windowId);
+  if (w) return <span title={`${date(w.start)} to ${date(w.end)}`}>{windowText(w)}</span>;
+  return (
+    <>
+      {row.phase ? `${row.phase} · ` : ''}
+      {row.daily ? 'no window' : <span title="Place this row on one of the venue’s windows, or enter its days in the plan by day.">{NOT_PLACED.toLowerCase()}</span>}
+    </>
+  );
 }
 
 const DISCIPLINE = { labor: 'Labor', equipment: 'Equipment', print: 'Print' } as const;
@@ -228,9 +238,10 @@ function QtyRow({ row, plan, programId, cur }: { row: PlanRow; plan: VenuePlan; 
         {row.description || row.code}
         <div className="hint">
           {row.code}
-          {row.phase ? <> · <span title={phaseWindowTitle(row.phase, plan.windows)}>{row.phase}</span></> : ''}
+          {row.discipline === 'labor' && !plan.canEdit ? <> · <RowPlace row={row} plan={plan} /></> : ''}
           {row.discipline === 'labor' && row.billable === false ? ' · not billable' : ''}
         </div>
+        {row.discipline === 'labor' && plan.canEdit && <WindowSelect row={row} windows={plan.venue.windows} programId={programId} disabled={false} />}
       </td>
       <td>
         <Link className="row-link" to="/p/$programId/lines/$lineId" params={{ programId, lineId: row.lineId }}>

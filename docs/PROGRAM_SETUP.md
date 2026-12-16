@@ -16,7 +16,7 @@ A program is configured entirely through data (CLAUDE.md). Setting one up:
 
    Venues, team, rate cards, lines, commitments and risks are never copied. The creator is put in charge: they get the first role that can manage both roles and members.
 2. **Program setup** screen, tab by tab. Each tab shows only to people with the right to change it:
-   - **Venues** (`venues.manage`): code, name, shared flag and the Venue Owner (anyone on the program team, or Nobody yet). The Venue Owner keeps the rest of the venue on its Venue plan page (see [VENUE_PLANS.md](VENUE_PLANS.md)). A venue that still has forecast lines can't be removed.
+   - **Venues** (`venues.manage`): code, name, kind and the Venue Owner (anyone on the program team, or Nobody yet). The Venue Owner keeps the rest of the venue on its Venue plan page (see [VENUE_PLANS.md](VENUE_PLANS.md)). The rules are under [Venues](#venues) below.
    - **Lists** (`reference.manage`): the program's values for each of the seven lists. See [Lists](#lists).
    - **Team** (`members.manage`): add people by name and work email, and give them one or more of the program's roles. People are matched by email when Microsoft sign-in arrives. Until then, the developer sign-in lists them in development.
    - **Roles & Rights** (`roles.manage`): the program's roles and what each may do. See below.
@@ -70,9 +70,9 @@ A program list is a fixed list whose values are the program's own. The applicati
 | Revenue categories | The kind of revenue a line earns | Forecast lines (Category) |
 | Expense categories | The kind of cost a line carries | Nothing yet: lines gain the field when they are reworked |
 | Units | Units of measure | Catalog items, mix profiles and assumptions (Per), all true links; expense rows |
-| Phases | Periods of work at a venue | Labor quantity rows, venue windows |
+| Phases | Periods of work at a venue | Venue windows (a true link); labor quantity rows (by name, and through the window a row is placed on) |
 | Disciplines | The trade a catalog item belongs to | Catalog items (a true link) |
-| Clusters | Groupings of venues | Venues |
+| Clusters | Groupings of venues | Venues (a true link) |
 
 Rules, all enforced by the API and the database:
 
@@ -92,6 +92,28 @@ Records hold a list value by name for now; the rename and the in-use check work 
 A rate-card import that names a unit or discipline the lists do not have shows it in the preview and adds it on commit (see [RATE_CARD_IMPORT.md](RATE_CARD_IMPORT.md)).
 
 API: `GET /programs/:id/reference` (`?list=` for one list, `?usage=1` to include where each value is used), `POST /programs/:id/reference`, `POST /programs/:id/reference/bulk`, `PUT /programs/:id/reference/order`, `PATCH /programs/:id/reference/:itemId` (`value`, `retired`) and `DELETE /programs/:id/reference/:itemId`.
+
+## Venues
+
+A venue is one record (`venues`). Its windows are records of their own (`venue_windows`, see [VENUE_PLANS.md](VENUE_PLANS.md#venue-details-and-windows)). The shared rules live in `packages/domain/src/venues.ts`.
+
+| Field | Kind | Notes |
+|---|---|---|
+| Code | Typed by you | Required, at most 32 characters, different from every other venue in the program ignoring capitals and end spaces. Can be changed: lines, plans and windows link to the venue by its hidden id |
+| Name | Typed by you | Required, at most 200 characters, different from every other venue the same way |
+| Kind | System list | **Venue** or **Program-wide**. A program has one Program-wide venue at most; it holds the lines that belong to no single venue. The app creates it the first time such a line is added, and its code and name can be changed |
+| Venue Owner, Install Manager | Links to team members | Picked from the program team |
+| Cluster | Link to the Clusters list | Picked on the venue's page. A retired cluster stays on the venues that have it; a cluster can be deleted only while no venue has it |
+| Plan status | System list | Draft, Submitted, Signed off, checked by the database |
+| Status | Active or Retired | See below |
+
+- **Paste several.** Program setup › Venues › Paste several takes one venue per line: code, name and, optionally, cluster (tab or comma between them, so a block copied from a spreadsheet works). Every line is checked and shown before anything is added: a code or name that is taken or repeated in the paste, a field that is too long, or a cluster that is not in the Clusters list stops the whole paste. Owners, details and windows are added afterwards on each venue.
+- **Remove or retire.** A venue can be removed only while it has no forecast lines. One with lines is **retired** instead: it keeps its lines, plan and history and its lines stay in the forecast, it is not offered for new lines or for moving a line to it, and the Venue plans list leaves it out unless **Show retired** is ticked. Restoring brings it back. The Program-wide venue cannot be retired.
+- **Team.** A person cannot be taken off the program team while a venue names them as Venue Owner or Install Manager. The refusal lists the venues; give those venues someone else first. Taking away one of several roles is not affected.
+- **Never copied.** Venues are not copied into a new program.
+- **Audit.** One entry per venue added, changed, retired, restored or removed, and one per window added, changed or removed.
+
+API: `GET/POST /programs/:id/venues`, `POST /programs/:id/venues/paste` (`{ venues: [{ code, name, cluster }] }` with the cluster by name, all or nothing), `PATCH/DELETE /programs/:id/venues/:venueId`, `POST /programs/:id/venues/:venueId/retire` (`{ retired, version }`).
 
 ## Assumptions
 

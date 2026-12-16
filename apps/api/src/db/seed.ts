@@ -1,7 +1,6 @@
 // Loads fictional demo data for local development: users for every starter role, one
 // program, venues, reference lists, rate cards and forecast lines. Safe to run twice.
 
-import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { eq } from 'drizzle-orm';
 import { STARTER_BANDS, STARTER_ROLES, type BandLists } from '@rolling-forecast/domain';
@@ -12,7 +11,7 @@ import { loadForecastData } from '../forecast/lines-data.js';
 import { loadRiskData } from '../forecast/risks-data.js';
 import { loadRateData } from '../rates/book.js';
 import { createDb, type Db } from './client.js';
-import { programMembers, programs, referenceItems, users, venues } from './schema.js';
+import { programMembers, programs, referenceItems, users, venueWindows, venues } from './schema.js';
 
 export async function seedDemo(db: Db, file = new URL('../../seed/demo.json', import.meta.url)) {
   const data = JSON.parse(readFileSync(file, 'utf8'));
@@ -40,12 +39,27 @@ export async function seedDemo(db: Db, file = new URL('../../seed/demo.json', im
   const roles = await seedRoles(db, program!.id, ids.admin ?? null);
   await seedShifts(db, program!.id, ids.admin ?? null);
   for (const m of data.members) await db.insert(programMembers).values({ programId: program!.id, userId: ids[m.user]!, roleId: roles.find((r) => r.name === m.role)!.id });
+  // Lists first: a venue links to its cluster, and a window to its phase.
+  const listId = new Map<string, string>();
+  for (const [list, values] of Object.entries(data.reference as Record<string, string[]>)) {
+    let i = 0;
+    for (const value of values) {
+      const [row] = await db.insert(referenceItems).values({ programId: program!.id, list, value, sortOrder: i++ }).returning();
+      listId.set(`${list}:${value.toLowerCase()}`, row!.id);
+    }
+  }
+  const pick = (list: string, value: string | undefined) => {
+    if (!value) return null;
+    const id = listId.get(`${list}:${value.toLowerCase()}`);
+    if (!id) throw new Error(`The demo data names a ${list} that is not in its list: ${value}`);
+    return id;
+  };
   for (const v of data.venues) {
-    await db.insert(venues).values({
+    const [venue] = await db.insert(venues).values({
       programId: program!.id,
       code: v.code,
       name: v.name,
-      cluster: v.cluster ?? '',
+      clusterId: pick('cluster', v.cluster),
       isShared: !!v.isShared,
       ownerId: v.owner ? ids[v.owner] : null,
       installManagerId: v.installManager ? ids[v.installManager] : null,
@@ -58,12 +72,12 @@ export async function seedDemo(db: Db, file = new URL('../../seed/demo.json', im
       contactName: v.contactName ?? '',
       contactPhone: v.contactPhone ?? '',
       contactEmail: v.contactEmail ?? '',
-      windows: ((v.windows ?? []) as { label: string; start: string; end: string }[]).map((w) => ({ id: randomUUID(), ...w })),
-    });
-  }
-  for (const [list, values] of Object.entries(data.reference as Record<string, string[]>)) {
-    let i = 0;
-    for (const value of values) await db.insert(referenceItems).values({ programId: program!.id, list, value, sortOrder: i++ });
+    }).returning();
+    // A window names its phase, or has none and is information only.
+    let order = 0;
+    for (const w of (v.windows ?? []) as { label: string; phase?: string; start: string; end: string }[]) {
+      await db.insert(venueWindows).values({ programId: program!.id, venueId: venue!.id, label: w.label, phaseId: pick('phase', w.phase), start: w.start, end: w.end, sortOrder: order++ });
+    }
   }
   if (data.rates) await loadRateData(db, program!.id, ids.admin ?? null, data.rates, 'Demo rate cards');
   if (data.forecast) await loadForecastData(db, program!.id, ids.admin ?? null, data.forecast);
