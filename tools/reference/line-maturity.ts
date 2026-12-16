@@ -3,7 +3,7 @@
 // (docs/CALCULATIONS.md, "Line maturity").
 //
 // Usage, from the repository root, after extract.py:
-//   pnpm --filter @rolling-forecast/api exec tsx ../../tools/reference/line-maturity.ts test-data/reference/<case> [...]
+//   pnpm --filter @rolling-forecast/api exec tsx ../../tools/reference/line-maturity.ts ../../test-data/reference/<case> [...]
 //
 // input.json is converted (see `convert`): quantity rows lose their own tier,
 // each line gets one, a Fixed line's contract becomes its amount, and client

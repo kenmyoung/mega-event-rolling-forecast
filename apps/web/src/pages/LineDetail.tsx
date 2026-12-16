@@ -43,7 +43,8 @@ export function LineDetailPage() {
   const [picked, setPicked] = useState<string | null>(null);
   const line = q.data;
 
-  const tiers = program?.bands.quantity ?? [];
+  // A line is never wholly at Actual: invoiced revenue is taken out of its tier, so the grid has no Actual row.
+  const tiers = (program?.bands.quantity ?? []).filter((t) => t.tier !== 'Actual');
   const statuses = program?.bands.clientRate ?? [];
   const rows = line?.rows ?? [];
   const grid = useMemo(() => {

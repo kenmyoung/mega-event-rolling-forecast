@@ -74,7 +74,7 @@ export function MaturityCard({ line, programId, currency }: { line: LineDetail; 
               .
             </>
           )}
-          {line.tier === 'Allowance' && line.readyProblem && line.steps.length === 0 ? ` ${line.readyProblem}` : ''}
+          {line.tier === 'Allowance' && line.readyProblem && (line.model === 'Fixed' ? (line.amount ?? 0) > 0 : line.rows.length > 0) ? ` ${line.readyProblem}` : ''}
         </p>
         {asking ? (
           <div className="actions" role="group" aria-label="Confirm">

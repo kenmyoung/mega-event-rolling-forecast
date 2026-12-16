@@ -52,13 +52,12 @@ Tiers say how firm a figure is. They are system lists: the names and their order
 
 | List | Tiers, least firm first | Starter low / high % | Used by |
 | --- | --- | --- | --- |
-| Quantity | Allowance, Estimate, Submitted, Approved, Actual | −30/+25, −15/+15, −10/+10, −5/+5, 0/0 | Quantity rows, team positions |
+| Quantity | Allowance, Estimate, Submitted, Approved, Actual | −30/+25, −15/+15, −10/+10, −5/+5, 0/0 | Forecast lines (a line's rows are at its tier; a Fixed line's amount is ranged by it), team positions |
 | Client rate | Draft, Submitted, Agreed | −10/0, −5/0, 0/0 | Client rates |
 | Supplier rate | Estimated, Quoted, Signed | −10/+25, −5/+10, 0/+2 | Supplier cost basis, expense rows |
 | Cost commitment | Margin assumption, PO issued, Invoiced | −15/+30, −2/+5, 0/0 | Cost outside the rate cards |
-| Revenue commitment | Assumption, Budget approved, Fixed contract | −30/+25, −15/+15, −5/+5 | Lump-sum revenue, until every line uses the quantity tiers (see [CALCULATIONS.md](CALCULATIONS.md#tier-names)) |
 
-Percentages are stored one row per tier in `tier_bands`. The database refuses a tier that is not in its list, and every field that holds a tier (`quantity_rows.tier`, `team_positions.tier`, `client_rates.agreement`, `expense_rows.basis`) refuses any other value, as does `programs.stage` (Pursuit, Awarded, Contracted). A supplier quote's own state (Quoted, Signed, Expired) is not a tier list: Expired quotes are simply ignored when the cost basis is worked out.
+Percentages are stored one row per tier in `tier_bands`. The database refuses a tier that is not in its list, and every field that holds a tier (`forecast_lines.tier`, `team_positions.tier`, `client_rates.agreement`, `expense_rows.basis`) refuses any other value, as does `programs.stage` (Pursuit, Awarded, Contracted). A supplier quote's own state (Quoted, Signed, Expired) is not a tier list: Expired quotes are simply ignored when the cost basis is worked out. There is no revenue commitment list any more: every line matures through the quantity tiers (see [VENUE_PLANS.md](VENUE_PLANS.md#line-maturity)). Percentages a program set for it before are kept in `tier_bands` and read by nothing.
 
 ## Lists
 
@@ -168,7 +167,7 @@ Program setup › **Day types** holds three sets of records. Each is the program
 Rules, enforced by the API and the database:
 
 - **Renaming is free**: rates and rows hold the id, so the new name shows everywhere.
-- **Changing what a day type covers, or the holiday list, reprices labor rows.** Saving first shows how many rows in the forecast would change and asks before it goes ahead. If any of them is on a venue plan the client has signed off, the save is refused until that plan is reopened, so a signed-off charge never moves.
+- **Changing what a day type covers, or the holiday list, reprices labor rows.** Saving first shows how many rows in the forecast would change and asks before it goes ahead. If any of them belongs to a line the client has approved, the save is refused until a new plan version, or a revision of the line, is started, so an approved charge never moves.
 - **Removing.** A day type can be removed only while no client rate or supplier quote holds a price for it. Otherwise it is **retired**: it covers no days (they go back to the base price or another day type), its prices are kept, and restoring it brings them back. A shift can be removed only while no labor row is on it and no rate holds a price for it; otherwise it is retired: it is no longer offered for new rows, and rows already on it keep it and its price.
 - **Prices** by day type or shift live on Rate cards, per item and per supplier quote, or come from the importer. A price is accepted only on an item priced as Labor and only for a live day type or shift of the same program. A price already held for a retired one is carried through later versions as it is.
 - A new program starts with no day types and no holidays. Copying **Day types and holidays** from another program takes its day types, holidays and shifts, without the retired ones; their uplifts come across only when assumptions are copied too.
@@ -203,13 +202,15 @@ Lines are added on the Forecast lines page (`lines.manage`), not on Program setu
 | Workstream | Link to the Workstreams list | Required |
 | Revenue category | Link to the Revenue categories list | Required on Rate card and Fixed lines. An Expense line has none; a line that becomes an Expense line gives it up |
 | Expense category | Link to the Expense categories list | Required on Expense lines, optional on the others |
-| Commercial model | System list | Rate card, Fixed or Expense, checked by the database. Changing between Expense and the others is refused while the line has rows |
+| Commercial model | System list | Rate card, Fixed or Expense, checked by the database. It can change only while the line is at Allowance, and a line can become Fixed or Expense only once it has no quantity rows |
+| Tier | System list, moved by steps | Allowance, Estimate, Submitted or Approved. Never typed: it moves with **Mark estimate ready**, and with the venue plan's or the line's own Submit and Approve (see [VENUE_PLANS.md](VENUE_PLANS.md#line-maturity)). An Expense line has none |
+| Amount | Typed by you | Fixed lines only: what is submitted to the client and approved. Until the line leaves Allowance the forecast counts the revenue assumption |
 | Owner | Link to a person | Someone on the program team, or nobody. Starts as whoever adds the line when they are on the team. A person who leaves the team stays shown as the owner, marked as having left; Forecast lines can list those lines |
 | Revenue assumption, Margin assumption | Links to assumptions | Offered by purpose. An Expense line takes no revenue assumption |
 
 - **Paste several.** Forecast lines › Paste several takes one line per row, in the order description, venue code, workstream, commercial model, revenue category, expense category, start month, end month (tab or comma between them). The venue is matched by its code and the workstream and categories by their names, ignoring capitals; an empty commercial model means Rate card; months are `YYYY-MM` and can be left off. Every row is checked and shown before anything is added, and one wrong row holds the whole paste back. At most `LINE_PASTE_MAX` rows at a time. Each new line gets the next code and the person pasting as its owner. There is no paste for quantity rows.
-- **Delete.** A line can be deleted only while no purchase order, supplier invoice, client commitment, risk or contingency drawdown points at it, and, for a line that earns revenue, only while its venue's plan is a draft. The refusal says what holds it.
-- **Move.** A line cannot move to another venue while its labor rows are on a window, or while the plan at its venue or at the venue it would join is submitted or signed off.
+- **Delete.** A line can be deleted only while no purchase order, supplier invoice, client commitment, risk or contingency drawdown points at it, and never while it is Submitted or Approved. The refusal says what holds it.
+- **Move.** A line cannot move to another venue while its labor rows are on a window, or while it is Submitted or Approved.
 
 **Quantity rows** have no type of their own. A row is for one catalog item or one mix, and the item's pricing model gives the row its shape:
 
@@ -221,7 +222,7 @@ Lines are added on the Forecast lines page (`lines.manage`), not on Program setu
 
 - A row can be for an item that is live and has a client price side, or for a live mix. A retired item stays on the rows that have it.
 - A row's item can change only to one with the same pricing model, so the row keeps its shape.
-- A new row's tier starts at Allowance.
+- A row has no tier of its own: it is at its line's tier. Rows on a line still at Allowance are priced and shown but not counted until the estimate is marked ready. A Fixed line takes no quantity rows.
 - A labor row on a window has no phase of its own: it shows its window's. A labor row with no window can pick a phase from the Phases list; taking a row off a window leaves it with that window's phase.
 - An uplift typed on a row is no longer entered. A row that has one from before keeps it until someone clears it, in the row's trace on the line page.
 - A row from before rows were linked whose code matched no item is kept with that code, shows **Not in the catalog** and is not priced until it is given an item of its shape.

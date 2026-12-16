@@ -1,10 +1,10 @@
 # Calculation notes
 
-The engine reproduces the v3 workbook exactly (see `test-data/reference`). Building it surfaced places where the workbook and the requirements document (v0.1) differ, or where the workbook's behaviour is a choice worth confirming before the app relies on it. Each one is listed below, along with what the engine does today.
+The engine started as an exact reproduction of the v3 workbook, and still reproduces it wherever the app has not departed from it on purpose. The one large departure is how a line's revenue matures ([Line maturity](#line-maturity-departs-from-the-v3-workbook)); the reference cases in `test-data/reference` say which of their figures are still the workbook's. Building the engine surfaced places where the workbook and the requirements document (v0.1) differ, or where the workbook's behaviour is a choice worth confirming before the app relies on it. Each one is listed below, along with what the engine does today.
 
 ## Differences from the requirements document
 
-1. **Lump-sum bands missing from the requirements.** The workbook applies bands that the requirements' default-band table leaves out. These are Fixed contract −2% / +2%, Budget approved −10% / +5% and PO issued (open PO cost) −2% / +5%. The requirements say only "Actual, Agreed and Invoiced carry 0%". *Engine: follows the workbook. All bands are program configuration.* → Add these to the requirements' band table.
+1. **Lump-sum bands missing from the requirements.** The workbook applies bands that the requirements' default-band table leaves out. These are Fixed contract −2% / +2%, Budget approved −10% / +5% and PO issued (open PO cost) −2% / +5%. The requirements say only "Actual, Agreed and Invoiced carry 0%". *Engine: PO issued follows the workbook. The two revenue bands (Fixed contract, Budget approved) are no longer read: a line's revenue is ranged by the band of its tier (see Line maturity). All bands are program configuration.* → Add PO issued to the requirements' band table.
 
 2. **"Downside GP %" is risk-adjusted.** The cockpit KPI labelled Downside GP % is the downside *risk-adjusted* GP %. That is downside gross profit, minus open risks at max × probability, minus management reserve, divided by downside revenue. In v3 this shows 4.8%, against 10.0% before risk. *Engine: `kpis.downsideGpPct` follows the workbook; the unadjusted figure is `atCompletion.downside.gpPct`.* → Confirm which one the KPI tile should show, and label it explicitly.
 
@@ -18,12 +18,10 @@ Tiers are system lists in the app: their names and order are fixed, and a progra
 | Client rate | Draft, Submitted, Agreed | Draft was "Proposed", which also named a rate version waiting to be adopted. |
 | Supplier rate | Estimated, Quoted, Signed | Estimated was "Fallback". |
 | Cost commitment | Margin assumption, PO issued, Invoiced | Margin assumption was "Target margin". Invoiced carries 0% and is not read by the engine. |
-| Revenue commitment | Assumption, Budget approved, Fixed contract | Same names. In the workbook these sat in one "lump sum" list with the cost commitment tiers. |
 
-- **Submitted** sits between Estimate and Approved. No workbook row uses it, so it adds a band to the reference inputs and a row of zeros to the reference certainty grids, and changes no figure. In the app a venue plan moves its rows to Submitted when it goes to the client and to Approved on client sign-off; both moves are fixed.
-- **The engine's `lumpSum` bands** are the cost commitment and revenue commitment lists put together, as the workbook has them.
-- **Revenue commitment tiers are on their way out.** Lump-sum revenue (a fixed contract, an approved budget, an assumption) is still ranged by them, exactly as in the workbook. They go when every forecast line matures through the quantity tiers; that change will be recorded here with its reference cases. A new program starts them level with the quantity tiers that replace them (Assumption = Allowance, Budget approved = Estimate, Fixed contract = Approved).
-- **A blank quantity tier cannot be stored.** The workbook lets a row have no tier (item 8 below) and ranges it at 0%. The database only holds listed tiers, so the app can never produce such a row; the engine keeps the rule for inputs that do.
+- **Submitted** sits between Estimate and Approved and is not in the workbook. A line is at Submitted while it is with the client: a venue plan moves its lines there when it goes to the client and to Approved on client sign-off, and a line with no venue plan takes the same two steps itself. Both moves are fixed.
+- **The engine's `lumpSum` bands** are the cost commitment list. The workbook kept its revenue lump-sum tiers (Assumption, Budget approved, Fixed contract) in the same list; those are gone (see Line maturity). A program that set percentages for them before keeps the stored rows, which nothing reads.
+- **A line always has a tier.** The workbook lets a quantity row have no tier and ranges it at 0%. A row no longer has a tier of its own, and a line with a missing or unknown tier is at Allowance.
 
 ## Catalog wording
 
@@ -31,17 +29,17 @@ The item field the v3 workbook calls the fallback margin is shown in the app as 
 
 ## Workbook behaviours to confirm
 
-3. **Revenue basis precedence.** A line's revenue EAC is: the fixed contract (only when its model is Fixed and a contract exists), else rate-card revenue, else the approved budget, else the revenue assumption. A Rate-card line with a signed fixed contract ignores the contract, and a Fixed line with quantities but no contract uses its rate-card revenue.
+3. **Revenue basis precedence.** *Replaced; see Line maturity.* The workbook's rule was: the fixed contract (only when the model is Fixed and a contract exists), else rate-card revenue, else the approved budget, else the revenue assumption.
 
-4. **One check per line.** Line checks stop at the first failure, in this order: no revenue source, no margin source, PO cover above EAC, EAC above budget, bad phasing dates. A line that fails two checks shows only the first. *Proposal for the app: show every failing check.*
+4. **One check per line.** Line checks stop at the first failure. The order is now: no revenue assumption (a line at Allowance), no amount (a Fixed line past Allowance), estimate has no priced quantities (a Rate card line past Allowance), missing margin assumption, PO cover above revenue EAC, bad phasing dates. "EAC above budget" is gone with client budgets. A line that fails two checks shows only the first. *Proposal for the app: show every failing check.*
 
-5. **Certainty grids include rows the forecast rejects.** Quantity rows on an unknown line ID still count in the certainty grids, but in no forecast line. So the grids can total more than rate-card revenue. *Proposal for the app: exclude rejected rows from the grids, and list them in model health instead.*
+5. **Certainty grids hold only rows the forecast counts.** The workbook's grids included quantity rows on an unknown line ID, so they could total more than rate-card revenue. The grids now take counted rows only (see Line maturity), each at its line's tier, so they total rate-card revenue and cost.
 
 6. **Item side "Both" prices like "Sell".** Only "Cost" items (recipe components) are treated differently.
 
 7. **Mix tiers take the weakest component.** A mix row's client-rate status and supplier basis are the lowest of its components. That matches the requirements.
 
-8. **Unknown tiers adjust by 0%.** A row with a missing or unrecognised quantity tier gets no band. It is flagged "Missing quantity tier" and adds no uncertainty to the range.
+8. **Unknown tiers adjust by 0%.** This still holds for a team position, which carries its own tier and is flagged "Missing quantity tier" without one. A quantity row has no tier of its own any more.
 
 9. **Phasing window.** v3 phases 22 months from the phasing start month. Amounts outside the window show as "EAC not phased". *Engine: the window length is a program setting. The engine also returns `phasing.timeline`, the same spread over every month any line touches, which the cockpit chart shows; `phasing` itself still matches v3.*
 
@@ -76,6 +74,26 @@ The weekly headcount is the plan: how many seats a position needs each working d
 - **Revenue split.** Earned (billed days before the as-of date), Firm (filled days from the as-of date) and Unfilled (open seats from their expected start). Gap revenue is what the plan would have earned in gap seat-days.
 
 This departs from the earlier team rule, where every planned seat earned revenue: a planned week before the as-of date with nobody in the seat now earns nothing.
+
+## Line maturity (departs from the v3 workbook)
+
+The workbook gives a line several ways to hold revenue at once: an assumption, quantity rows each with their own tier, an approved client budget, a fixed contract and change orders, with a precedence rule to pick one. The app replaces all of that with one path per line. This is a deliberate change to the calculation, so the reference cases were converted with it (see `test-data/reference/README.md`).
+
+- **One tier per line.** A line is at Allowance, Estimate, Submitted or Approved (`ForecastLine.tier`; a missing or unknown tier is Allowance). A quantity row has no tier: it is at its line's tier. Actual is not a tier a line is put at; it is what the client has been invoiced.
+- **Revenue EAC.** At Allowance the line's revenue is its revenue assumption (basis `Assumption`), whatever rows or amount have been entered so far. Past Allowance a **Fixed** line's revenue is its amount (`ForecastLine.amount`, basis `Amount`) and a **Rate card** line's is its counted quantity rows at client rates (basis `Rate card`). There is no fallback between them: a Rate card line past Allowance with no priced rows has no revenue and is flagged.
+- **Which rows count.** A row counts when its line is known, is a Rate card line, is past Allowance, and the row is not marked `pending`. Rows that do not count are still priced and reported (`uncountedRevenue`, `uncountedCost` on the line), so the screen can show what the estimate would be. Quantity rows on a Fixed line never count.
+- **Revisions.** After approval a change is a revision. The app hands the engine the approved rows as the line's rows and the rows being revised as `pending`, and for a Fixed line the approved amount as `amount`, so the forecast keeps the approved figure until the client approves the revision. The engine itself has no notion of a revision beyond `pending`.
+- **Client records.** The only client record is an invoice. Approved budgets, fixed contracts and change orders are not inputs any more: the client's approval is the line reaching Approved. The fields `budgetApproved`, `fixedContract` and `pendingCOs` are gone from the results.
+- **Revenue by tier.** `revActual` is the invoiced amount, capped at revenue EAC; the rest of the line's revenue is at the line's tier (`revApproved`, `revSubmitted`, `revEstimate` or `revAllowance`). The five sum to revenue EAC. The program totals them as `revenueLadder`, which replaces the workbook's ladder of invoiced, fixed contract, rate card agreed and not agreed, budget approved and assumption. `revRateCard` is the part of the non-invoiced revenue that comes from quantity rows.
+- **Cost.** Unchanged in form: purchase orders first, and the rest of the revenue costed at the margin of the counted rows, or at the margin assumption where the line has none (a line at Allowance, and every Fixed line).
+- **Range.** Invoiced revenue does not move. For a Rate card line past Allowance the rest scales by its rows' downside and upside, where each row takes the quantity band of the line's tier times its own client rate band. For an amount or an assumption the rest takes the quantity band of the line's tier: a Fixed line approved at an amount is ranged by the Approved percentages, and any line at Allowance by the Allowance percentages. The revenue lump-sum bands are not read. Cost ranges are as before.
+- **Certainty grids.** Counted rows only, each in the row of its line's tier.
+- **Checks.** See item 4 above. `health.estimatesNotReady` counts Rate card lines at Allowance that already have quantity rows.
+- **Team lines** are untouched: a team position keeps its own tier and its revenue is split by tier as before.
+
+How the tier moves (who can mark an estimate ready, submit and record approval, and how a venue plan carries its lines) is application behaviour, described in [VENUE_PLANS.md](VENUE_PLANS.md) and [PROGRAM_SETUP.md](PROGRAM_SETUP.md). One known limit: while a revision is open the approved rows are priced at today's rates, since no approved charge is stored; changes that would reprice approved labor rows are refused instead.
+
+**Upgrading.** A Fixed line with a fixed contract takes the contract plus approved change orders as its amount and is Approved. A Rate card line with quantity rows takes its venue plan's state (signed off = Approved, submitted = Submitted, otherwise Estimate); on the program-wide venue, which has no plan, it takes its least firm row's tier, and never less than Estimate, so rows that counted before still count. Every other line is at Allowance on its revenue assumption. That changes the revenue of a line that rested on an approved client budget, and of a Fixed line that had quantity rows and no contract; ranges change where a line's rows were at different tiers.
 
 ## Program stage (not in the v3 workbook)
 
@@ -115,7 +133,7 @@ Labor can price differently on some days (for example weekends and public holida
 - **Labor rows** split their crew-days across day types in proportion to their days (entered, or the assumed spread from the window the row is placed on: the API finds that window by the row's link to it, no longer by comparing the row's phase with window names, and a row placed on no window has no assumed days and prices at the base rate). Revenue and cost are the sum of crew-days × the day type's price. The row's client and cost rate are the averages, so quantity × rate still gives the amount, and `dayMix` lists each day type.
 - **Per-row uplift** is retired once a program has day types: the engine ignores it, and saving day types clears it on existing rows with a note. It is no longer entered anywhere: the engine keeps the field for the reference cases and for rows that had one before, and the app only offers to clear it.
 - **Confidence.** A day price carries the status of the rate it belongs to (client agreement, supplier basis).
-- **Sign-off.** After client sign-off a labor row's days can move only while its client charge (money) stays as approved, since moving a day to a premium day changes the charge with the same crew-days. The same holds for the calendar: a change to day types or holidays that would reprice a billable labor row on a signed-off plan is refused until that plan is reopened.
+- **Approval.** Once the client has approved a line (with its venue plan's sign-off, or on the line itself) a labor row's days can move only while its client charge (money) stays as approved, since moving a day to a premium day changes the charge with the same crew-days. The same holds for the calendar: a change to day types or holidays that would reprice a billable labor row of an approved line is refused until a new plan version, or a revision of the line, is started.
 
 With no day types and no day prices, every crew-day prices at the base rate, so the reference cases are unchanged.
 
@@ -129,7 +147,7 @@ Each catalog item has a pricing model: **Labor** (day-type prices, above), **Ren
 - **Hires.** A row is split into hires. With days by date, each unit is a layer: the first unit is on hire for every day with at least one unit, the second for every day with at least two, and so on (a part unit counts in proportion). Without days by date, each of the row's units is on hire for its days. Each hire is raised to the side's minimum hire.
 - **Cheapest mix.** Each hire is priced at the cheapest combination of the side's periods that covers its length, allowing a longer period to cover a shorter hire when that is cheaper (six days at a week's price). A part day is charged pro rata at the one-day price, or rounded up to a whole day when there is no one-day price. Drop-off and pick-up are added once per unit hired.
 - **Client and supplier separately.** Revenue is the client side. Cost is the supplier quotes' hire cost blended by volume share; items with no quote use the client hire price less the fallback margin; recipe items use the recipe cost per unit-day. The row's quantity is the unit-days charged after the minimum hire, and its client and cost rates are the averages per unit-day, so quantity × rate still gives the amount. The trace (`rental`) lists the periods used on each side.
-- **Sign-off.** After client sign-off a rental row's days can move only while its client charge (money) stays as approved, since the hire periods depend on how long each unit stays.
+- **Approval.** Once the client has approved a line, a rental row's days can move only while its client charge (money) stays as approved, since the hire periods depend on how long each unit stays.
 - **Upgrading.** Existing items become Rental where the unit is `machine-day`, Labor where they are used on labor rows or team positions or have day prices, and Unit otherwise. A rental row's numbers change only where its days by date were entered and a minimum hire applies, because the minimum now applies to each unit's own hire rather than to the row's average days.
 
 ## Precision
