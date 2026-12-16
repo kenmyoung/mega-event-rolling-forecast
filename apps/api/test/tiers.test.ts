@@ -73,8 +73,8 @@ describe('fields that hold a tier', () => {
     const director = await ctx.as('director@example.com');
     const line = (await director('GET', url('/lines'))).json().find((l: any) => l.model !== 'Expense' && l.planStatus !== 'signed_off');
     const item = (await director('GET', url('/catalog'))).json().find((i: any) => i.code === 'PRN-001');
-    expect((await director('POST', url(`/lines/${line.id}/rows`), { discipline: 'print', code: item.code, quantity: 1, tier: 'Design estimate' })).statusCode).toBe(400);
-    const ok = await director('POST', url(`/lines/${line.id}/rows`), { discipline: 'print', code: item.code, quantity: 1, tier: 'Submitted' });
+    expect((await director('POST', url(`/lines/${line.id}/rows`), { itemId: item.id, quantity: 1, tier: 'Design estimate' })).statusCode).toBe(400);
+    const ok = await director('POST', url(`/lines/${line.id}/rows`), { itemId: item.id, quantity: 1, tier: 'Submitted' });
     expect(ok.statusCode).toBe(201);
     await expect(ctx.client.query(`update quantity_rows set tier = 'Design estimate' where id = $1`, [ok.json().id])).rejects.toThrow(/quantity_rows_tier_listed/);
     await expect(ctx.client.query(`update client_rates set agreement = 'Proposed'`)).rejects.toThrow(/client_rates_agreement_listed/);

@@ -85,7 +85,7 @@ describe('day-type rates', () => {
     const now = await settings();
     const [sun, hol, night] = [now.dayType('Sunday'), now.dayType('Public holiday'), now.shift('Overnight')];
     let plan = (await install('GET', url(`/venues/${nar}/plan`))).json();
-    const labor = plan.rows.find((r: any) => r.discipline === 'labor' && r.phase === 'Install');
+    const labor = plan.rows.find((r: any) => r.shape === 'labor' && r.phase === 'Install');
     const catalog = (await director('GET', url('/catalog'))).json();
     const item = catalog.find((i: any) => i.code === labor.code);
     const base = item.clientRate;
@@ -182,7 +182,7 @@ describe('day-type rates', () => {
     const rates = (await director('GET', url('/supplier-rates'))).json();
     const nar = await venueId('NAR');
     const plan = (await director('GET', url(`/venues/${nar}/plan`))).json();
-    const labor = plan.rows.find((r: any) => r.discipline === 'labor' && r.phase === 'Install');
+    const labor = plan.rows.find((r: any) => r.shape === 'labor' && r.phase === 'Install');
     const supplierRate = rates.find((r: any) => r.itemCode === labor.code && r.status !== 'Expired');
     expect(supplierRate).toBeDefined();
     const res = await director('PATCH', url(`/supplier-rates/${supplierRate.id}`), { dayPrices: { [hol]: supplierRate.rate * 2 }, version: supplierRate.version });
@@ -198,10 +198,13 @@ describe('day-type rates', () => {
     const director = await ctx.as('director@example.com');
     const nar = await venueId('NAR');
     const plan = (await director('GET', url(`/venues/${nar}/plan`))).json();
-    const labor = plan.rows.find((r: any) => r.discipline === 'labor' && r.phase !== 'Install');
+    const labor = plan.rows.find((r: any) => r.shape === 'labor' && r.phase !== 'Install');
     const line = (await director('GET', url(`/lines/${labor.lineId}`))).json();
     const lineRow = line.rows.find((r: any) => r.id === labor.id);
-    expect((await director('PATCH', url(`/lines/${labor.lineId}/rows/${labor.id}`), { uplift: 0.2, version: lineRow.version })).statusCode).toBe(200);
+    // The per-row uplift is no longer entered: a row from before can still hold one.
+    expect((await director('PATCH', url(`/lines/${labor.lineId}/rows/${labor.id}`), { uplift: 0.2, version: lineRow.version })).statusCode).toBe(400);
+    await ctx.client.query(`update quantity_rows set uplift = 0.2 where id = $1`, [labor.id]);
+    expect((await director('GET', url(`/lines/${labor.lineId}`))).json().rows.find((r: any) => r.id === labor.id).uplift).toBe(0.2);
     const current = (await director('GET', url('/day-rates'))).json();
     expect((await director('PUT', url('/day-rates'), { dayRates: current.dayRates, version: current.version })).statusCode).toBe(200);
     const cleared = (await director('GET', url(`/lines/${labor.lineId}`))).json().rows.find((r: any) => r.id === labor.id);
@@ -219,7 +222,7 @@ describe('day-type rates', () => {
     expect(blocked.statusCode).toBe(409);
     expect(blocked.json().error).toMatch(/Sunday cannot be removed: \d+ rates hold a price for it\. Retire it instead/);
 
-    const row = async () => (await director('GET', url(`/venues/${nar}/plan`))).json().rows.find((r: any) => r.discipline === 'labor' && r.phase === 'Install');
+    const row = async () => (await director('GET', url(`/venues/${nar}/plan`))).json().rows.find((r: any) => r.shape === 'labor' && r.phase === 'Install');
     const before = (await row()).revenue;
     const retired = { ...cur.dayRates, dayTypes: cur.dayRates.dayTypes.map((d: any) => (d.id === sun ? { ...d, retired: true } : d)) };
     const effect = (await director('POST', url('/day-rates/preview'), { dayRates: retired })).json();
@@ -267,7 +270,7 @@ describe('day-type rates', () => {
 
     // A labor row on a weekday: the Evening price where the card has one.
     const plan = (await director('GET', url(`/venues/${nar}/plan`))).json();
-    const labor = plan.rows.find((r: any) => r.discipline === 'labor' && r.phase === 'Install');
+    const labor = plan.rows.find((r: any) => r.shape === 'labor' && r.phase === 'Install');
     const item = (await director('GET', url('/catalog'))).json().find((i: any) => i.code === labor.code);
     const base = item.clientRate;
     const line = (await director('GET', url(`/lines/${labor.lineId}`))).json();
@@ -292,7 +295,7 @@ describe('day-type rates', () => {
     expect((await save({ ...cur.dayRates, shifts: cur.dayRates.shifts.map((x: any) => (x.id === evening ? { ...x, retired: true } : x)) }, cur.version)).statusCode).toBe(200);
     expect(await revenue()).toBeCloseTo(8 * base * 3, 4);
     // A retired shift is not offered: another row cannot be put on it.
-    const other = (await director('GET', url(`/venues/${nar}/plan`))).json().rows.find((r: any) => r.discipline === 'labor' && r.id !== labor.id);
+    const other = (await director('GET', url(`/venues/${nar}/plan`))).json().rows.find((r: any) => r.shape === 'labor' && r.id !== labor.id);
     const otherRow = (await director('GET', url(`/lines/${other.lineId}`))).json().rows.find((r: any) => r.id === other.id);
     const late = await director('PATCH', url(`/lines/${other.lineId}/rows/${other.id}`), { shiftId: evening, version: otherRow.version });
     expect(late.statusCode).toBe(400);

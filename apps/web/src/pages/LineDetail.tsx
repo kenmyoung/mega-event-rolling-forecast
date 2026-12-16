@@ -1,31 +1,32 @@
 // One forecast line: its totals, a certainty grid (quantity tier × rate
-// status) that filters the rows, and a trace showing where a row's number
-// comes from. Venue roles see client-side figures only.
+// status) that filters the rows, the rows grouped by the pricing model of
+// their items, and a trace showing where a row's number comes from. Venue
+// roles see client-side figures only.
 
 import { Link, useNavigate } from '@tanstack/react-router';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { Fragment, useEffect, useMemo, useState } from 'react';
-import type { LineRow } from '../api';
+import { lineTitle } from '@rolling-forecast/domain';
+import { api, type LineRow } from '../api';
 import { UnsavedScope, useDiscardGuard } from '../components/Unsaved';
 import { useProgram } from '../components/Shell';
 import { ErrorBox, Kpi, Skeletons } from '../components/ui';
 import { AddRowForm, DeleteWithReason, LineForm } from '../components/LineEditing';
 import { ExpenseLineBody } from '../components/ExpenseRows';
-import { QtyInput, ShiftSelect, WindowSelect } from '../components/QtyInput';
+import { ItemSelect, PhaseSelect, QtyInput, ShiftSelect, WindowSelect } from '../components/QtyInput';
+import { lineCategory, ownerText, rowGroups, SHAPE_FIELDS } from '../lines-view';
 import { NOT_PLACED, windowText } from '../row-windows';
 import { dayTypeName, shiftNote } from '../day-types-view';
 import { mixWords } from '../rental-view';
 import { cellColors, cellFirmness } from '../firmness-grid';
 import { money, monthRange, number, pct, rateStatusLabel } from '../format';
-import { useDayRates, useLine, useVenues } from '../queries';
+import { FORECAST_KEYS, useDayRates, useLine, useVenues } from '../queries';
 import { lineRoute } from '../router';
 
-const DISCIPLINE = { print: 'Print', labor: 'Labor', equipment: 'Equipment' } as const;
-
 function quantityText(r: LineRow): string {
-  if (r.discipline === 'labor') return `${number(r.crew ?? 0, 2)} crew × ${number(r.days ?? 0, 2)} days`;
-  if (r.discipline === 'equipment' && r.rental) return `${number(r.units ?? 0, 2)} units × ${number(r.days ?? 0, 2)} days on hire, after the minimum hire`;
-  if (r.discipline === 'equipment') return `${number(r.units ?? 0, 2)} units`;
-  return `${number(r.quantity ?? 0, 2)} ${r.unit}`;
+  if (r.shape === 'labor') return `${number(r.crew ?? 0, 2)} crew × ${number(r.days ?? 0, 2)} days`;
+  if (r.shape === 'rental') return `${number(r.units ?? 0, 2)} units × ${number(r.days ?? 0, 2)} days${r.rental ? ' on hire, after the minimum hire' : ''}`;
+  return `${number(r.quantity ?? 0, 2)} ${r.unit}`.trim();
 }
 
 export function LineDetailPage() {
@@ -55,17 +56,21 @@ export function LineDetailPage() {
   const [mode, setMode] = useState<'view' | 'edit' | 'delete'>('view');
   const [adding, setAdding] = useState(false);
   const [removing, setRemoving] = useState<string | null>(null);
+  // The row whose item is being changed, to another with the same pricing model.
+  const [retargeting, setRetargeting] = useState<string | null>(null);
   const removal = useDiscardGuard();
   useEffect(() => {
     setPicked(null);
     setMode('view');
     setAdding(false);
+    setRetargeting(null);
   }, [lineId]);
 
   if (q.error) return <ErrorBox error={q.error} />;
   if (!line) return <Skeletons />;
 
-  const title = [line.venue, line.workstream, line.category, line.subcategory].filter(Boolean).join(' · ');
+  const category = lineCategory(line);
+  const title = [line.venue, line.workstream, category].filter(Boolean).join(' · ');
   const back = preview ? { preview: true } : {};
   const managesLine = can('lines.manage');
   const locked = line.planStatus === 'signed_off';
@@ -116,12 +121,13 @@ export function LineDetailPage() {
             {line.venue}
           </Link>
           <span aria-hidden="true">/</span>
-          <span>{[line.workstream, line.category, line.subcategory].filter(Boolean).join(' · ')}</span>
+          <span>{[line.workstream, category].filter(Boolean).join(' · ')}</span>
         </nav>
         <div className="page-head">
           <h1 style={{ fontSize: 26 }}>{title}</h1>
           <span className="hint">
-            Line {line.code} · {line.model} model{line.owner ? ` · Owner: ${line.owner}` : ''} · {monthRange(line.startMonth, line.endMonth)}
+            Line {lineTitle(line)} · {line.model} model
+            {line.model !== 'Expense' && line.expenseCategory ? ` · Expense category: ${line.expenseCategory}` : ''} · Owner: {ownerText(line) || 'nobody yet'} · {monthRange(line.startMonth, line.endMonth)}
           </span>
           {managesLine && mode === 'view' && (
             <div className="actions">
@@ -239,10 +245,12 @@ export function LineDetailPage() {
               </div>
               {addRow && <div style={{ padding: '0 20px 16px' }}>{addRow}</div>}
               <div className="table-wrap">
-                <table className="data" style={{ minWidth: 600 }}>
+                <table className="data" style={{ minWidth: 720 }}>
                   <thead>
                     <tr>
-                      <th scope="col">Item</th>
+                      <th scope="col" style={{ minWidth: 200 }}>
+                        Item
+                      </th>
                       {editsRows && <th scope="col">Quantity</th>}
                       <th scope="col" className="r">
                         Billable qty
@@ -266,30 +274,47 @@ export function LineDetailPage() {
                       )}
                     </tr>
                   </thead>
-                  <tbody>
-                    {shown.map((r) => (
+                  {rowGroups(shown).map((g) => (
+                  <tbody key={g.shape}>
+                    <tr className="group">
+                      <th scope="colgroup" colSpan={8}>
+                        {g.label} · {g.rows.length} row{g.rows.length === 1 ? '' : 's'}
+                      </th>
+                    </tr>
+                    {g.rows.map((r) => (
                       <Fragment key={r.id}>
                       <tr className={selected?.id === r.id ? 'selected' : undefined}>
                         <td>
                           <button type="button" onClick={() => setPicked(r.id)} aria-pressed={selected?.id === r.id} style={{ background: 'none', border: 0, padding: 0, textAlign: 'left', color: 'var(--ink)', fontSize: 13, minHeight: 32 }}>
                             <strong style={{ fontWeight: 600 }}>{r.description || r.code}</strong>
                             <span className="sub">
-                              {r.code} · {DISCIPLINE[r.discipline]}
-                              {r.discipline === 'labor' ? ` · ${rowPlace(r)}` : ''}
-                              {shiftNote(dayRates, r.shiftId) ? ` · ${shiftNote(dayRates, r.shiftId)} shift` : ''}
+                              {[r.code, r.itemDiscipline, r.shape === 'labor' ? rowPlace(r) : '', shiftNote(dayRates, r.shiftId) ? `${shiftNote(dayRates, r.shiftId)} shift` : ''].filter(Boolean).join(' · ')}
                             </span>
                           </button>
+                          {!r.inCatalog && (
+                            <span className="chip risk" title="This row’s code matched nothing in the catalog, so it has no price. Give it an item to price it.">
+                              Not in the catalog
+                            </span>
+                          )}
+                          {editsRows &&
+                            (!r.inCatalog || retargeting === r.id ? (
+                              <ItemSelect row={{ ...r, lineId: line.id }} programId={programId} onDone={() => setRetargeting(null)} />
+                            ) : (
+                              <button type="button" className="link-button small" onClick={() => setRetargeting(r.id)}>
+                                Change item
+                              </button>
+                            ))}
                         </td>
                         {editsRows && (
                           <td>
-                            {r.daily && r.discipline !== 'print' ? (
+                            {r.daily && r.shape !== 'quantity' ? (
                               <span style={{ fontSize: 12, color: 'var(--ink-3)' }} title="This row is planned day by day. Change its days on the venue plan.">
                                 {quantityText(r)}
                                 <span className="sub">Planned by day on the venue plan</span>
                               </span>
                             ) : (
                             <div className="qty">
-                              {(r.discipline === 'print' ? (['quantity'] as const) : r.discipline === 'labor' ? (['crew', 'days'] as const) : (['units', 'days'] as const)).map((f, i) => (
+                              {SHAPE_FIELDS[r.shape].map((f, i) => (
                                 <span key={f} style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
                                   {i > 0 && <span aria-hidden="true">×</span>}
                                   <QtyInput row={{ ...r, lineId: line.id }} field={f} label={f === 'quantity' ? r.unit || 'qty' : f} step={1} programId={programId} disabled={false} compact />
@@ -297,8 +322,10 @@ export function LineDetailPage() {
                               ))}
                             </div>
                             )}
-                            {r.discipline === 'labor' && <ShiftSelect row={{ ...r, lineId: line.id }} programId={programId} disabled={line.planStatus === 'signed_off'} />}
-                            {r.discipline === 'labor' && <WindowSelect row={{ ...r, lineId: line.id }} windows={venueWindows} programId={programId} disabled={line.planStatus === 'signed_off'} />}
+                            {r.shape === 'labor' && <ShiftSelect row={{ ...r, lineId: line.id }} programId={programId} disabled={line.planStatus === 'signed_off'} />}
+                            {/* With no window the phase has its own picker just below, so the window picker does not repeat it. */}
+                            {r.shape === 'labor' && <WindowSelect row={{ ...r, lineId: line.id, phase: r.windowId ? r.phase : '' }} windows={venueWindows} programId={programId} disabled={line.planStatus === 'signed_off'} />}
+                            {r.shape === 'labor' && !r.windowId && <PhaseSelect row={{ ...r, lineId: line.id }} programId={programId} disabled={line.planStatus === 'signed_off'} />}
                           </td>
                         )}
                         <td className="r">{number(r.billableQuantity, 2)}</td>
@@ -332,12 +359,13 @@ export function LineDetailPage() {
                       </Fragment>
                     ))}
                   </tbody>
+                  ))}
                 </table>
               </div>
             </div>
           </div>
 
-          {selected && <Trace r={selected} currency={cur} seesCosts={seesCosts} bands={program!.bands} programId={programId} />}
+          {selected && <Trace r={selected} currency={cur} seesCosts={seesCosts} bands={program!.bands} programId={programId} lineId={line.id} canEdit={editsRows} />}
         </section>
       )}
       </>
@@ -350,8 +378,14 @@ function Row({ children }: { children: React.ReactNode }) {
   return <>{children}</>;
 }
 
-function Trace({ r, currency, seesCosts, bands, programId }: { r: LineRow; currency: string; seesCosts: boolean; bands: NonNullable<ReturnType<typeof useProgram>['program']>['bands']; programId: string }) {
+function Trace({ r, currency, seesCosts, bands, programId, lineId, canEdit }: { r: LineRow & { version: number }; currency: string; seesCosts: boolean; bands: NonNullable<ReturnType<typeof useProgram>['program']>['bands']; programId: string; lineId: string; canEdit: boolean }) {
   const days = useDayRates(programId);
+  const qc = useQueryClient();
+  // An uplift typed on a row is no longer entered: uplifts come from day types and shifts. One a row still has can only be cleared.
+  const clearUplift = useMutation({
+    mutationFn: () => api(`/programs/${programId}/lines/${lineId}/rows/${r.id}`, { method: 'PATCH', body: { uplift: 0, version: r.version } }),
+    onSuccess: () => Promise.all(FORECAST_KEYS.map((k) => qc.invalidateQueries({ queryKey: [k] }))),
+  });
   const qBand = bands.quantity.find((b) => b.tier === r.tier);
   const rBand = bands.clientRate.find((b) => b.tier === r.clientStatus);
   const band = (b?: { low: number; high: number }) => (b ? `${pct(b.low, 0, { sign: true })} / ${pct(b.high, 0, { sign: true })}` : 'no band');
@@ -374,9 +408,18 @@ function Trace({ r, currency, seesCosts, bands, programId }: { r: LineRow; curre
             </strong>
             <br />
             <span className="muted">
-              Tier {r.tier} (band {band(qBand)}){r.discipline === 'labor' && r.billable === false ? ' · not billable' : ''}
-              {r.discipline === 'labor' && r.uplift ? ` · uplift ${pct(r.uplift, 0)}` : ''}
+              Tier {r.tier} (band {band(qBand)}){r.shape === 'labor' && r.billable === false ? ' · not billable' : ''}
+              {r.shape === 'labor' && r.uplift ? ` · uplift ${pct(r.uplift, 0)} typed on this row earlier` : ''}
             </span>
+            {r.shape === 'labor' && !!r.uplift && canEdit && (
+              <>
+                <br />
+                <button type="button" className="link-button small" disabled={clearUplift.isPending} onClick={() => clearUplift.mutate()} title="Uplifts now come from day types and shifts. Clearing this one reprices the row without it.">
+                  Clear the uplift
+                </button>
+                {clearUplift.error ? <ErrorBox error={clearUplift.error} /> : null}
+              </>
+            )}
           </div>
         </li>
         <li>

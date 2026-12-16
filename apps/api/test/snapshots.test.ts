@@ -42,7 +42,7 @@ describe('snapshots', () => {
     const director = await ctx.as('director@example.com');
     const lines = (await director('GET', url('/lines'))).json();
     const l2 = lines.find((l: any) => l.code === 'L-002');
-    const row = (await director('GET', url(`/lines/${l2.id}`))).json().rows.find((r: any) => r.discipline === 'labor');
+    const row = (await director('GET', url(`/lines/${l2.id}`))).json().rows.find((r: any) => r.shape === 'labor');
     expect((await director('PATCH', url(`/lines/${l2.id}/rows/${row.id}`), { crew: row.crew + 3, version: row.version })).statusCode).toBe(200);
 
     const live = (await director('GET', url('/cockpit'))).json();

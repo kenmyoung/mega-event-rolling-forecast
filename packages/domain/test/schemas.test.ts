@@ -42,8 +42,8 @@ describe('tiers', () => {
     expect(Object.keys(e.lumpSum).sort()).toEqual(['Assumption', 'Budget approved', 'Fixed contract', 'Invoiced', 'Margin assumption', 'PO issued']);
   });
   it('are the only values a quantity row can carry', () => {
-    expect(quantityRowSchema.parse({ discipline: 'print', code: 'X', quantity: 1, tier: 'Submitted' }).tier).toBe('Submitted');
-    expect(() => quantityRowSchema.parse({ discipline: 'print', code: 'X', quantity: 1, tier: 'Roughly' })).toThrow();
+    expect(quantityRowSchema.parse({ itemId: '00000000-0000-4000-8000-000000000001', quantity: 1, tier: 'Submitted' }).tier).toBe('Submitted');
+    expect(() => quantityRowSchema.parse({ itemId: '00000000-0000-4000-8000-000000000001', quantity: 1, tier: 'Roughly' })).toThrow();
   });
 });
 

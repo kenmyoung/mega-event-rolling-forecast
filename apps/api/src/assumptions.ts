@@ -3,10 +3,11 @@
 // uses an assumption, the check a field makes before it picks one, the keys
 // the app hands out, and loading or copying assumptions into a program.
 //
-// A field that picks an assumption still stores its key as text until the
-// pass that owns the field turns it into a link. Keys never change, so the
-// text stays right; these checks keep it pointing at a live assumption with
-// the purpose the field takes.
+// A forecast line, a cost row, a catalog item, a day type and a shift link to
+// the assumptions they pick. The team plan's fields still store a key as text
+// until their pass turns them into links. Keys never change, so the text stays
+// right; these checks keep every pick pointing at a live assumption with the
+// purpose the field takes.
 
 import { and, eq, inArray, isNull } from 'drizzle-orm';
 import {
@@ -40,18 +41,20 @@ export async function upliftKeys(db: Db, programId: string): Promise<string[]> {
 
 /** What uses each assumption, by the field that picks it. */
 export async function assumptionUsage(db: Db, programId: string): Promise<(key: string) => AssumptionUseCounts> {
-  const [lineRefs, itemRefs, positionRefs, ruleRefs, costRefs, uplifts] = await Promise.all([
-    db.select({ rev: forecastLines.revenueAssumptionKey, margin: forecastLines.marginAssumptionKey }).from(forecastLines).where(and(eq(forecastLines.programId, programId), isNull(forecastLines.deletedAt))),
-    // An item links to its estimated cost margin: the key comes from the assumption it points at.
+  const [lineRefs, itemRefs, positionRefs, ruleRefs, costRefs, uplifts, defs] = await Promise.all([
+    // Lines, items and cost rows link to their assumptions: the key comes from the assumption each points at.
+    db.select({ rev: forecastLines.revenueAssumptionId, margin: forecastLines.marginAssumptionId }).from(forecastLines).where(and(eq(forecastLines.programId, programId), isNull(forecastLines.deletedAt))),
     db.select({ key: assumptionDefs.key }).from(catalogItems).innerJoin(assumptionDefs, eq(assumptionDefs.id, catalogItems.estimatedMarginId)).where(and(eq(catalogItems.programId, programId), isNull(catalogItems.deletedAt))),
     db.select({ benefits: teamPositions.benefitsAssumptionKey, bonus: teamPositions.bonusAssumptionKey }).from(teamPositions).where(and(eq(teamPositions.programId, programId), isNull(teamPositions.deletedAt))),
     db.select({ key: teamOneTimeRules.assumptionKey, basis: teamOneTimeRules.basis }).from(teamOneTimeRules).where(and(eq(teamOneTimeRules.programId, programId), isNull(teamOneTimeRules.deletedAt))),
-    db.select({ key: expenseRows.unitCostAssumptionKey }).from(expenseRows).where(and(eq(expenseRows.programId, programId), isNull(expenseRows.deletedAt))),
+    db.select({ key: assumptionDefs.key }).from(expenseRows).innerJoin(assumptionDefs, eq(assumptionDefs.id, expenseRows.unitCostAssumptionId)).where(and(eq(expenseRows.programId, programId), isNull(expenseRows.deletedAt))),
     upliftKeys(db, programId),
+    db.select({ id: assumptionDefs.id, key: assumptionDefs.key }).from(assumptionDefs).where(eq(assumptionDefs.programId, programId)),
   ]);
+  const idOf = new Map(defs.map((d) => [d.key, d.id]));
   return (key) => ({
-    lineRevenue: lineRefs.filter((l) => l.rev === key).length,
-    lineMargin: lineRefs.filter((l) => l.margin === key).length,
+    lineRevenue: lineRefs.filter((l) => l.rev && l.rev === idOf.get(key)).length,
+    lineMargin: lineRefs.filter((l) => l.margin && l.margin === idOf.get(key)).length,
     fallbackMargin: itemRefs.filter((i) => i.key === key).length,
     uplift: uplifts.filter((k) => k === key).length,
     teamRate: positionRefs.filter((p) => p.benefits === key || p.bonus === key).length,

@@ -2,7 +2,8 @@
 // (budget approvals, contracts, change orders) and supplier POs with their
 // invoices. Files of them go through Imports. Editing needs commitments.manage.
 
-import { COMMITMENT_TYPES, PO_STATUSES } from '@rolling-forecast/domain';
+import { COMMITMENT_TYPES, lineTitle, PO_STATUSES } from '@rolling-forecast/domain';
+import { lineCategory } from '../lines-view';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate } from '@tanstack/react-router';
 import { Fragment, useId, useState, type ReactNode } from 'react';
@@ -46,7 +47,7 @@ function LineSelect({ id, lines, value, onChange, allowAll }: { id?: string; lin
       <option value="">{allowAll ? 'All lines' : 'Choose…'}</option>
       {lines.map((l) => (
         <option key={l.id} value={l.id}>
-          {l.code} · {l.venue} · {[l.workstream, l.category, l.subcategory].filter(Boolean).join(' / ')}
+          {lineTitle(l)} · {l.venue} · {[l.workstream, lineCategory(l)].filter(Boolean).join(' / ')}
         </option>
       ))}
     </select>

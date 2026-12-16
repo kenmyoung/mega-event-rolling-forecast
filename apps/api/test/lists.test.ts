@@ -48,8 +48,12 @@ describe('the lists', () => {
     expect(ws.find((r) => r.value === 'Look')).toMatchObject({ uses: 3, usedBy: '3 forecast lines' });
     expect(ws.find((r) => r.value === 'Signage')).toMatchObject({ uses: 1, usedBy: '1 forecast line' });
     expect(ws.find((r) => r.value === 'Wayfinding')).toMatchObject({ uses: 0, usedBy: '' });
-    // A phase is used by labor rows and by the venue windows tied to it.
-    expect(await named(send, 'phase', 'Install')).toMatchObject({ uses: 3, usedBy: '2 labor rows and 1 venue window' });
+    expect(await named(send, 'revenue_category', 'Production')).toMatchObject({ uses: 3, usedBy: '3 forecast lines' });
+    expect(await named(send, 'expense_category', 'Materials')).toMatchObject({ uses: 0, usedBy: '' });
+    // A phase is used by the venue windows tied to it and by the labor rows that hold it themselves.
+    // A row placed on a window has no phase of its own, so the two Install rows count through their window.
+    expect(await named(send, 'phase', 'Install')).toMatchObject({ uses: 1, usedBy: '1 venue window' });
+    expect(await named(send, 'phase', 'Travel / standby')).toMatchObject({ uses: 1, usedBy: '1 labor row' });
     expect(await named(send, 'unit', 'm²')).toMatchObject({ usedBy: '5 catalog items and 1 mix profile' });
     expect(await named(send, 'discipline', 'Print')).toMatchObject({ usedBy: '5 catalog items' });
     expect(await named(send, 'cluster', 'North')).toMatchObject({ usedBy: '1 venue' });
@@ -115,11 +119,18 @@ describe('renaming', () => {
     expect((await send('GET', url('/cockpit'))).statusCode).toBe(200);
   });
 
-  it('carries a phase to labor rows and to the windows tied to it, and a unit to items and mixes', async () => {
+  it('shows a renamed phase on labor rows and on the windows tied to it, and a unit on items and mixes', async () => {
     const send = await director();
     const install = await named(send, 'phase', 'Install');
     expect((await send('PATCH', url(`/reference/${install.id}`), { value: 'Build', version: install.version })).statusCode).toBe(200);
-    expect(await named(send, 'phase', 'Build')).toMatchObject({ usedBy: '2 labor rows and 1 venue window' });
+    expect(await named(send, 'phase', 'Build')).toMatchObject({ usedBy: '1 venue window' });
+    // The rows on that window show its phase under the new name, and a row with a phase of its own reads its link.
+    const l2 = ((await send('GET', url('/lines'))).json() as { id: string; code: string }[]).find((l) => l.code === 'L-002')!;
+    const rows = (await send('GET', url(`/lines/${l2.id}`))).json().rows as { shape: string; phase: string }[];
+    expect(rows.filter((r) => r.shape === 'labor').map((r) => r.phase)).toEqual(['Build', 'Build', 'Travel / standby']);
+    const standby = await named(send, 'phase', 'Travel / standby');
+    expect((await send('PATCH', url(`/reference/${standby.id}`), { value: 'Standby', version: standby.version })).statusCode).toBe(200);
+    expect(((await send('GET', url(`/lines/${l2.id}`))).json().rows as { phase: string }[]).map((r) => r.phase)).toContain('Standby');
     // A window keeps its own name; its phase is a link, so it reads the new name at once.
     const venues = (await send('GET', url('/venues'))).json() as { windows: { label: string; phase: string }[] }[];
     expect(venues.flatMap((v) => v.windows.map((w) => [w.label, w.phase]))).toEqual([['Exclusive use', ''], ['Install', 'Build'], ['Event', ''], ['Rehearsals', ''], ['Transition', ''], ['Derig', 'Derig']]);
@@ -169,14 +180,15 @@ describe('deleting and retiring', () => {
     expect(retired.json()).toMatchObject({ value: 'Signage', retired: true });
     expect(await named(send, 'workstream', 'Signage')).toMatchObject({ retired: true, uses: 1 });
 
-    const lines = (await send('GET', url('/lines'))).json() as { id: string; code: string; venueId: string; workstream: string; version: number }[];
+    const lines = (await send('GET', url('/lines'))).json() as { id: string; code: string; venueId: string; workstream: string; workstreamId: string; revenueCategoryId: string; version: number }[];
     const l4 = lines.find((l) => l.code === 'L-004')!;
     expect(l4.workstream).toBe('Signage');
     // The line that has it can still be saved with it.
-    const saved = await send('PATCH', url(`/lines/${l4.id}`), { workstream: 'Signage', note: 'Still on a retired workstream', version: l4.version });
+    const saved = await send('PATCH', url(`/lines/${l4.id}`), { workstreamId: l4.workstreamId, note: 'Still on a retired workstream', version: l4.version });
     expect(saved.statusCode, saved.body).toBe(200);
     // A new line can't pick it.
-    const fresh = await send('POST', url('/lines'), { code: 'L-RET', venueId: l4.venueId, workstream: 'Signage', category: 'Production' });
+    const pick = { venueId: l4.venueId, workstreamId: l4.workstreamId, revenueCategoryId: l4.revenueCategoryId };
+    const fresh = await send('POST', url('/lines'), pick);
     expect(fresh.statusCode).toBe(400);
     expect(fresh.json().error).toMatch(/'Signage' is retired in the Workstreams list/);
     // Adding the name again points to the retired value instead of making a second one.
@@ -185,19 +197,25 @@ describe('deleting and retiring', () => {
 
     const again = await named(send, 'workstream', 'Signage');
     expect((await send('PATCH', url(`/reference/${again.id}`), { retired: false, version: again.version })).json()).toMatchObject({ retired: false });
-    expect((await send('POST', url('/lines'), { code: 'L-RET', venueId: l4.venueId, workstream: 'Signage', category: 'Production' })).statusCode).toBe(201);
+    expect((await send('POST', url('/lines'), pick)).statusCode).toBe(201);
   });
 
-  it('checks a line against the Revenue categories, and no longer against subcategories', async () => {
+  it('links a line to its Revenue category, and holds a value a line links to', async () => {
     const send = await director();
     const venueId = ((await send('GET', url('/lines'))).json() as { venueId: string }[])[0]!.venueId;
-    const base = { code: 'L-CAT', venueId, workstream: 'Wayfinding' };
-    const bad = await send('POST', url('/lines'), { ...base, category: 'Fireworks' });
-    expect(bad.statusCode).toBe(400);
-    expect(bad.json().error).toBe(`'Fireworks' is not in the Revenue categories list`);
+    const base = { venueId, workstreamId: await ctx.listId('workstream', 'Wayfinding') };
     // An expense category is not a revenue category.
-    expect((await send('POST', url('/lines'), { ...base, category: 'Materials' })).statusCode).toBe(400);
-    expect((await send('POST', url('/lines'), { ...base, category: 'installation', subcategory: 'Anything at all' })).statusCode).toBe(201);
+    const bad = await send('POST', url('/lines'), { ...base, revenueCategoryId: await ctx.listId('expense_category', 'Materials') });
+    expect(bad.statusCode).toBe(400);
+    expect(bad.json().error).toBe('That value is not in the Revenue categories list');
+    const logistics = await named(send, 'revenue_category', 'Logistics');
+    expect((await send('POST', url('/lines'), { ...base, revenueCategoryId: logistics.id })).statusCode).toBe(201);
+    // The value cannot be deleted while a line links to it: it is retired instead.
+    const held = await send('DELETE', url(`/reference/${logistics.id}`), { reason: 'Not used', version: logistics.version });
+    expect(held.statusCode).toBe(409);
+    expect(held.json().error).toMatch(/1 forecast line/);
+    // The database holds the link too.
+    await expect(ctx.client.query(`delete from reference_items where id = $1`, [logistics.id])).rejects.toThrow(/forecast_lines_revenue_category_id_reference_items_id_fk/);
   });
 });
 

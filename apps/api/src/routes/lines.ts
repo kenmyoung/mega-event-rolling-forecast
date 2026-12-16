@@ -3,7 +3,7 @@
 // Venue roles see and edit only their assigned venues' lines, at client rates:
 // their serializers have no cost, margin or supplier fields (NFR-01, NFR-02).
 
-import { and, eq, inArray, isNull, or, sql } from 'drizzle-orm';
+import { and, eq, isNull, or, sql } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import {
   can,
@@ -12,29 +12,32 @@ import {
   expenseRowUpdateSchema,
   isVenueScoped,
   lineCreateSchema,
+  linePasteSchema,
+  lineProblem,
   lineUpdateSchema,
-  listKey,
+  parsePastedLines,
   quantityRowSchema,
   quantityRowUpdateSchema,
-  type Daily,
+  ROW_SHAPE_LABELS,
   type Principal,
+  type RowShape,
   venueKey,
 } from '@rolling-forecast/domain';
 import { calculateProgram, type LineResult, type PricedRow } from '@rolling-forecast/engine';
-import { checkAssumptionPick, checkAssumptionPicks } from '../assumptions.js';
+import { checkAssumptionPick, checkAssumptionPicks, teamMemberIds } from '../assumptions.js';
 import { pickShift } from '../rates/day-rates.js';
-import { readItems, readMixes } from '../rates/catalog.js';
+import { assumptionIdFor, checkListPick } from '../rates/catalog.js';
 import { audit, businessFields } from '../audit.js';
 import { principalFor } from '../auth.js';
 import type { Db } from '../db/client.js';
-import { catalogItems, expenseRows, forecastLines, mixProfiles, quantityRows, referenceItems, venueWindows, venues } from '../db/schema.js';
+import { clientCommitments, contingencyDrawdowns, expenseRows, forecastLines, purchaseOrders, quantityRows, referenceItems, risks, supplierInvoices, venueWindows, venues } from '../db/schema.js';
 import { loadProgramInput } from '../forecast/input.js';
-import { readForecastData } from '../forecast/lines-data.js';
+import { ENGINE_ROW_ORDER, readForecastData } from '../forecast/lines-data.js';
+import { expenseRowFields, lineRecord, nextLineCodes, pickRowTarget, readCostRows, readLines, readRow, readRows, rowFields, rowRecord, type LineView } from '../forecast/line-records.js';
 import { conflict, forbidden, HttpError, notFound } from '../http.js';
+import { describeUse, type Usage } from '../lists.js';
 
-type LineRow = typeof forecastLines.$inferSelect;
-type QtyRow = typeof quantityRows.$inferSelect;
-type CostRow = typeof expenseRows.$inferSelect;
+export { expenseRowFields, rowFields };
 
 const badRequest = (msg: string) => new HttpError(400, msg);
 const stale = (what: string) => conflict(`This ${what} was changed by someone else. Reload and try again.`);
@@ -49,10 +52,14 @@ export async function venueScope(db: Db, who: Principal, programId: string): Pro
   return new Set(rows.map((r) => r.id));
 }
 
-function lineFields(l: LineRow, venueName: string) {
+function lineFields(l: LineView, venueName: string) {
   return {
-    id: l.id, code: l.code, venueId: l.venueId, venue: venueName, workstream: l.workstream, category: l.category, subcategory: l.subcategory,
-    owner: l.owner, startMonth: l.startMonth, endMonth: l.endMonth, model: l.model, note: l.note, version: l.version,
+    id: l.id, code: l.code, description: l.description, venueId: l.venueId, venue: venueName,
+    workstreamId: l.workstreamId, workstream: l.workstream,
+    revenueCategoryId: l.revenueCategoryId, revenueCategory: l.revenueCategory, expenseCategoryId: l.expenseCategoryId, expenseCategory: l.expenseCategory,
+    // The owner's name stays on the line after they leave the team; ownerLeft says so.
+    ownerId: l.ownerId, owner: l.owner, ownerLeft: !!l.ownerId && !l.ownerOnTeam,
+    startMonth: l.startMonth, endMonth: l.endMonth, model: l.model, note: l.note, version: l.version,
   };
 }
 
@@ -68,7 +75,7 @@ function clientFigures(r: LineResult | undefined) {
   };
 }
 
-function costFigures(l: LineRow, r: LineResult | undefined) {
+function costFigures(l: LineView, r: LineResult | undefined) {
   return {
     ...clientFigures(r),
     revenueAssumptionKey: l.revenueAssumptionKey,
@@ -93,14 +100,6 @@ function costFigures(l: LineRow, r: LineResult | undefined) {
     gpPct: r?.gpPct ?? 0,
     check: r?.check ?? 'OK',
   };
-}
-
-export function rowFields(q: QtyRow) {
-  const base = { id: q.id, discipline: q.discipline, code: q.code, tier: q.tier, note: q.note, version: q.version };
-  if (q.discipline === 'print') return { ...base, quantity: Number(q.quantity) };
-  const daily = (q.daily as Daily | null) ?? null;
-  if (q.discipline === 'labor') return { ...base, crew: Number(q.count), days: Number(q.days), phase: q.phase, windowId: q.windowId, billable: q.billable, uplift: Number(q.uplift), shiftId: q.shiftId, daily };
-  return { ...base, units: Number(q.count), days: Number(q.days), daily };
 }
 
 export const clientRow = (p: PricedRow | undefined) => ({
@@ -131,26 +130,13 @@ const costRow = (p: PricedRow | undefined) => ({
 export async function priced(db: Db, programId: string, set: 'active' | 'preview') {
   const [input, stored] = await Promise.all([loadProgramInput(db, programId, set), readForecastData(db, programId)]);
   const result = calculateProgram(input);
-  const ordered = ['print', 'labor', 'equipment'].flatMap((d) => stored.rows.filter((r) => r.discipline === d));
+  // The engine prices plain quantity rows, then labor rows, then rental rows, each in their stored order.
+  const ordered = ENGINE_ROW_ORDER.flatMap((shape) => stored.rows.filter((r) => r.shape === shape));
   const pricedRow = new Map(ordered.map((r, i) => [r.id, result.rows[i]]));
   const lineResult = new Map(result.lines.map((l) => [l.id, l]));
   const venueName = new Map(stored.venues.map((v) => [v.id, v.name]));
   const pricedExpense = new Map(result.expenseRows.map((r) => [r.id, r]));
   return { stored, pricedRow, lineResult, venueName, pricedExpense };
-}
-
-/** Descriptions and units for catalog items and mix profiles, by code. */
-export async function describeCodes(db: Db, programId: string, codes: string[]) {
-  if (!codes.length) return new Map<string, { description: string; unit: string }>();
-  const [items, mixes] = await Promise.all([readItems(db, programId, inArray(catalogItems.code, codes)), readMixes(db, programId, inArray(mixProfiles.code, codes))]);
-  return new Map([...mixes, ...items].map((i) => [i.code, { description: i.description, unit: i.unit }]));
-}
-
-export function expenseRowFields(r: CostRow) {
-  return {
-    id: r.id, description: r.description, quantity: Number(r.quantity), unit: r.unit, unitCost: Number(r.unitCost), unitCostAssumptionKey: r.unitCostAssumptionKey,
-    basis: r.basis, month: r.month, note: r.note, version: r.version,
-  };
 }
 
 /** A signed-off venue plan is frozen: changes need a new plan version. */
@@ -159,9 +145,18 @@ export async function assertPlanOpen(db: Db, venueId: string) {
   if (v?.planStatus === 'signed_off') throw conflict("This venue's plan is signed off by the client. Start a new plan version to change its quantities.");
 }
 
+/** How a plan the client has is described where it holds a line in place. */
+const HELD_PLAN: Record<string, string> = { submitted: 'submitted to the client', signed_off: 'signed off by the client' };
+
+const SHAPE_NEEDS: Record<RowShape, string> = {
+  quantity: 'is priced per unit, so its row takes a quantity',
+  labor: 'is a Labor item, so its row takes a crew and a number of days',
+  rental: 'is a Rental item, so its row takes a number of units and a number of days',
+};
+
 export function lineRoutes(app: FastifyInstance, db: Db) {
   async function requireLine(programId: string, lineId: string, who: Principal) {
-    const [line] = await db.select().from(forecastLines).where(and(eq(forecastLines.id, lineId), eq(forecastLines.programId, programId), isNull(forecastLines.deletedAt)));
+    const [line] = await readLines(db, programId, eq(forecastLines.id, lineId));
     if (!line) throw notFound('Line not found');
     const scope = await venueScope(db, who, programId);
     // Expense lines are cost only: venue roles, who see client rates only, never see them.
@@ -189,17 +184,21 @@ export function lineRoutes(app: FastifyInstance, db: Db) {
     });
   }
 
-  /** A cost row's unit cost can come from a live assumption whose purpose is Unit cost. */
-  const checkExpenseRow = (programId: string, b: { unitCostAssumptionKey?: string }, current?: { unitCostAssumptionKey: string }) =>
-    checkAssumptionPick(db, programId, b.unitCostAssumptionKey, 'expenseUnitCost', current?.unitCostAssumptionKey);
+  /** A cost row's unit cost can come from a live assumption whose purpose is Unit cost, and its unit from the Units list. */
+  async function checkExpenseRow(programId: string, b: { unitCostAssumptionKey?: string; unitId?: string | null }, current?: { unitCostAssumptionKey: string; unitId: string | null }) {
+    await checkAssumptionPick(db, programId, b.unitCostAssumptionKey, 'expenseUnitCost', current?.unitCostAssumptionKey);
+    await checkListPick(db, programId, 'unit', b.unitId, current?.unitId);
+  }
 
-  /** A line's Category picks from the Revenue categories until lines get their two category fields. */
-  const LINE_LISTS = [['workstream', 'workstream', 'Workstreams'], ['category', 'revenue_category', 'Revenue categories']] as const;
-
+  /**
+   * What a line links to. A value the line already has always passes, so a
+   * line keeps a list value, an assumption or a venue that was retired after
+   * it was picked, and an owner who has since left the team.
+   */
   async function checkLineRefs(
     programId: string,
-    body: { venueId?: string; workstream?: string; category?: string; revenueAssumptionKey?: string; marginAssumptionKey?: string },
-    current?: { venueId: string; workstream: string; category: string; revenueAssumptionKey: string; marginAssumptionKey: string },
+    body: { venueId?: string; workstreamId?: string; revenueCategoryId?: string | null; expenseCategoryId?: string | null; ownerId?: string | null; revenueAssumptionKey?: string; marginAssumptionKey?: string },
+    current?: LineView,
   ) {
     // A line's revenue estimate and margin each name a live assumption with that purpose.
     await checkAssumptionPicks(db, programId, [
@@ -212,23 +211,55 @@ export function lineRoutes(app: FastifyInstance, db: Db) {
       // A retired venue keeps the lines it has and takes no new ones.
       if (v.retiredAt && body.venueId !== current?.venueId) throw badRequest(`${v.name} is a retired venue. Restore it on Program setup to put a line there.`);
     }
-    // Values must come from the program's lists, where a list has been set up (PRG-03).
-    // A retired value can stay on a line that already has it, but can't be picked anew.
-    const lists = await db.select().from(referenceItems).where(and(eq(referenceItems.programId, programId), isNull(referenceItems.deletedAt)));
-    for (const [field, list, name] of LINE_LISTS) {
-      const value = body[field];
-      if (!value || (current && listKey(current[field]) === listKey(value))) continue;
-      const values = lists.filter((r) => r.list === list);
-      if (!values.length) continue;
-      const match = values.find((r) => listKey(r.value) === listKey(value));
-      if (!match) throw badRequest(`'${value}' is not in the ${name} list`);
-      if (match.retiredAt) throw badRequest(`'${match.value}' is retired in the ${name} list. Restore it on Program setup to use it on a new line.`);
+    await checkListPick(db, programId, 'workstream', body.workstreamId, current?.workstreamId);
+    await checkListPick(db, programId, 'revenue_category', body.revenueCategoryId, current?.revenueCategoryId);
+    await checkListPick(db, programId, 'expense_category', body.expenseCategoryId, current?.expenseCategoryId);
+    if (body.ownerId && body.ownerId !== current?.ownerId && !(await teamMemberIds(db, programId)).has(body.ownerId)) {
+      throw badRequest("A line's owner is someone on the program's team. Add the person on the Team page first.");
     }
+  }
+
+  /** The person adding a line owns it, when they are on the program's team. */
+  const defaultOwner = async (programId: string, userId: string) => ((await teamMemberIds(db, programId)).has(userId) ? userId : null);
+
+  /** What points at a line and would be left pointing at nothing if it went. */
+  async function lineUsage(lineId: string): Promise<Usage> {
+    const n = sql<number>`count(*)::int`;
+    const [[commitments], [orders], [invoices], [lineRisks], [drawdowns]] = await Promise.all([
+      db.select({ n }).from(clientCommitments).where(and(eq(clientCommitments.lineId, lineId), isNull(clientCommitments.deletedAt))),
+      db.select({ n }).from(purchaseOrders).where(and(eq(purchaseOrders.lineId, lineId), isNull(purchaseOrders.deletedAt))),
+      db
+        .select({ n })
+        .from(supplierInvoices)
+        .innerJoin(purchaseOrders, eq(purchaseOrders.id, supplierInvoices.purchaseOrderId))
+        .where(and(eq(purchaseOrders.lineId, lineId), isNull(purchaseOrders.deletedAt), isNull(supplierInvoices.deletedAt))),
+      db.select({ n }).from(risks).where(and(eq(risks.lineId, lineId), isNull(risks.deletedAt))),
+      db.select({ n }).from(contingencyDrawdowns).where(and(eq(contingencyDrawdowns.lineId, lineId), isNull(contingencyDrawdowns.deletedAt))),
+    ]);
+    const parts = (
+      [
+        [commitments, ['client commitment', 'client commitments']],
+        [orders, ['purchase order', 'purchase orders']],
+        [invoices, ['supplier invoice', 'supplier invoices']],
+        [lineRisks, ['risk', 'risks']],
+        [drawdowns, ['contingency drawdown', 'contingency drawdowns']],
+      ] as const
+    )
+      .filter(([c]) => (c?.n ?? 0) > 0)
+      .map(([c, what]) => ({ what: [...what] as [string, string], n: c!.n }));
+    return { total: parts.reduce((s, p) => s + p.n, 0), parts };
+  }
+
+  /** A venue plan the client has (submitted or signed off) holds its lines: null when the plan is a draft. */
+  async function heldPlan(venueId: string): Promise<{ name: string; state: string } | null> {
+    const [v] = await db.select({ name: venues.name, planStatus: venues.planStatus }).from(venues).where(eq(venues.id, venueId));
+    const state = v ? HELD_PLAN[v.planStatus] : undefined;
+    return v && state ? { name: v.name, state } : null;
   }
 
   /**
    * The window a labor row is placed on: one of its line's venue's windows that has a phase.
-   * The row takes its phase from the window. A window the row is already on stays valid.
+   * The row shows the window's phase and holds none of its own. A window the row is already on stays valid.
    */
   async function pickWindow(programId: string, venueId: string, windowId: string, current?: string | null) {
     const [w] = await db
@@ -238,26 +269,7 @@ export function lineRoutes(app: FastifyInstance, db: Db) {
       .where(and(eq(venueWindows.id, windowId), eq(venueWindows.programId, programId), eq(venueWindows.venueId, venueId), isNull(venueWindows.deletedAt)));
     if (!w) throw badRequest("That window is not one of this line's venue's windows.");
     if (!w.phaseId && windowId !== current) throw badRequest(`The ${w.label} window has no phase, so it is information only. Pick a window that has a phase.`);
-    return { id: w.id, phase: w.phase ?? null };
-  }
-
-  /** A row names a live catalog item (or, for print, a mix) by its code. A retired one stays on the rows that have it and is not picked for others. */
-  async function checkRowCode(programId: string, discipline: string, code: string, current?: string) {
-    if (code === current) return;
-    const retired = (what: string) => badRequest(`${code} is a retired ${what}. Restore it on the Rate cards screen to use it on a new row.`);
-    const [item] = await db.select({ retiredAt: catalogItems.retiredAt }).from(catalogItems).where(and(eq(catalogItems.programId, programId), eq(catalogItems.code, code), isNull(catalogItems.deletedAt)));
-    if (item) {
-      if (item.retiredAt) throw retired('item');
-      return;
-    }
-    if (discipline === 'print') {
-      const [mix] = await db.select({ retiredAt: mixProfiles.retiredAt }).from(mixProfiles).where(and(eq(mixProfiles.programId, programId), eq(mixProfiles.code, code), isNull(mixProfiles.deletedAt)));
-      if (mix) {
-        if (mix.retiredAt) throw retired('mix');
-        return;
-      }
-    }
-    throw badRequest(`${code} is not in the catalog${discipline === 'print' ? ' or the mix profiles' : ''}`);
+    return { id: w.id, phaseId: w.phaseId };
   }
 
   // ------------------------------------------------------------------ lines
@@ -271,7 +283,7 @@ export function lineRoutes(app: FastifyInstance, db: Db) {
     const { stored, lineResult, venueName } = await priced(db, programId, set === 'preview' ? 'preview' : 'active');
     return stored.lines
       .filter((l) => (!scope || (scope.has(l.venueId) && l.model !== 'Expense')) && (!venueId || l.venueId === venueId))
-      .sort((a, b) => a.code.localeCompare(b.code))
+      .sort((a, b) => a.code.localeCompare(b.code, undefined, { numeric: true }))
       .map((l) => ({ ...lineFields(l, venueName.get(l.venueId) ?? ''), ...(seesCosts ? costFigures(l, lineResult.get(l.code)) : clientFigures(lineResult.get(l.code))) }));
   });
 
@@ -285,13 +297,12 @@ export function lineRoutes(app: FastifyInstance, db: Db) {
     const { stored, pricedRow, lineResult, venueName, pricedExpense } = await priced(db, programId, set === 'preview' ? 'preview' : 'active');
     const rows = stored.rows.filter((r) => r.lineId === line.id);
     const costRows = stored.expenseRows.filter((r) => r.lineId === line.id);
-    const described = await describeCodes(db, programId, [...new Set(rows.map((r) => r.code))]);
     const planStatus = stored.venues.find((v) => v.id === line.venueId)?.planStatus ?? 'draft';
     return {
       ...lineFields(line, venueName.get(line.venueId) ?? ''),
       ...(seesCosts ? costFigures(line, lineResult.get(line.code)) : clientFigures(lineResult.get(line.code))),
       planStatus,
-      rows: rows.map((r) => ({ ...rowFields(r), description: described.get(r.code)?.description ?? '', unit: described.get(r.code)?.unit ?? '', ...(seesCosts ? costRow(pricedRow.get(r.id)) : clientRow(pricedRow.get(r.id))) })),
+      rows: rows.map((r) => ({ ...rowFields(r), ...(seesCosts ? costRow(pricedRow.get(r.id)) : clientRow(pricedRow.get(r.id))) })),
       ...(seesCosts
         ? {
             expenseRows: costRows.map((r) => {
@@ -307,11 +318,18 @@ export function lineRoutes(app: FastifyInstance, db: Db) {
     const { programId } = req.params as { programId: string };
     const who = await principalFor(db, req, programId);
     if (!can(who, 'lines.manage')) throw forbidden();
-    const parsed = lineCreateSchema.parse(req.body);
-    const body = { ...parsed, venueId: parsed.venueId ?? (await sharedVenue(programId, who.userId)) };
-    await checkLineRefs(programId, body);
+    const { revenueAssumptionKey, marginAssumptionKey, ownerId, ...fields } = lineCreateSchema.parse(req.body);
+    const venueId = fields.venueId ?? (await sharedVenue(programId, who.userId));
+    await checkLineRefs(programId, { ...fields, venueId, ownerId, revenueAssumptionKey, marginAssumptionKey });
+    const links = {
+      ownerId: ownerId === undefined ? await defaultOwner(programId, who.userId) : ownerId,
+      revenueAssumptionId: await assumptionIdFor(db, programId, revenueAssumptionKey),
+      marginAssumptionId: await assumptionIdFor(db, programId, marginAssumptionKey),
+    };
     const created = await db.transaction(async (tx) => {
-      const [row] = await tx.insert(forecastLines).values({ ...body, programId, createdBy: who.userId, updatedBy: who.userId }).returning();
+      // The app gives the line its code.
+      const [code] = await nextLineCodes(tx as Db, programId, 1);
+      const [row] = await tx.insert(forecastLines).values({ ...fields, ...links, venueId, code: code!, programId, createdBy: who.userId, updatedBy: who.userId }).returning();
       await audit(tx as Db, { programId, actorId: who.userId, entity: 'forecast_line', entityId: row!.id, action: 'create', after: businessFields(row!) });
       return row!;
     });
@@ -319,18 +337,84 @@ export function lineRoutes(app: FastifyInstance, db: Db) {
     return { id: created.id, code: created.code, version: created.version };
   });
 
+  // Several lines at once, each given the next code. Every row must be right, or none is added.
+  app.post('/programs/:programId/lines/paste', async (req, reply) => {
+    const { programId } = req.params as { programId: string };
+    const who = await principalFor(db, req, programId);
+    if (!can(who, 'lines.manage')) throw forbidden();
+    const body = linePasteSchema.parse(req.body);
+    const cell = (v: string | null) => (v ?? '').replace(/[\t\r\n]+/g, ' ');
+    const ownerId = await defaultOwner(programId, who.userId);
+    const needsShared = body.lines.some((l) => !l.venue);
+    const shared = needsShared ? await sharedVenue(programId, who.userId) : null;
+    const created = await db.transaction(async (tx) => {
+      const t = tx as Db;
+      const [liveVenues, lists] = await Promise.all([
+        tx.select({ id: venues.id, code: venues.code }).from(venues).where(and(eq(venues.programId, programId), isNull(venues.deletedAt), isNull(venues.retiredAt))),
+        tx.select().from(referenceItems).where(and(eq(referenceItems.programId, programId), isNull(referenceItems.deletedAt), isNull(referenceItems.retiredAt))),
+      ]);
+      const values = (list: string) => lists.filter((r) => r.list === list);
+      const rows = parsePastedLines(
+        body.lines.map((l) => [l.description, l.venue, l.workstream, l.model, l.revenueCategory, l.expenseCategory, l.startMonth, l.endMonth].map(cell).join('\t')).join('\n'),
+        {
+          venues: liveVenues.map((v) => v.code),
+          workstreams: values('workstream').map((r) => r.value),
+          revenueCategories: values('revenue_category').map((r) => r.value),
+          expenseCategories: values('expense_category').map((r) => r.value),
+        },
+      );
+      const bad = rows.find((r) => r.problem);
+      if (bad) throw badRequest(`Row ${bad.line}: ${bad.problem}. Nothing was added.`);
+      const venueId = new Map(liveVenues.map((v) => [venueKey(v.code), v.id]));
+      const idIn = (list: string) => new Map(values(list).map((r) => [venueKey(r.value), r.id]));
+      const [workstreamId, revenueId, expenseId] = [idIn('workstream'), idIn('revenue_category'), idIn('expense_category')];
+      const codes = await nextLineCodes(t, programId, rows.length);
+      const made: { id: string; code: string }[] = [];
+      for (const [i, r] of rows.entries()) {
+        const [row] = await tx
+          .insert(forecastLines)
+          .values({
+            programId, code: codes[i]!, description: r.description, venueId: r.venue ? venueId.get(venueKey(r.venue))! : shared!, workstreamId: workstreamId.get(venueKey(r.workstream))!,
+            revenueCategoryId: r.revenueCategory ? revenueId.get(venueKey(r.revenueCategory))! : null, expenseCategoryId: r.expenseCategory ? expenseId.get(venueKey(r.expenseCategory))! : null,
+            ownerId, startMonth: r.startMonth || null, endMonth: r.endMonth || null, model: r.model, createdBy: who.userId, updatedBy: who.userId,
+          })
+          .returning();
+        await audit(t, { programId, actorId: who.userId, entity: 'forecast_line', entityId: row!.id, action: 'create', after: businessFields(row!) });
+        made.push({ id: row!.id, code: row!.code });
+      }
+      return made;
+    });
+    reply.status(201);
+    return { added: created };
+  });
+
   app.patch('/programs/:programId/lines/:lineId', async (req) => {
     const { programId, lineId } = req.params as { programId: string; lineId: string };
     const who = await principalFor(db, req, programId);
     if (!can(who, 'lines.manage')) throw forbidden();
-    const { version, ...changes } = lineUpdateSchema.parse(req.body);
+    const { version, revenueAssumptionKey, marginAssumptionKey, ...changes } = lineUpdateSchema.parse(req.body);
     const before = await requireLine(programId, lineId, who);
-    await checkLineRefs(programId, changes, before);
-    if (changes.model && (changes.model === 'Expense') !== (before.model === 'Expense')) {
+    await checkLineRefs(programId, { ...changes, revenueAssumptionKey, marginAssumptionKey }, before);
+    const model = changes.model ?? before.model;
+    const toExpense = model === 'Expense' && before.model !== 'Expense';
+    if ((model === 'Expense') !== (before.model === 'Expense')) {
       const table = before.model === 'Expense' ? expenseRows : quantityRows;
       const [has] = await db.select({ id: table.id }).from(table).where(and(eq(table.lineId, lineId), isNull(table.deletedAt))).limit(1);
       if (has) throw badRequest(before.model === 'Expense' ? 'Remove the cost rows before making this a rate-card line.' : 'Remove the quantity rows before making this an expense line.');
     }
+    // A line that becomes an Expense line gives up its revenue category and its revenue assumption, unless the same change says otherwise.
+    const next = {
+      model: model as 'Rate card' | 'Fixed' | 'Expense',
+      venueId: changes.venueId ?? before.venueId,
+      revenueCategoryId: changes.revenueCategoryId !== undefined ? changes.revenueCategoryId : toExpense ? null : before.revenueCategoryId,
+      expenseCategoryId: changes.expenseCategoryId !== undefined ? changes.expenseCategoryId : before.expenseCategoryId,
+      revenueAssumptionKey: revenueAssumptionKey !== undefined ? revenueAssumptionKey : toExpense ? '' : before.revenueAssumptionKey,
+      startMonth: changes.startMonth !== undefined ? changes.startMonth : before.startMonth,
+      endMonth: changes.endMonth !== undefined ? changes.endMonth : before.endMonth,
+    };
+    // An Expense line from before this rule keeps a revenue assumption it already has until someone changes it.
+    const problem = lineProblem({ ...next, revenueAssumptionKey: next.revenueAssumptionKey === before.revenueAssumptionKey && !toExpense ? '' : next.revenueAssumptionKey });
+    if (problem) throw badRequest(problem.message);
     if (changes.venueId && changes.venueId !== before.venueId) {
       // A labor row is placed on one of its venue's windows, so the line stays at the venue while rows are placed.
       const [placed] = await db
@@ -340,29 +424,48 @@ export function lineRoutes(app: FastifyInstance, db: Db) {
       if (placed && placed.n > 0) {
         throw badRequest(`${placed.n === 1 ? '1 labor row on this line is' : `${placed.n} labor rows on this line are`} placed on a window at its venue. Take ${placed.n === 1 ? 'it' : 'them'} off the window before moving the line.`);
       }
+      // A plan the client has holds its lines, and takes no new ones. Expense lines are not on a venue plan.
+      if (before.model !== 'Expense') {
+        const from = await heldPlan(before.venueId);
+        if (from) throw conflict(`The plan for ${from.name} is ${from.state}, so its lines stay where they are. The line can move once that plan is a draft again.`);
+        const to = await heldPlan(changes.venueId);
+        if (to) throw conflict(`The plan for ${to.name} is ${to.state}, so it takes no more lines. The line can move there once that plan is a draft again.`);
+      }
     }
-    const start = changes.startMonth !== undefined ? changes.startMonth : before.startMonth;
-    const end = changes.endMonth !== undefined ? changes.endMonth : before.endMonth;
-    if (start && end && start > end) throw badRequest('End month is before start month');
+    const links = {
+      ...(next.revenueCategoryId !== before.revenueCategoryId ? { revenueCategoryId: next.revenueCategoryId } : {}),
+      ...(next.revenueAssumptionKey !== before.revenueAssumptionKey ? { revenueAssumptionId: await assumptionIdFor(db, programId, next.revenueAssumptionKey) } : {}),
+      ...(marginAssumptionKey !== undefined && marginAssumptionKey !== before.marginAssumptionKey ? { marginAssumptionId: await assumptionIdFor(db, programId, marginAssumptionKey) } : {}),
+    };
     return db.transaction(async (tx) => {
       const [after] = await tx
         .update(forecastLines)
-        .set({ ...changes, version: sql`${forecastLines.version} + 1`, updatedAt: new Date(), updatedBy: who.userId })
+        .set({ ...changes, ...links, version: sql`${forecastLines.version} + 1`, updatedAt: new Date(), updatedBy: who.userId })
         .where(and(eq(forecastLines.id, lineId), eq(forecastLines.version, version)))
         .returning();
       if (!after) throw stale('line');
-      await audit(tx as Db, { programId, actorId: who.userId, entity: 'forecast_line', entityId: lineId, action: 'update', before: businessFields(before), after: businessFields(after) });
+      await audit(tx as Db, { programId, actorId: who.userId, entity: 'forecast_line', entityId: lineId, action: 'update', before: businessFields(lineRecord(before)), after: businessFields(after) });
       return { id: after.id, code: after.code, version: after.version };
     });
   });
 
-  /** Soft-deletes a line and its rows, with a reason. */
+  /**
+   * Soft-deletes a line and its rows, with a reason. A line stays while a
+   * commitment, purchase order, invoice, risk or drawdown points at it, and
+   * while the client has its venue's plan.
+   */
   app.delete('/programs/:programId/lines/:lineId', async (req) => {
     const { programId, lineId } = req.params as { programId: string; lineId: string };
     const who = await principalFor(db, req, programId);
     if (!can(who, 'lines.manage')) throw forbidden();
     const { reason, version } = deleteSchema.parse(req.body);
     const before = await requireLine(programId, lineId, who);
+    const used = await lineUsage(lineId);
+    if (used.total) throw conflict(`${before.code} has ${describeUse(used)}, so it cannot be deleted. Remove ${used.total === 1 ? 'that' : 'those'} first, or move ${used.total === 1 ? 'it' : 'them'} to another line.`);
+    if (before.model !== 'Expense') {
+      const held = await heldPlan(before.venueId);
+      if (held) throw conflict(`The plan for ${held.name} is ${held.state}, so its lines stay. ${before.code} can be deleted once that plan is a draft again.`);
+    }
     await db.transaction(async (tx) => {
       const [after] = await tx
         .update(forecastLines)
@@ -378,7 +481,7 @@ export function lineRoutes(app: FastifyInstance, db: Db) {
         .update(expenseRows)
         .set({ deletedAt: new Date(), deletedBy: who.userId, deleteReason: `Line deleted: ${reason}`, version: sql`${expenseRows.version} + 1` })
         .where(and(eq(expenseRows.lineId, lineId), isNull(expenseRows.deletedAt)));
-      await audit(tx as Db, { programId, actorId: who.userId, entity: 'forecast_line', entityId: lineId, action: 'delete', before: businessFields(before), after: { reason } });
+      await audit(tx as Db, { programId, actorId: who.userId, entity: 'forecast_line', entityId: lineId, action: 'delete', before: businessFields(lineRecord(before)), after: { reason } });
     });
     return { ok: true };
   });
@@ -393,18 +496,29 @@ export function lineRoutes(app: FastifyInstance, db: Db) {
     if (line.model === 'Expense') throw badRequest('An expense line takes cost rows, not quantities.');
     await assertPlanOpen(db, line.venueId);
     const body = quantityRowSchema.parse(req.body);
-    await checkRowCode(programId, body.discipline, body.code);
-    // A labor row placed on a window takes the window's phase; with no window it holds a phase only and its days are not set.
-    const window = body.discipline === 'labor' && body.windowId ? await pickWindow(programId, line.venueId, body.windowId) : null;
-    const values =
-      body.discipline === 'print'
-        ? { quantity: String(body.quantity) }
-        : body.discipline === 'labor'
-          ? {
-              count: String(body.crew), days: String(body.days), phase: window?.phase ?? body.phase, windowId: window?.id ?? null, billable: body.billable, uplift: String(body.uplift),
-              shiftId: await pickShift(db, programId, body.shiftId),
-            }
-          : { count: String(body.units), days: String(body.days) };
+    // The item's pricing model gives the row its shape, and the shape says which figures it takes.
+    const target = await pickRowTarget(db, programId, body);
+    const needs = (...given: (number | undefined)[]) => {
+      if (given.some((v) => v === undefined)) throw badRequest(`${target.code} ${SHAPE_NEEDS[target.shape]}.`);
+    };
+    if (target.shape !== 'labor' && (body.windowId || body.phaseId)) throw badRequest('Only a labor row has a phase or is placed on a window.');
+    let values: Partial<typeof quantityRows.$inferInsert>;
+    if (target.shape === 'quantity') {
+      needs(body.quantity);
+      values = { quantity: String(body.quantity) };
+    } else if (target.shape === 'rental') {
+      needs(body.units, body.days);
+      values = { count: String(body.units), days: String(body.days) };
+    } else {
+      needs(body.crew, body.days);
+      // A labor row on a window shows the window's phase; with no window it can hold a phase of its own and its days are not set.
+      const window = body.windowId ? await pickWindow(programId, line.venueId, body.windowId) : null;
+      if (!window) await checkListPick(db, programId, 'phase', body.phaseId);
+      values = {
+        count: String(body.crew), days: String(body.days), windowId: window?.id ?? null, phaseId: window ? null : body.phaseId, billable: body.billable,
+        shiftId: await pickShift(db, programId, body.shiftId),
+      };
+    }
     const created = await db.transaction(async (tx) => {
       const [{ next }] = (await tx
         .select({ next: sql<number>`coalesce(max(${quantityRows.sortOrder}), -1)::int + 1` })
@@ -412,13 +526,13 @@ export function lineRoutes(app: FastifyInstance, db: Db) {
         .where(eq(quantityRows.lineId, line.id))) as [{ next: number }];
       const [row] = await tx
         .insert(quantityRows)
-        .values({ programId, lineId: line.id, discipline: body.discipline, code: body.code, tier: body.tier, note: body.note, ...values, sortOrder: next, createdBy: who.userId, updatedBy: who.userId })
+        .values({ programId, lineId: line.id, itemId: target.itemId, mixId: target.mixId, tier: body.tier, note: body.note, ...values, sortOrder: next, createdBy: who.userId, updatedBy: who.userId })
         .returning();
       await audit(tx as Db, { programId, actorId: who.userId, entity: 'quantity_row', entityId: row!.id, action: 'create', after: businessFields(row!) });
       return row!;
     });
     reply.status(201);
-    return rowFields(created);
+    return rowFields(await readRow(db, programId, created.id));
   });
 
   app.patch('/programs/:programId/lines/:lineId/rows/:rowId', async (req) => {
@@ -427,31 +541,48 @@ export function lineRoutes(app: FastifyInstance, db: Db) {
     if (!can(who, 'quantities.edit')) throw forbidden();
     const line = await requireLine(programId, lineId, who);
     await assertPlanOpen(db, line.venueId);
-    const { version, code, quantity, crew, units, days, uplift, ...rest } = quantityRowUpdateSchema.parse(req.body);
-    const [before] = await db.select().from(quantityRows).where(and(eq(quantityRows.id, rowId), eq(quantityRows.lineId, line.id), isNull(quantityRows.deletedAt)));
+    const { version, itemId, mixId, quantity, crew, units, days, uplift, phaseId, windowId, shiftId, billable, ...plain } = quantityRowUpdateSchema.parse(req.body);
+    const [before] = await readRows(db, programId, and(eq(quantityRows.id, rowId), eq(quantityRows.lineId, line.id)));
     if (!before) throw notFound('Row not found');
-    if (code !== undefined) await checkRowCode(programId, before.discipline, code, before.code);
+    const changes: Partial<typeof quantityRows.$inferInsert> = { ...plain };
+    if ((itemId && itemId !== before.itemId) || (mixId && mixId !== before.mixId)) {
+      // A row keeps its shape, so its item changes only to one priced the same way.
+      const target = await pickRowTarget(db, programId, { itemId, mixId });
+      if (target.shape !== before.shape) {
+        throw badRequest(`${target.code} ${SHAPE_NEEDS[target.shape]}. This is a ${ROW_SHAPE_LABELS[before.shape].toLowerCase()} row and a row keeps its shape: add a new row for ${target.code} instead.`);
+      }
+      Object.assign(changes, { itemId: target.itemId, mixId: target.mixId, legacyCode: null });
+    }
     if (before.daily && (crew !== undefined || units !== undefined || days !== undefined)) {
       throw badRequest('This row is planned day by day. Change its days on the venue plan.');
     }
-    const { shiftId, windowId, ...plain } = rest;
-    const changes: Partial<typeof quantityRows.$inferInsert> = { ...plain };
-    if (before.discipline === 'labor') {
+    if (before.shape === 'quantity') {
+      if (quantity !== undefined) changes.quantity = String(quantity);
+    } else {
+      const count = before.shape === 'labor' ? crew : units;
+      if (count !== undefined) changes.count = String(count);
+      if (days !== undefined) changes.days = String(days);
+    }
+    if (before.shape === 'labor') {
       const onWindow = windowId !== undefined ? windowId : before.windowId;
       if (windowId !== undefined) changes.windowId = windowId;
       if (onWindow) {
-        // The row takes its phase from its window, whatever phase was sent.
-        const window = await pickWindow(programId, line.venueId, onWindow, before.windowId);
-        if (window.phase !== null) changes.phase = window.phase;
+        // On a window the row shows the window's phase and holds none of its own.
+        await pickWindow(programId, line.venueId, onWindow, before.windowId);
+        changes.phaseId = null;
+      } else if (phaseId !== undefined) {
+        await checkListPick(db, programId, 'phase', phaseId, before.phaseId);
+        changes.phaseId = phaseId;
+      } else if (before.windowId) {
+        // A row taken off its window keeps that window's phase as its own.
+        const [was] = await db.select({ phaseId: venueWindows.phaseId }).from(venueWindows).where(eq(venueWindows.id, before.windowId));
+        changes.phaseId = was?.phaseId ?? null;
       }
+      if (shiftId !== undefined) changes.shiftId = await pickShift(db, programId, shiftId, before.shiftId);
+      if (billable !== undefined) changes.billable = billable;
+      // The old per-row uplift is no longer entered: it can only be cleared.
+      if (uplift !== undefined) changes.uplift = '0';
     }
-    if (shiftId !== undefined && before.discipline === 'labor') changes.shiftId = await pickShift(db, programId, shiftId, before.shiftId);
-    if (code !== undefined) changes.code = code;
-    if (quantity !== undefined) changes.quantity = String(quantity);
-    const count = before.discipline === 'labor' ? crew : units;
-    if (count !== undefined) changes.count = String(count);
-    if (days !== undefined) changes.days = String(days);
-    if (uplift !== undefined) changes.uplift = String(uplift);
     return db.transaction(async (tx) => {
       const [after] = await tx
         .update(quantityRows)
@@ -459,8 +590,8 @@ export function lineRoutes(app: FastifyInstance, db: Db) {
         .where(and(eq(quantityRows.id, rowId), eq(quantityRows.version, version)))
         .returning();
       if (!after) throw stale('row');
-      await audit(tx as Db, { programId, actorId: who.userId, entity: 'quantity_row', entityId: rowId, action: 'update', before: businessFields(before), after: businessFields(after) });
-      return rowFields(after);
+      await audit(tx as Db, { programId, actorId: who.userId, entity: 'quantity_row', entityId: rowId, action: 'update', before: businessFields(rowRecord(before)), after: businessFields(after) });
+      return rowFields(await readRow(tx as Db, programId, rowId));
     });
   });
 
@@ -499,8 +630,9 @@ export function lineRoutes(app: FastifyInstance, db: Db) {
   app.post('/programs/:programId/lines/:lineId/expense-rows', async (req, reply) => {
     const { programId, lineId } = req.params as { programId: string; lineId: string };
     const { who, line } = await expenseLine(req, programId, lineId);
-    const b = expenseRowSchema.parse(req.body);
-    await checkExpenseRow(programId, b);
+    const { unitCostAssumptionKey, ...b } = expenseRowSchema.parse(req.body);
+    await checkExpenseRow(programId, { unitCostAssumptionKey, unitId: b.unitId });
+    const unitCostAssumptionId = await assumptionIdFor(db, programId, unitCostAssumptionKey);
     const created = await db.transaction(async (tx) => {
       const [{ next }] = (await tx
         .select({ next: sql<number>`coalesce(max(${expenseRows.sortOrder}), -1)::int + 1` })
@@ -508,23 +640,24 @@ export function lineRoutes(app: FastifyInstance, db: Db) {
         .where(eq(expenseRows.lineId, line.id))) as [{ next: number }];
       const [row] = await tx
         .insert(expenseRows)
-        .values({ ...b, quantity: String(b.quantity), unitCost: String(b.unitCost), programId, lineId: line.id, sortOrder: next, createdBy: who.userId, updatedBy: who.userId })
+        .values({ ...b, unitCostAssumptionId, quantity: String(b.quantity), unitCost: String(b.unitCost), programId, lineId: line.id, sortOrder: next, createdBy: who.userId, updatedBy: who.userId })
         .returning();
       await audit(tx as Db, { programId, actorId: who.userId, entity: 'expense_row', entityId: row!.id, action: 'create', after: businessFields(row!) });
       return row!;
     });
     reply.status(201);
-    return expenseRowFields(created);
+    return expenseRowFields((await readCostRows(db, programId, eq(expenseRows.id, created.id)))[0]!);
   });
 
   app.patch('/programs/:programId/lines/:lineId/expense-rows/:rowId', async (req) => {
     const { programId, lineId, rowId } = req.params as { programId: string; lineId: string; rowId: string };
     const { who, line } = await expenseLine(req, programId, lineId);
-    const { version, quantity, unitCost, ...rest } = expenseRowUpdateSchema.parse(req.body);
-    const [before] = await db.select().from(expenseRows).where(and(eq(expenseRows.id, rowId), eq(expenseRows.lineId, line.id), isNull(expenseRows.deletedAt)));
+    const { version, quantity, unitCost, unitCostAssumptionKey, ...rest } = expenseRowUpdateSchema.parse(req.body);
+    const [before] = await readCostRows(db, programId, and(eq(expenseRows.id, rowId), eq(expenseRows.lineId, line.id)));
     if (!before) throw notFound('Row not found');
-    await checkExpenseRow(programId, rest, before);
+    await checkExpenseRow(programId, { unitCostAssumptionKey, unitId: rest.unitId }, before);
     const changes: Partial<typeof expenseRows.$inferInsert> = { ...rest };
+    if (unitCostAssumptionKey !== undefined && unitCostAssumptionKey !== before.unitCostAssumptionKey) changes.unitCostAssumptionId = await assumptionIdFor(db, programId, unitCostAssumptionKey);
     if (quantity !== undefined) changes.quantity = String(quantity);
     if (unitCost !== undefined) changes.unitCost = String(unitCost);
     return db.transaction(async (tx) => {
@@ -534,8 +667,9 @@ export function lineRoutes(app: FastifyInstance, db: Db) {
         .where(and(eq(expenseRows.id, rowId), eq(expenseRows.version, version)))
         .returning();
       if (!after) throw stale('row');
-      await audit(tx as Db, { programId, actorId: who.userId, entity: 'expense_row', entityId: rowId, action: 'update', before: businessFields(before), after: businessFields(after) });
-      return expenseRowFields(after);
+      const { unit: _unit, unitCostAssumptionKey: _key, ...record } = before;
+      await audit(tx as Db, { programId, actorId: who.userId, entity: 'expense_row', entityId: rowId, action: 'update', before: businessFields(record), after: businessFields(after) });
+      return expenseRowFields((await readCostRows(tx as Db, programId, eq(expenseRows.id, rowId)))[0]!);
     });
   });
 

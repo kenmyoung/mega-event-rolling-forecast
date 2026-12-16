@@ -122,7 +122,7 @@ describe('venue plan', () => {
     const edit = await install('PATCH', url(`/lines/${row.lineId}/rows/${row.id}`), { note: 'late change', version: row.version });
     expect(edit.statusCode).toBe(409);
     expect(edit.json().error).toMatch(/signed off/);
-    expect((await install('POST', url(`/lines/${row.lineId}/rows`), { discipline: 'print', code: 'PRN-001', quantity: 1, tier: 'Allowance' })).statusCode).toBe(409);
+    expect((await install('POST', url(`/lines/${row.lineId}/rows`), { ...(await ctx.pick('PRN-001')), quantity: 1, tier: 'Allowance' })).statusCode).toBe(409);
 
     // Reopening starts a new plan version; tiers are kept and edits work again.
     const reopened = await install('POST', url(`/venues/${nar}/plan/reopen`), { version: after.venue.version });
@@ -133,13 +133,16 @@ describe('venue plan', () => {
     expect(events.map((e) => e.action)).toEqual(expect.arrayContaining(['plan_submit', 'plan_sign_off', 'plan_reopen']));
   });
 
-  it('plans labor and equipment by day, and keeps signed-off totals while the days move', async () => {
+  it('plans labor and rental rows by day, and keeps signed-off totals while the days move', async () => {
     const install = await ctx.as('install@example.com');
     const nar = await venueId('NAR');
     let plan = (await install('GET', url(`/venues/${nar}/plan`))).json();
-    const labor = plan.rows.find((r: any) => r.discipline === 'labor' && r.phase === 'Install');
-    const equipment = plan.rows.find((r: any) => r.discipline === 'equipment');
-    expect(plan.rows.find((r: any) => r.discipline === 'print').byDay).toBeUndefined();
+    const labor = plan.rows.find((r: any) => r.shape === 'labor' && r.phase === 'Install');
+    const equipment = plan.rows.find((r: any) => r.shape === 'rental');
+    // A row priced per unit is one quantity, so it has no days to plan.
+    const plain = plan.rows.find((r: any) => r.shape === 'quantity');
+    expect(plain.byDay).toBeUndefined();
+    expect((await install('PUT', url(`/venues/${nar}/plan/rows/${plain.id}/days`), { daily: { '2030-05-04': 1 }, version: plain.version })).json().error).toBe('Only labor and rental rows are planned by day.');
     // Until days are entered, the old front-loaded spread shows, marked as assumed.
     expect(labor.spreadAssumed).toBe(true);
     const install0 = plan.windows.find((w: any) => w.label === 'Install').start;
@@ -172,9 +175,8 @@ describe('venue plan', () => {
     const changed = await put(moved.json(), { '2030-05-04': 6, '2030-05-07': 8 });
     expect(changed.statusCode).toBe(409);
     expect(changed.json().error).toMatch(/signed off 7,440.00 for this row; these days charge 8,680.00/);
-    // Machine-day equipment is charged with its minimum hire, so squeezing it into fewer days than that changes the charge.
+    // A rental is charged with its minimum hire, so squeezing it into fewer days than that changes the charge.
     const eq = plan.rows.find((r: any) => r.id === equipment.id);
-    expect(eq.chargedOnPeak).toBe(false);
     expect((await put(eq, { '2030-05-20': 6 })).statusCode).toBe(409);
     expect((await put(eq, { '2030-05-20': 2, '2030-05-22': 2, '2030-05-25': 2 })).statusCode).toBe(200);
     await install('POST', url(`/venues/${nar}/plan/reopen`), { version: v });

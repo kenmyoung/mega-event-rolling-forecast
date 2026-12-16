@@ -132,7 +132,8 @@ const n = sql<number>`count(*)::int`;
 
 /**
  * What uses each item: its rates and quotes, the recipes and mixes it is in,
- * its variants, and the quantity rows and team positions that name its code.
+ * its variants, the quantity rows that link to it and the team positions that
+ * name its code.
  */
 export async function itemUsage(db: Db, programId: string, itemIds?: string[]): Promise<Map<string, Usage>> {
   const out = new Counts();
@@ -155,8 +156,8 @@ export async function itemUsage(db: Db, programId: string, itemIds?: string[]): 
       .where(and(eq(mixProfiles.programId, programId), isNull(mixProfiles.deletedAt), only(mixComponents.itemId)))
       .groupBy(mixComponents.itemId),
     db.select({ id: catalogItems.parentId, n }).from(catalogItems).where(and(eq(catalogItems.programId, programId), isNull(catalogItems.deletedAt), only(catalogItems.parentId))).groupBy(catalogItems.parentId),
-    // Quantity rows and team positions name the item by its code until they link to it.
-    db.select({ code: quantityRows.code, n }).from(quantityRows).where(and(eq(quantityRows.programId, programId), isNull(quantityRows.deletedAt))).groupBy(quantityRows.code),
+    db.select({ id: quantityRows.itemId, n }).from(quantityRows).where(and(eq(quantityRows.programId, programId), isNull(quantityRows.deletedAt), only(quantityRows.itemId))).groupBy(quantityRows.itemId),
+    // Team positions name the item by its code until they link to it.
     db.select({ code: teamPositions.roleCode, n }).from(teamPositions).where(and(eq(teamPositions.programId, programId), isNull(teamPositions.deletedAt))).groupBy(teamPositions.roleCode),
   ]);
   for (const r of rates) out.add(r.id, CLIENT_RATES, r.n);
@@ -164,7 +165,7 @@ export async function itemUsage(db: Db, programId: string, itemIds?: string[]): 
   for (const r of [...asClient, ...asComponent]) out.add(r.id, RECIPES, r.n);
   for (const r of inMixes) out.add(r.id, MIXES, r.n);
   for (const r of variants) out.add(r.id, VARIANTS, r.n);
-  for (const r of rows) out.add(idOf.get(r.code), ROWS, r.n);
+  for (const r of rows) out.add(r.id, ROWS, r.n);
   for (const r of positions) out.add(idOf.get(r.code ?? ''), POSITIONS, r.n);
   return out.byId;
 }
@@ -174,15 +175,11 @@ export const rowUses = (u: Usage | undefined) => (u?.parts ?? []).filter((p) => 
 export const usesOf = (u: Usage | undefined, kind: 'clientRates' | 'mixes' | 'rows' | 'recipes') =>
   (u?.parts ?? []).filter((p) => p.what === { clientRates: CLIENT_RATES, mixes: MIXES, rows: ROWS, recipes: RECIPES }[kind]).reduce((s, p) => s + p.n, 0);
 
-/** What uses each mix: the quantity rows that name its code. */
+/** What uses each mix: the quantity rows that link to it. */
 export async function mixUsage(db: Db, programId: string): Promise<Map<string, Usage>> {
   const out = new Counts();
-  const [mixes, rows] = await Promise.all([
-    db.select({ id: mixProfiles.id, code: mixProfiles.code }).from(mixProfiles).where(and(eq(mixProfiles.programId, programId), isNull(mixProfiles.deletedAt))),
-    db.select({ code: quantityRows.code, n }).from(quantityRows).where(and(eq(quantityRows.programId, programId), isNull(quantityRows.deletedAt))).groupBy(quantityRows.code),
-  ]);
-  const idOf = new Map(mixes.map((m) => [m.code, m.id]));
-  for (const r of rows) out.add(idOf.get(r.code), ROWS, r.n);
+  const rows = await db.select({ id: quantityRows.mixId, n }).from(quantityRows).where(and(eq(quantityRows.programId, programId), isNull(quantityRows.deletedAt))).groupBy(quantityRows.mixId);
+  for (const r of rows) out.add(r.id, ROWS, r.n);
   return out.byId;
 }
 

@@ -1,6 +1,8 @@
 // Risk and contingency: the contingency position, the risk register priced
 // by PERT, and contingency drawdowns with approval above the threshold.
 
+import { lineTitle } from '@rolling-forecast/domain';
+import { lineCategory } from '../lines-view';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useState, type ReactNode } from 'react';
@@ -310,7 +312,7 @@ function RiskEditor({ programId, risk, onDone }: { programId: string; risk?: Ris
             <option value="">None</option>
             {(lines.data ?? []).map((l) => (
               <option key={l.id} value={l.id}>
-                {l.code} · {[l.venue, l.workstream, l.category].filter(Boolean).join(' · ')}
+                {lineTitle(l)} · {[l.venue, l.workstream, lineCategory(l)].filter(Boolean).join(' · ')}
               </option>
             ))}
           </select>
@@ -505,7 +507,7 @@ function DrawdownForm({ programId, risks, threshold, cur, onDone }: { programId:
             </option>
             {(lines.data ?? []).map((l) => (
               <option key={l.id} value={l.id}>
-                {l.code} · {[l.venue, l.workstream, l.category].filter(Boolean).join(' · ')}
+                {lineTitle(l)} · {[l.venue, l.workstream, lineCategory(l)].filter(Boolean).join(' · ')}
               </option>
             ))}
           </select>

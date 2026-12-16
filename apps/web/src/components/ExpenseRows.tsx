@@ -9,7 +9,8 @@ import { api, type AssumptionRow, type ExpenseRow, type LineDetail } from '../ap
 import { AssumptionSelect } from './AssumptionSelect';
 import { expenseBasisLabel, EXPENSE_BASES } from '../expense-view';
 import { money, month, monthRange, number } from '../format';
-import { FORECAST_KEYS } from '../queries';
+import { listChoices } from '../lines-view';
+import { FORECAST_KEYS, useReference } from '../queries';
 import { DeleteWithReason } from './LineEditing';
 import { ErrorBox, Kpi } from './ui';
 import { UnsavedNote, UnsavedScope, useDiscardGuard, useUnsavedChanges } from './Unsaved';
@@ -158,10 +159,11 @@ export function ExpenseLineBody({ line, programId, currency, canEdit, seesCosts 
 function ExpenseRowForm({ programId, lineId, currency, row, onDone }: { programId: string; lineId: string; currency: string; row?: ExpenseRow; onDone: () => void }) {
   const qc = useQueryClient();
   const assumptions = useQuery({ queryKey: ['assumptions', programId], queryFn: () => api<AssumptionRow[]>(`/programs/${programId}/assumptions`) });
+  const units = listChoices(useReference(programId).data, 'unit', row?.unitId);
   const [f, setF] = useState({
     description: row?.description ?? '',
     quantity: row ? String(row.quantity) : '1',
-    unit: row?.unit ?? '',
+    unitId: row?.unitId ?? '',
     unitCost: row && !row.unitCostAssumptionKey ? String(row.unitCost) : '',
     unitCostAssumptionKey: row?.unitCostAssumptionKey ?? '',
     basis: row?.basis ?? 'Estimated',
@@ -179,7 +181,7 @@ function ExpenseRowForm({ programId, lineId, currency, row, onDone }: { programI
   const save = useMutation({
     mutationFn: () => {
       const body = {
-        description: f.description.trim(), quantity, unit: f.unit.trim(), unitCost: unitCost ?? 0, unitCostAssumptionKey: f.unitCostAssumptionKey,
+        description: f.description.trim(), quantity, unitId: f.unitId || null, unitCost: unitCost ?? 0, unitCostAssumptionKey: f.unitCostAssumptionKey,
         basis: f.basis, month: f.month || null, note: f.note.trim(),
       };
       const base = `/programs/${programId}/lines/${lineId}/expense-rows`;
@@ -205,8 +207,17 @@ function ExpenseRowForm({ programId, lineId, currency, row, onDone }: { programI
           {(id) => <input id={id} value={f.description} onChange={set('description')} required maxLength={200} autoFocus />}
         </F>
         <F label="Quantity">{(id) => <input id={id} inputMode="decimal" value={f.quantity} onChange={set('quantity')} style={{ width: 100 }} />}</F>
-        <F label="Unit" hint="trip, user, month…">
-          {(id) => <input id={id} value={f.unit} onChange={set('unit')} maxLength={40} style={{ width: 120 }} />}
+        <F label="Unit" hint={units.length ? 'From the Units list' : 'The Units list is empty. Add units on Program setup'}>
+          {(id) => (
+            <select id={id} value={f.unitId} onChange={set('unitId')} style={{ width: 140 }}>
+              <option value="">No unit</option>
+              {units.map((u) => (
+                <option key={u.id} value={u.id}>
+                  {u.text}
+                </option>
+              ))}
+            </select>
+          )}
         </F>
         <F label="Unit cost from" hint={f.unitCostAssumptionKey ? `${money(keyValue ?? 0, currency, { compact: false })} each, previewed and adopted with assumptions` : 'An assumption whose purpose is Unit cost, or type the unit cost'}>
           {(id) => (

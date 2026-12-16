@@ -3,7 +3,7 @@
 // columns with a reason (NFR-04). Every write is recorded in audit_events (NFR-03).
 
 import { sql } from 'drizzle-orm';
-import { ASSUMPTION_PURPOSES, ASSUMPTION_STATUSES, CLIENT_RATE_TIERS, ITEM_SIDES, PRICING_MODELS, PLAN_STATUSES, PROGRAM_STAGES, PURPOSE_VALUE_TYPE, QUANTITY_TIERS, RATE_LIFECYCLES, REFERENCE_LISTS, RIGHTS, SUPPLIER_RATE_STATUSES, SUPPLIER_RATE_TIERS, TIER_LISTS, VALUE_TYPES, VENUE_ACCESS } from '@rolling-forecast/domain';
+import { ASSUMPTION_PURPOSES, ASSUMPTION_STATUSES, CLIENT_RATE_TIERS, COMMERCIAL_MODELS, ITEM_SIDES, PRICING_MODELS, PLAN_STATUSES, PROGRAM_STAGES, PURPOSE_VALUE_TYPE, QUANTITY_TIERS, RATE_LIFECYCLES, REFERENCE_LISTS, RIGHTS, SUPPLIER_RATE_STATUSES, SUPPLIER_RATE_TIERS, TIER_LISTS, VALUE_TYPES, VENUE_ACCESS } from '@rolling-forecast/domain';
 import {
   type AnyPgColumn,
   bigserial,
@@ -625,52 +625,75 @@ export const forecastLines = pgTable(
   {
     id: uuid('id').primaryKey().defaultRandom(),
     programId: uuid('program_id').notNull().references(() => programs.id),
+    /** Given by the app (L-001 and up) and never changed; lines loaded with their own codes keep them. */
     code: text('code').notNull(),
+    /** What the line is, in a few words, shown beside the code. */
+    description: text('description').notNull().default(''),
     venueId: uuid('venue_id').notNull().references(() => venues.id),
-    workstream: text('workstream').notNull(),
-    category: text('category').notNull(),
-    subcategory: text('subcategory').notNull().default(''),
-    owner: text('owner').notNull().default(''),
+    /** Links to the Workstreams, Revenue categories and Expense categories lists. */
+    workstreamId: uuid('workstream_id').notNull().references(() => referenceItems.id),
+    /** Rate card and Fixed lines have one; Expense lines have none. */
+    revenueCategoryId: uuid('revenue_category_id').references(() => referenceItems.id),
+    /** Expense lines have one; other lines may. */
+    expenseCategoryId: uuid('expense_category_id').references(() => referenceItems.id),
+    /** A person on the program's team; null = nobody yet. */
+    ownerId: uuid('owner_id').references(() => users.id),
     /** 'YYYY-MM' */
     startMonth: text('start_month'),
     endMonth: text('end_month'),
     model: text('model').notNull().default('Rate card'), // Rate card | Fixed | Expense
-    revenueAssumptionKey: text('revenue_assumption_key').notNull().default(''),
-    marginAssumptionKey: text('margin_assumption_key').notNull().default(''),
+    /** The line's revenue estimate and margin: links to assumptions with those purposes. */
+    revenueAssumptionId: uuid('revenue_assumption_id').references(() => assumptionDefs.id),
+    marginAssumptionId: uuid('margin_assumption_id').references(() => assumptionDefs.id),
     note: text('note').notNull().default(''),
     ...audited(),
   },
   (t) => [
-    uniqueIndex('forecast_lines_code_live').on(t.programId, t.code).where(sql`${t.deletedAt} is null`),
+    // Codes are compared ignoring capitals and spaces at the ends.
+    uniqueIndex('forecast_lines_code_live').on(t.programId, sql`lower(btrim(${t.code}))`).where(sql`${t.deletedAt} is null`),
     index('forecast_lines_venue').on(t.venueId),
+    index('forecast_lines_workstream').on(t.workstreamId),
+    check('forecast_lines_model_listed', sql`${t.model} in (${oneOf(COMMERCIAL_MODELS)})`),
+    check(
+      'forecast_lines_category_fits',
+      sql`(${t.model} = 'Expense' and ${t.revenueCategoryId} is null and ${t.expenseCategoryId} is not null) or (${t.model} <> 'Expense' and ${t.revenueCategoryId} is not null)`,
+    ),
   ],
 );
 
-/** Print, labor and equipment quantities against a line. */
+/**
+ * Quantities against a line. A row links to a catalog item or a mix, and the
+ * item's pricing model gives the row its shape: a Labor item a crew and days,
+ * a Rental item units and days, anything else a plain quantity.
+ */
 export const quantityRows = pgTable(
   'quantity_rows',
   {
     id: uuid('id').primaryKey().defaultRandom(),
     programId: uuid('program_id').notNull().references(() => programs.id),
     lineId: uuid('line_id').notNull().references(() => forecastLines.id),
-    discipline: text('discipline').notNull(), // print | labor | equipment
-    /** Catalog item or mix code (print), role code (labor) or machine code (equipment). */
-    code: text('code').notNull(),
+    /** The catalog item or the mix the row is for: one of the two. */
+    itemId: uuid('item_id').references(() => catalogItems.id),
+    mixId: uuid('mix_id').references(() => mixProfiles.id),
+    /** Only on rows from before rows linked to the catalog, whose code matched nothing: that code, kept as text. */
+    legacyCode: text('legacy_code'),
     tier: text('tier').notNull(),
-    /** Print: quantity in the item's unit. */
+    /** A plain quantity row: quantity in the item's unit. */
     quantity: numeric('quantity'),
-    /** Labor: crew size; equipment: units. */
+    /** Labor: crew size; rental: units. */
     count: numeric('count'),
-    /** Labor and equipment: days. */
+    /** Labor and rental: days. */
     days: numeric('days'),
-    phase: text('phase').notNull().default(''),
+    /** Labor with no window: the phase of work, from the Phases list. A row on a window shows its window's phase. */
+    phaseId: uuid('phase_id').references(() => referenceItems.id),
     /** Labor: the window at the line's venue the row is placed on. None = days not set. */
     windowId: uuid('window_id').references(() => venueWindows.id),
-    /** Labor and equipment on a venue plan: ISO date → people or units that day. Null = days not entered; count and days then stand alone. */
+    /** Labor and rental on a venue plan: ISO date → people or units that day. Null = days not entered; count and days then stand alone. */
     daily: jsonb('daily'),
     billable: boolean('billable').notNull().default(true),
+    /** No longer entered: kept where an old row has one, and can only be cleared. */
     uplift: numeric('uplift').notNull().default('0'),
-    /** Labor: the shift worked, one of the program's shifts. */
+    /** Labor: the shift worked, one of the program's shifts. Only a labor row has one. */
     shiftId: uuid('shift_id').references(() => shifts.id),
     note: text('note').notNull().default(''),
     sortOrder: integer('sort_order').notNull().default(0),
@@ -680,9 +703,13 @@ export const quantityRows = pgTable(
     index('quantity_rows_line').on(t.lineId),
     index('quantity_rows_program').on(t.programId),
     check('quantity_rows_tier_listed', sql`${t.tier} in (${oneOf(QUANTITY_TIERS)})`),
-    check('quantity_rows_labor_shift', sql`${t.discipline} <> 'labor' or ${t.shiftId} is not null`),
-    check('quantity_rows_labor_window', sql`${t.discipline} = 'labor' or ${t.windowId} is null`),
+    check('quantity_rows_one_target', sql`(${t.itemId} is not null)::int + (${t.mixId} is not null)::int + (${t.legacyCode} is not null)::int = 1`),
+    // Windows and phases belong to labor rows, which are the rows with a shift.
+    check('quantity_rows_labor_window', sql`${t.shiftId} is not null or (${t.windowId} is null and ${t.phaseId} is null)`),
+    check('quantity_rows_window_phase', sql`${t.windowId} is null or ${t.phaseId} is null`),
     index('quantity_rows_window').on(t.windowId),
+    index('quantity_rows_item').on(t.itemId),
+    index('quantity_rows_mix').on(t.mixId),
   ],
 );
 
@@ -695,10 +722,11 @@ export const expenseRows = pgTable(
     lineId: uuid('line_id').notNull().references(() => forecastLines.id),
     description: text('description').notNull(),
     quantity: numeric('quantity').notNull().default('1'),
-    unit: text('unit').notNull().default(''),
+    /** A value of the Units list, or none. */
+    unitId: uuid('unit_id').references(() => referenceItems.id),
     unitCost: numeric('unit_cost', { precision: 18, scale: 2 }).notNull().default('0'),
-    /** Assumption holding the unit cost; '' = the typed unit cost. */
-    unitCostAssumptionKey: text('unit_cost_assumption_key').notNull().default(''),
+    /** The assumption holding the unit cost; none = the typed unit cost. */
+    unitCostAssumptionId: uuid('unit_cost_assumption_id').references(() => assumptionDefs.id),
     /** How firm the cost is: a supplier rate tier. */
     basis: text('basis').notNull().default('Estimated'),
     /** 'YYYY-MM'; null = spread over the line's months. */

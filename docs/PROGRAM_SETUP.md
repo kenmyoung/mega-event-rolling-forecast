@@ -85,9 +85,9 @@ Rules, all enforced by the API and the database:
 - **Delete** only works while nothing uses the value. The screen shows where each value is used and offers Delete only when that is nowhere; the API refuses otherwise and says what uses it.
 - Every change is recorded in the audit log.
 
-There is no Subcategories list, and the forecast line form no longer has a Subcategory field. Lines that had one keep it in the database until lines are reworked.
+There is no Subcategories list and no Subcategory field.
 
-Records hold a list value by name for now; the rename and the in-use check work on that name. Each field becomes a true link to the list (a stored id with a database foreign key) when its own record type is reworked. Until then only forecast lines check their Workstream and Category against the lists when saved.
+Forecast lines, quantity rows, cost rows, catalog items, mixes, venues and windows hold a list value as a true link (a stored id with a database foreign key), so a rename needs no carrying and the in-use check counts the links. A team position's area is the one field that still holds a list value by name, until team positions are reworked.
 
 A rate-card import that names a unit or discipline the lists do not have shows it in the preview and adds it on commit (see [RATE_CARD_IMPORT.md](RATE_CARD_IMPORT.md)).
 
@@ -190,6 +190,45 @@ The Rate cards screen holds the program's catalog items, their client rates, sup
 - **Rights.** `catalog.manage` covers item details, supplier quotes and suppliers. `client_rates.manage` covers client prices and their status. The API checks each on its own.
 
 API: `GET/POST /programs/:id/catalog`, `PATCH/DELETE /programs/:id/catalog/:itemId`, `POST /programs/:id/catalog/:itemId/retire` (`{ retired, version }`); `GET/POST /programs/:id/suppliers`, `PATCH/DELETE /programs/:id/suppliers/:supplierId`, `POST …/retire`; `POST /programs/:id/supplier-rates` (`replace: true` to expire the supplier's live quote for the item); `GET/POST /programs/:id/mixes`, `PATCH/DELETE /programs/:id/mixes/:mixId`, `POST …/retire`. Items are written with `unitId`, `disciplineId` and `parentId`; reads give the names beside the ids.
+
+## Forecast lines, quantity rows and cost rows
+
+Lines are added on the Forecast lines page (`lines.manage`), not on Program setup, but they are built from what Program setup holds. The shared rules live in `packages/domain/src/lines.ts`.
+
+| Field on a line | Kind | Notes |
+|---|---|---|
+| Code | Given by the app | `L-001`, `L-002` and so on, the next number after the highest the program has had (a deleted line's number is not used again). Never typed and never changes. Lines from before this rule keep the codes they had |
+| Description | Typed by you | Optional, at most 120 characters, shown beside the code |
+| Venue | Link to a venue | Required, except on a new Expense line, which goes to the Program-wide venue when none is picked |
+| Workstream | Link to the Workstreams list | Required |
+| Revenue category | Link to the Revenue categories list | Required on Rate card and Fixed lines. An Expense line has none; a line that becomes an Expense line gives it up |
+| Expense category | Link to the Expense categories list | Required on Expense lines, optional on the others |
+| Commercial model | System list | Rate card, Fixed or Expense, checked by the database. Changing between Expense and the others is refused while the line has rows |
+| Owner | Link to a person | Someone on the program team, or nobody. Starts as whoever adds the line when they are on the team. A person who leaves the team stays shown as the owner, marked as having left; Forecast lines can list those lines |
+| Revenue assumption, Margin assumption | Links to assumptions | Offered by purpose. An Expense line takes no revenue assumption |
+
+- **Paste several.** Forecast lines › Paste several takes one line per row, in the order description, venue code, workstream, commercial model, revenue category, expense category, start month, end month (tab or comma between them). The venue is matched by its code and the workstream and categories by their names, ignoring capitals; an empty commercial model means Rate card; months are `YYYY-MM` and can be left off. Every row is checked and shown before anything is added, and one wrong row holds the whole paste back. At most `LINE_PASTE_MAX` rows at a time. Each new line gets the next code and the person pasting as its owner. There is no paste for quantity rows.
+- **Delete.** A line can be deleted only while no purchase order, supplier invoice, client commitment, risk or contingency drawdown points at it, and, for a line that earns revenue, only while its venue's plan is a draft. The refusal says what holds it.
+- **Move.** A line cannot move to another venue while its labor rows are on a window, or while the plan at its venue or at the venue it would join is submitted or signed off.
+
+**Quantity rows** have no type of their own. A row is for one catalog item or one mix, and the item's pricing model gives the row its shape:
+
+| The item is priced as | The row takes | Also on the row |
+|---|---|---|
+| Labor | Crew and days | Shift (starts on the standard shift), a window at the line's venue or a phase, billable (starts ticked) |
+| Rental | Units and days | Nothing else |
+| Per unit, or a mix | A quantity in the item's unit | Nothing else: no days, and not on the plan by day |
+
+- A row can be for an item that is live and has a client price side, or for a live mix. A retired item stays on the rows that have it.
+- A row's item can change only to one with the same pricing model, so the row keeps its shape.
+- A new row's tier starts at Allowance.
+- A labor row on a window has no phase of its own: it shows its window's. A labor row with no window can pick a phase from the Phases list; taking a row off a window leaves it with that window's phase.
+- An uplift typed on a row is no longer entered. A row that has one from before keeps it until someone clears it, in the row's trace on the line page.
+- A row from before rows were linked whose code matched no item is kept with that code, shows **Not in the catalog** and is not priced until it is given an item of its shape.
+
+**Cost rows** on an Expense line: Unit is a link to the Units list (optional), the unit cost assumption is a link offered by purpose, and Basis is a system list.
+
+API: `POST /programs/:id/lines` (no code in the body; `workstreamId`, `revenueCategoryId`, `expenseCategoryId`, `ownerId`, and the assumption keys), `POST /programs/:id/lines/paste` (`{ lines: [{ description, venue, workstream, model, revenueCategory, expenseCategory, startMonth, endMonth }] }`, answers the ids and codes added), `PATCH/DELETE /programs/:id/lines/:lineId`; rows are written with `itemId` or `mixId`, and reads give `shape`, the item's code, pricing model and discipline, and `inCatalog`; cost rows are written with `unitId`.
 
 ## Starting from a blank database
 
