@@ -11,7 +11,7 @@ A program is configured entirely through data (CLAUDE.md). Setting one up:
    - roles and their rights (never the people);
    - tier percentages;
    - lists: the names in each list and their order, without retired values (instead of the starter units);
-   - assumptions (margins and other drivers) at their current Active values.
+   - assumptions that are not retired, at their adopted values. The person creating the program becomes their owner.
 
    Venues, team, rate cards, lines, commitments and risks are never copied. The creator is put in charge: they get the first role that can manage both roles and members.
 2. **Program setup** screen, tab by tab. Each tab shows only to people with the right to change it:
@@ -68,7 +68,7 @@ A program list is a fixed list whose values are the program's own. The applicati
 | Workstreams | The major bodies of work | Forecast lines, team positions (Area) |
 | Revenue categories | The kind of revenue a line earns | Forecast lines (Category) |
 | Expense categories | The kind of cost a line carries | Nothing yet: lines gain the field when they are reworked |
-| Units | Units of measure | Catalog items, mix profiles, assumptions, expense rows |
+| Units | Units of measure | Catalog items, mix profiles, assumptions (Per, a true link), expense rows |
 | Phases | Periods of work at a venue | Labor quantity rows, venue windows |
 | Disciplines | The trade a catalog item belongs to | Catalog items |
 | Clusters | Groupings of venues | Venues |
@@ -91,6 +91,47 @@ Records hold a list value by name for now; the rename and the in-use check work 
 A rate-card import that names a unit or discipline the lists do not have shows it in the preview and adds it on commit (see [RATE_CARD_IMPORT.md](RATE_CARD_IMPORT.md)).
 
 API: `GET /programs/:id/reference` (`?list=` for one list, `?usage=1` to include where each value is used), `POST /programs/:id/reference`, `POST /programs/:id/reference/bulk`, `PUT /programs/:id/reference/order`, `PATCH /programs/:id/reference/:itemId` (`value`, `retired`) and `DELETE /programs/:id/reference/:itemId`.
+
+## Assumptions
+
+An assumption is a named figure other records point at: a revenue estimate, a margin, an uplift, a rate or a unit cost. It is one record (`assumption_defs`) with the versions of its value beneath it (`assumptions`). The rules live in `packages/domain/src/assumptions.ts`.
+
+| Field | Kind | Rule |
+|---|---|---|
+| Key | Generated | The app gives the next one in the program: A-001, A-002 and so on. It never changes and is never handed out again. Assumptions loaded before keys were generated keep the key they had |
+| Description | Typed | Required. It is what people read |
+| Purpose | System list | Revenue estimate, Margin, Labor uplift, Team cost rate, Unit cost, Other. Decides which fields offer the assumption and how its value reads |
+| Value type | System list | Percentage, Money, Number. Set by the purpose; chosen only for Other. A percentage is typed as 25 and stored as 0.25. Money is always in the program's currency |
+| Per | Link to the Units list | Optional, for Money and Number only |
+| Owner | Link to a person | Required, someone on the program team; whoever adds the assumption by default. A person who leaves the team stays shown as the owner, marked as no longer on the team |
+| Status (of a version) | System list | Active, Proposed, Superseded, Retired |
+| Version number | Generated | 1, 2, 3 within the assumption |
+
+Which field takes which purpose (`ASSUMPTION_USES`):
+
+| Purpose | Value | Fields that offer it |
+|---|---|---|
+| Revenue estimate | Money | A forecast line's Revenue assumption |
+| Margin | Percentage | A forecast line's Margin assumption; a catalog item's Fallback margin |
+| Labor uplift | Percentage | Day type and overnight uplifts |
+| Team cost rate | Percentage | A team position's Benefits and Bonus; a one-time team cost based on salary |
+| Unit cost | Money | An expense row's unit cost; a one-time team cost per person |
+| Other | Percentage, Money or Number | Nowhere. A figure kept on record |
+
+Rules, enforced by the API and the database:
+
+- **A field takes only its purpose.** Every picker lists the live assumptions with the purpose its field takes, and the API refuses any other. A value already on a record can be saved as it is.
+- **Value limits.** A margin is below 100%. A revenue estimate, unit cost, labor uplift and team cost rate are zero or more. Other takes any number.
+- **A value changes by a proposal that is then adopted** (`assumptions.propose`, `assumptions.adopt`, both with `costs.view`). Someone who may adopt adds a new assumption Active; someone who may only propose adds it Proposed. An assumption with only a proposal can be picked; it counts as zero until adopted and the picker says so.
+- **Description, owner and Per** are changed directly by someone who may adopt, and the change is kept in the assumption's history.
+- **Purpose and value type** can change only while nothing uses the assumption, and only to a purpose its values fit.
+- **Retire, never delete.** Retiring is refused while anything uses the assumption (lines, catalog items, day types and the overnight shift, team positions, one-time team costs, expense rows) or a proposal is open. A retired assumption can be restored with its value.
+- **Paste several** on the Assumptions page: one per line as description, purpose, value. The rows are read and shown first, and nothing is added until every row is right. The person pasting owns them.
+- A new program starts with no assumptions. Copying them from another program takes every assumption that is not retired, at its adopted value, as version 1 with the same key, description and purpose; the person making the copy owns them.
+
+Fields that pick an assumption still store its key as text. Each becomes a stored link when its own record type is reworked (day types, catalog items, forecast lines and expense rows, team plan). Keys never change, so the text stays right until then.
+
+API: `GET /programs/:id/assumptions` (`?include=retired`), `POST /programs/:id/assumptions`, `POST /programs/:id/assumptions/bulk`, `POST /programs/:id/assumptions/proposals`, `/adopt`, `/discard`, `PATCH /programs/:id/assumptions/:key`, `POST /programs/:id/assumptions/:key/retire`, `/reactivate`, and `GET /programs/:id/assumptions/:key/history`, `/events`.
 
 ## Starting from a blank database
 

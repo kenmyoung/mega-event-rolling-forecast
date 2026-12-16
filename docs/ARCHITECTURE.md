@@ -25,7 +25,7 @@ Identity: Microsoft Entra ID (M365 single sign-on, OIDC)
 ### Data
 
 - PostgreSQL, one schema, every row scoped by `program_id` (NFR-12).
-- Versioned entities (assumptions, client rates, venue plans) keep every version; a partial unique index enforces one Active and at most one Proposed per key (ASM-02).
+- Versioned entities (assumptions, client rates, venue plans) keep every version; a partial unique index enforces one Active and at most one Proposed per key (ASM-02). An assumption is one record (`assumption_defs`: key, description, purpose, value type, owner) with its versions beneath (`assumptions`).
 - `audit_event` table records actor, entity, old and new value for every write (NFR-03).
 - Snapshots store the frozen engine *inputs* plus the full engine *output* as JSON. That makes any two snapshots comparable at line level and enables the price / volume bridge later (SNP-03).
 - Amounts are stored as `numeric(18,2)`, rates as `numeric(18,4)` (NFR-08). The engine computes in double precision, like the workbook; rounding happens only at storage and display.

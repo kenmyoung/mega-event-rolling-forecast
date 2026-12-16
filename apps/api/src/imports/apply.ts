@@ -8,6 +8,7 @@ import { readRateData } from '../rates/book.js';
 import { readDayRates } from '../rates/day-rates.js';
 import type { CurrentRates, RateCardPlan } from './rate-card.js';
 import { listKey, type RentalTermsInput } from '@rolling-forecast/domain';
+import { liveAssumptionKeys } from '../assumptions.js';
 import { audit, businessFields } from '../audit.js';
 import { addListValues, readLists } from '../lists.js';
 
@@ -36,6 +37,7 @@ export async function currentRates(db: Db, programId: string): Promise<CurrentRa
     dayTypeCodes: new Set((await readDayRates(db, programId))?.dayTypes.map((d) => d.code) ?? []),
     units: new Set((await readLists(db, programId, 'unit')).map((r) => listKey(r.value))),
     disciplines: new Set((await readLists(db, programId, 'discipline')).map((r) => listKey(r.value))),
+    marginKeys: await liveAssumptionKeys(db, programId, 'Margin'),
   };
 }
 

@@ -22,8 +22,9 @@ import { assertStillManageable, creatorRoles, insertRoles, loadRoles, principals
 import { audit, businessFields } from '../audit.js';
 import { principalFor, requireUser } from '../auth.js';
 import type { Db } from '../db/client.js';
-import { assumptions, programMembers, programs, roleRights, roles, users } from '../db/schema.js';
+import { programMembers, programs, roleRights, roles, users } from '../db/schema.js';
 import { conflict, forbidden, notFound } from '../http.js';
+import { copyAssumptions } from '../assumptions.js';
 import { copyLists, seedLists } from '../lists.js';
 
 type ProgramRow = typeof programs.$inferSelect;
@@ -121,14 +122,8 @@ export function programRoutes(app: FastifyInstance, db: Db) {
       // Lists start with the unit starters, or with the copied program's values.
       if (source && copy?.parts.includes('lists')) await copyLists(t, source.id, p!.id, user.id);
       else await seedLists(t, p!.id, user.id);
-      if (source && copy?.parts.includes('assumptions')) {
-        const rows = await t.select().from(assumptions).where(and(eq(assumptions.programId, source.id), eq(assumptions.status, 'Active'), isNull(assumptions.deletedAt)));
-        if (rows.length) {
-          await t.insert(assumptions).values(
-            rows.map((a) => ({ programId: p!.id, key: a.key, versionNo: 1, status: 'Active', value: a.value, driverType: a.driverType, description: a.description, unit: a.unit, confidence: a.confidence, owner: a.owner, createdBy: user.id, updatedBy: user.id })),
-          );
-        }
-      }
+      // After the lists, so a per-unit finds its value in the new program.
+      if (source && copy?.parts.includes('assumptions')) await copyAssumptions(t, source.id, p!.id, user.id);
       return p!;
     });
     reply.status(201);

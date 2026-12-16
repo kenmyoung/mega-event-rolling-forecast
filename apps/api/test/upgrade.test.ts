@@ -133,6 +133,25 @@ describe.each(fixtures.map((f) => [f.version, f] as const))('upgrading a v%s dat
     }
     expect([...nowItems.values()].some((r) => r.list === 'expense_category' || r.list === 'discipline' || r.list === 'cluster')).toBe(false);
 
+    // Assumptions (pass 3): each became one record with its versions beneath. Its purpose comes from where it is used.
+    type OldAssumption = { id: string; program_id: string; key: string; description: string; unit: string };
+    const oldAssumptions = fixture.tables.assumptions as OldAssumption[];
+    const lineKeys = fixture.tables.forecast_lines as { revenue_assumption_key: string; margin_assumption_key: string }[];
+    const itemKeys = fixture.tables.catalog_items as { fallback_margin_key: string }[];
+    for (const old of oldAssumptions) {
+      const [now] = (await client.query<{ key: string; description: string; purpose: string; value_type: string; version_key: string }>(
+        'select d.key, d.description, d.purpose, d.value_type, a.key as version_key from assumptions a join assumption_defs d on d.id = a.def_id where a.id = $1',
+        [old.id],
+      )).rows;
+      expect(now, `assumption ${old.key}`).toMatchObject({ key: old.key, version_key: old.key, description: old.description });
+      const asMargin = lineKeys.some((l) => l.margin_assumption_key === old.key) || itemKeys.some((i) => i.fallback_margin_key === old.key);
+      const asRevenue = lineKeys.some((l) => l.revenue_assumption_key === old.key);
+      if (asMargin) expect(now).toMatchObject({ purpose: 'Margin', value_type: 'Percentage' });
+      else if (asRevenue) expect(now).toMatchObject({ purpose: 'Revenue estimate', value_type: 'Money' });
+    }
+    const defCount = (await client.query<{ n: number }>('select count(*)::int as n from assumption_defs')).rows[0]!.n;
+    expect(defCount).toBe(new Set(oldAssumptions.map((a) => `${a.program_id}|${a.key}`)).size);
+
     // Seeding again leaves the existing program alone.
     expect(await seedDemo(db)).toEqual({ skipped: true });
 
@@ -147,6 +166,9 @@ describe.each(fixtures.map((f) => [f.version, f] as const))('upgrading a v%s dat
         const res = await app.inject({ url: `/programs/${program.id}${path}`, cookies });
         expect(res.statusCode, `${path}: ${res.body.slice(0, 200)}`).toBe(200);
       }
+      const listed = (await app.inject({ url: `/programs/${program.id}/assumptions`, cookies })).json() as { key: string; misused: string }[];
+      expect(listed.map((a) => a.key).sort()).toEqual((fixture.tables.assumptions as { key: string; status: string; deleted_at: string | null }[]).filter((a) => a.status === 'Active' && !a.deleted_at).map((a) => a.key).sort());
+      expect(listed.filter((a) => a.misused)).toEqual([]);
       const lines = (await app.inject({ url: `/programs/${program.id}/lines`, cookies })).json() as unknown[];
       expect(lines).toHaveLength(fixture.tables.forecast_lines!.length);
       // New writes still work (sequences moved past the loaded ids).
@@ -180,6 +202,69 @@ describe('upgrading lists that would break the new rules', () => {
       const live = rows.filter((r) => !r.deleted_at);
       expect(live).toEqual([{ list: 'unit', value: first.value, deleted_at: null, delete_reason: null }]);
       expect(rows.filter((r) => r.deleted_at).map((r) => r.delete_reason).sort()).toEqual(['Not a list the app has: colours', 'Same name as another value in the list', 'Same name as another value in the list']);
+    } finally {
+      await client.close();
+    }
+  }, 60_000);
+});
+
+describe('upgrading assumptions from before purposes and owners', () => {
+  it('reads each purpose from its use, links owner and unit by name, and keeps every version', async () => {
+    const fixture = fixtures.at(-1)!;
+    const client = new PGlite();
+    const db = drizzle(client, { schema }) as unknown as Db;
+    const upTo = async (n: number) => {
+      const m = migrationsUpTo(n);
+      try {
+        await migrate(db as any, { migrationsFolder: m.folder });
+      } finally {
+        m.cleanup();
+      }
+    };
+    await upTo(fixture.migrations.length);
+    await load(client, fixture);
+    // The schema as it stood just before assumptions changed.
+    await upTo(journal.entries.findIndex((e) => e.tag === '0021_assumptions'));
+    const programId = (fixture.tables.programs as { id: string }[])[0]!.id;
+    const member = (await client.query<{ id: string; display_name: string }>('select u.id, u.display_name from users u join program_members m on m.user_id = u.id where m.program_id = $1 limit 1', [programId])).rows[0]!;
+    const unit = (await client.query<{ id: string; value: string }>(`select id, value from reference_items where program_id = $1 and list = 'unit' and deleted_at is null limit 1`, [programId])).rows[0]!;
+    const line = (fixture.tables.forecast_lines as { id: string }[])[0]!;
+    const add = (key: string, versionNo: number, status: string, o: { driver?: string; unit?: string; owner?: string; description?: string; deleted?: boolean } = {}) =>
+      client.query(
+        `insert into assumptions (program_id, key, version_no, status, value, driver_type, unit, owner, description, deleted_at) values ($1, $2, $3, $4, 0.5, $5, $6, $7, $8, $9)`,
+        [programId, key, versionNo, status, o.driver ?? '', o.unit ?? '', o.owner ?? '', o.description ?? '', o.deleted ? new Date().toISOString() : null],
+      );
+    // Named as an uplift by the overnight shift; its owner is typed as a name.
+    await add('UP-NIGHT', 1, 'Active', { driver: 'Rate', unit: '%', owner: ` ${member.display_name.toUpperCase()} ` });
+    await client.query(`update programs set day_rates = $2 where id = $1`, [programId, JSON.stringify({ dayTypes: [], holidays: [], overnight: { clientUpliftId: 'UP-NIGHT' } })]);
+    // Labelled a margin but used as a line's revenue estimate: the use decides.
+    await add('MIXED', 1, 'Active', { driver: 'Margin %', unit: 'USD' });
+    await client.query(`update forecast_lines set revenue_assumption_key = 'MIXED' where id = $1`, [line.id]);
+    // Used by nothing, with a unit from the Units list and an owner nobody on the team matches.
+    await add('LOOSE', 1, 'Active', { unit: unit.value.toUpperCase(), owner: 'Someone who left' });
+    // Several versions: the newest live one describes it. A status the app never wrote becomes history.
+    await add('MANY', 1, 'Draft', { description: 'First', driver: 'Unit cost' });
+    await add('MANY', 2, 'Active', { description: 'Current', driver: 'Unit cost' });
+    await add('MANY', 3, 'Proposed', { description: 'Discarded', driver: 'Unit cost', deleted: true });
+    // Only ever a discarded proposal.
+    await add('GONE', 1, 'Proposed', { deleted: true });
+    const before = (await client.query<{ n: number }>('select count(*)::int as n from assumptions')).rows[0]!.n;
+    try {
+      await migrate(db as any, { migrationsFolder: MIGRATIONS });
+      expect((await client.query<{ n: number }>('select count(*)::int as n from assumptions')).rows[0]!.n).toBe(before);
+      const defs = new Map(
+        (await client.query<{ key: string; purpose: string; value_type: string; description: string; owner_id: string | null; per_unit_id: string | null; deleted_at: string | null }>(
+          'select key, purpose, value_type, description, owner_id, per_unit_id, deleted_at from assumption_defs where program_id = $1',
+          [programId],
+        )).rows.map((d) => [d.key, d]),
+      );
+      expect(defs.get('UP-NIGHT')).toMatchObject({ purpose: 'Labor uplift', value_type: 'Percentage', owner_id: member.id, per_unit_id: null });
+      expect(defs.get('MIXED')).toMatchObject({ purpose: 'Revenue estimate', value_type: 'Money', owner_id: null });
+      expect(defs.get('LOOSE')).toMatchObject({ purpose: 'Other', value_type: 'Number', owner_id: null, per_unit_id: unit.id, deleted_at: null });
+      expect(defs.get('MANY')).toMatchObject({ purpose: 'Unit cost', value_type: 'Money', description: 'Current' });
+      expect(defs.get('GONE')!.deleted_at).not.toBeNull();
+      const many = (await client.query<{ version_no: number; status: string }>(`select version_no, status from assumptions where program_id = $1 and key = 'MANY' order by version_no`, [programId])).rows;
+      expect(many).toEqual([{ version_no: 1, status: 'Superseded' }, { version_no: 2, status: 'Active' }, { version_no: 3, status: 'Proposed' }]);
     } finally {
       await client.close();
     }

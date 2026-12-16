@@ -15,6 +15,7 @@ import {
   type SheetPicks,
 } from '@rolling-forecast/domain';
 import type { AssumptionRow, Cell, SheetInfo } from './api';
+import { assumptionChoices } from './assumption-choices';
 
 export interface PickerState {
   agreement: 'Draft' | 'Submitted' | 'Agreed';
@@ -134,21 +135,5 @@ export function previewBody(state: PickerState) {
 
 export { key as sheetKey };
 
-/**
- * Assumptions to offer as a fallback margin: those whose driver type says
- * margin, or every key when none does. The key already chosen is always offered.
- */
-export function marginChoices(rows: AssumptionRow[], current: string): { key: string; label: string }[] {
-  const live = rows.map((r) => ({ key: r.key, v: r.active ?? r.proposed })).filter((r) => r.v);
-  const margins = live.filter((r) => /margin/i.test(r.v!.driverType));
-  const pool = margins.length ? margins : live;
-  const out = pool
-    .map((r) => {
-      const pct = r.v!.value <= 1 && r.v!.value >= -1 ? `${Math.round(r.v!.value * 1000) / 10}%` : String(r.v!.value);
-      const what = r.v!.description ? ` · ${r.v!.description}` : '';
-      return { key: r.key, label: `${r.key} (${pct})${what}` };
-    })
-    .sort((a, b) => a.key.localeCompare(b.key));
-  if (current && !out.some((o) => o.key === current)) out.unshift({ key: current, label: `${current} (not an assumption)` });
-  return out;
-}
+/** Assumptions to offer as a fallback margin: the live ones whose purpose is Margin. The key already chosen is always shown. */
+export const marginChoices = (rows: AssumptionRow[], current: string): { key: string; label: string }[] => assumptionChoices(rows, 'fallbackMargin', current).map(({ key, label }) => ({ key, label }));

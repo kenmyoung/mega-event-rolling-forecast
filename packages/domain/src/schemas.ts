@@ -274,17 +274,6 @@ export const mixCreateSchema = z.object({
     .refine((c) => Math.abs(c.reduce((s, x) => s + x.share, 0) - 1) <= 0.001, 'Shares must total 100%'),
 });
 
-/** A new assumption; its first version is Active. */
-export const assumptionCreateSchema = z.object({
-  key: code,
-  value: z.number().finite(),
-  driverType: z.string().trim().max(100).default(''),
-  description: z.string().trim().max(500).default(''),
-  unit: z.string().trim().max(40).default(''),
-  confidence: z.string().trim().max(40).default(''),
-  owner: z.string().trim().max(100).default(''),
-});
-
 // ---- Rate-card import (RCT-04, INT-01) ----
 
 /** A regular expression, checked for validity. */
@@ -411,46 +400,6 @@ export const rateCardMappingSchema = z.object({
 export type RateCardMapping = z.infer<typeof rateCardMappingSchema>;
 
 export const importCommitSchema = z.object({ version: z.number().int() });
-
-// ---- Assumption versions (ASM-01 to ASM-04) ----
-
-const assumptionDetails = {
-  driverType: z.string().trim().max(100).optional(),
-  description: z.string().trim().max(500).optional(),
-  unit: z.string().trim().max(40).optional(),
-  confidence: z.string().trim().max(40).optional(),
-  owner: z.string().trim().max(100).optional(),
-};
-
-/** Propose new values. An open proposal for the same key is replaced. Details default to the current version's. */
-export const assumptionProposalSchema = z.object({
-  note,
-  items: z
-    .array(z.object({ key: code, value: z.number().finite(), ...assumptionDetails }))
-    .min(1)
-    .max(2000)
-    .refine((l) => new Set(l.map((i) => i.key)).size === l.length, 'Each key can appear only once'),
-});
-
-/**
- * Change an assumption's descriptive details in place: they do not change any
- * figure, so they need no proposal. Unit and value are not editable here,
- * because a new unit changes what the value means.
- */
-export const assumptionDetailsSchema = z
-  .object({
-    description: z.string().trim().max(500).optional(),
-    confidence: z.string().trim().max(40).optional(),
-    owner: z.string().trim().max(100).optional(),
-    note,
-  })
-  .refine((d) => d.description !== undefined || d.confidence !== undefined || d.owner !== undefined, 'Nothing to change');
-
-/** Retire an assumption, or bring a retired one back. A reason is required. */
-export const assumptionRetireSchema = z.object({ note: z.string().trim().min(1, 'Give a reason').max(1000) });
-
-/** Adopt or discard open proposals. Omit keys for every open proposal. */
-export const assumptionSelectionSchema = z.object({ note, keys: z.array(code).min(1).max(2000).optional() });
 
 // ---- Forecast lines and quantities (FCL-01 to FCL-05) ----
 

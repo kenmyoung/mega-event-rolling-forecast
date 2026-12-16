@@ -14,7 +14,7 @@ const url = (p: string) => `/programs/${ctx.programId}${p}`;
 
 const position = {
   code: 'T-001', area: 'Central', title: 'Team lead', employment: 'Employee', roleCode: 'LAB-SUP', tier: 'Approved',
-  annualSalary: 130_000, benefitsAssumptionKey: 'TEAM-BEN', bonusAssumptionKey: 'TEAM-BON',
+  annualSalary: 130_000, benefitsAssumptionKey: 'A-001', bonusAssumptionKey: 'A-002',
   weeks: { '2029-06-04': 1, '2029-06-11': 1, '2029-06-18': 2 },
 };
 
@@ -26,8 +26,9 @@ describe('team plan', () => {
     const director = await ctx.as('director@example.com');
     before = (await director('GET', url('/cockpit'))).json().kpis;
     expect((await director('POST', url('/team/positions'), position)).statusCode).toBe(400); // unknown assumption
-    for (const [key, value] of [['TEAM-BEN', 0.3], ['TEAM-BON', 0.1]] as const)
-      expect((await director('POST', url('/assumptions'), { key, value, unit: '%', description: 'Team pay' })).statusCode).toBe(201);
+    // The app gives each new assumption the next key.
+    for (const [key, value] of [['A-001', 0.3], ['A-002', 0.1]] as const)
+      expect((await director('POST', url('/assumptions'), { value, purpose: 'Team cost rate', description: 'Team pay' })).json()).toMatchObject({ key, status: 'Active' });
     const res = await director('POST', url('/team/positions'), position);
     expect(res.statusCode, res.body).toBe(201);
     id = res.json().id;
@@ -336,15 +337,20 @@ describe('one-time team costs', () => {
     expect(res.statusCode, res.body).toBe(201);
     positionId = res.json().id;
     const before = find((await director('GET', url('/team'))).json()).cost;
-    const rule = { name: 'Onboarding', basis: 'Salary %', assumptionKey: 'ONB-PCT', appliesTo: 'Employees' };
+    const rule = { name: 'Onboarding', basis: 'Salary %', assumptionKey: 'A-003', appliesTo: 'Employees' };
     expect((await director('POST', url('/team/one-time-rules'), rule)).statusCode).toBe(400);
-    for (const [key, value] of [['ONB-PCT', 0.15], ['IT-EACH', 3000]] as const)
-      expect((await director('POST', url('/assumptions'), { key, value, unit: key === 'IT-EACH' ? 'USD' : '%', description: 'One-time' })).statusCode).toBe(201);
+    for (const [key, value, purpose] of [['A-003', 0.15, 'Team cost rate'], ['A-004', 3000, 'Unit cost']] as const)
+      expect((await director('POST', url('/assumptions'), { value, purpose, description: 'One-time' })).json()).toMatchObject({ key });
+    // A share of salary takes a team cost rate, not a unit cost; an amount per person the other way round.
+    const wrong = await director('POST', url('/team/one-time-rules'), { ...rule, assumptionKey: 'A-004' });
+    expect(wrong.statusCode).toBe(400);
+    expect(wrong.json().error).toMatch(/purpose is Unit cost/);
+    expect((await director('POST', url('/team/one-time-rules'), { name: 'IT equipment', basis: 'Per person', assumptionKey: 'A-003' })).statusCode).toBe(400);
     let r = await director('POST', url('/team/one-time-rules'), rule);
     expect(r.statusCode, r.body).toBe(201);
     ruleId = r.json().id;
     expect((await director('POST', url('/team/one-time-rules'), rule)).statusCode).toBe(409);
-    r = await director('POST', url('/team/one-time-rules'), { name: 'IT equipment', basis: 'Per person', assumptionKey: 'IT-EACH' });
+    r = await director('POST', url('/team/one-time-rules'), { name: 'IT equipment', basis: 'Per person', assumptionKey: 'A-004' });
     expect(r.statusCode, r.body).toBe(201);
     const hr = await ctx.as('hr@example.com');
     expect((await hr('POST', url('/team/one-time-rules'), { ...rule, name: 'X' })).statusCode).toBe(403);

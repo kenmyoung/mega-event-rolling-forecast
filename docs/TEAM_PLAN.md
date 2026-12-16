@@ -19,7 +19,7 @@ percentages and charge rules are entered per program.
 | Tier | Quantity tier, for confidence and ranges like any other quantity |
 | Annual salary | Employees only: the budget salary for open seats and people whose pay isn't entered. Seen only by roles with `pay.view` |
 | Day cost | Contractors only: the budget day cost, as above. Seen only by roles with `pay.view` |
-| Benefits, bonus | Assumption keys (fractions of salary), so changes can be previewed and adopted |
+| Benefits, bonus | Assumptions whose purpose is Team cost rate (a share of salary), so changes can be previewed and adopted |
 | Bonus month | When the bonus is paid. Blank = the month of the last day worked |
 | Charged share | 0–100% of worked days charged to the client |
 | Uncharged windows | Date ranges with no charge, for example before the client contract starts |
@@ -76,7 +76,7 @@ costs** tab.
 | --- | --- |
 | Name | What the cost is |
 | Worked out as | % of annual salary, or an amount per person |
-| Value | An assumption key, so changes can be previewed and adopted |
+| Value | An assumption, so changes can be previewed and adopted: a Team cost rate for a share of salary, a Unit cost for an amount per person |
 | Months from start, spread | When the cost falls: 0 = the start month, −1 = the month before; spread evenly over that many months |
 | Applies to | Employees, contractors, everyone, or picked positions |
 | Every new person | On (default): replacements pick it up too. Off: only a seat's first hire |

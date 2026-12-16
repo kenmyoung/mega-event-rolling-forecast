@@ -6,6 +6,7 @@
 
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Fragment, useId, useState, type ReactNode } from 'react';
+import { AssumptionSelect } from '../components/AssumptionSelect';
 import { api, type AssumptionRow, type TeamOneTimeBasis, type TeamOneTimeRule, type TeamOneTimeScope, type TeamPlan } from '../api';
 import { DeleteWithReason } from '../components/LineEditing';
 import { useProgram } from '../components/Shell';
@@ -241,8 +242,7 @@ function RuleForm({ team, assumptions, rule, onDone }: { team: TeamPlan; assumpt
   const { dirty } = useUnsavedChanges(f);
   const offset = Number.parseInt(f.offsetMonths, 10);
   const spread = Number.parseInt(f.spreadMonths, 10);
-  const keys = assumptions.filter((a) => a.active || a.proposed);
-  const chosen = keys.find((a) => a.key === f.assumptionKey);
+  const chosen = assumptions.find((a) => a.key === f.assumptionKey);
   const value = chosen?.active?.value ?? chosen?.proposed?.value;
   const valid = f.name.trim() && f.assumptionKey && Number.isFinite(offset) && Number.isFinite(spread) && spread >= 1 && (f.appliesTo !== 'Positions' || f.positionIds.length > 0);
   const save = useMutation({
@@ -287,20 +287,12 @@ function RuleForm({ team, assumptions, rule, onDone }: { team: TeamPlan; assumpt
                 ? `${pct(value)} of salary${value > 1 ? '. Over 100%: is the assumption a fraction?' : ''}`
                 : `${money(value, team.currency, { compact: false })} per person`
               : f.basis === 'Salary %'
-                ? 'A fraction, such as 0.15 for 15%. Add it under Assumptions to preview and adopt changes'
-                : 'An amount per person. Add it under Assumptions to preview and adopt changes'
+                ? 'An assumption whose purpose is Team cost rate. Add it under Assumptions to preview and adopt changes'
+                : 'An assumption whose purpose is Unit cost. Add it under Assumptions to preview and adopt changes'
           }
         >
           {(id) => (
-            <select id={id} value={f.assumptionKey} onChange={set('assumptionKey')} required>
-              <option value="">Choose…</option>
-              {keys.map((a) => (
-                <option key={a.key} value={a.key}>
-                  {a.key}
-                  {(a.active ?? a.proposed)?.description ? ` – ${(a.active ?? a.proposed)!.description}` : ''}
-                </option>
-              ))}
-            </select>
+            <AssumptionSelect id={id} rows={assumptions} use={f.basis === 'Salary %' ? 'oneTimeSalary' : 'oneTimePerPerson'} value={f.assumptionKey} onChange={(k) => setF({ ...f, assumptionKey: k })} none="Choose…" required />
           )}
         </F>
         <F label="Months from start" hint="0 = the start month; −1 = the month before">

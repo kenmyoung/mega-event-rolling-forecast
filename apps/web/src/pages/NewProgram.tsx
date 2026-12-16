@@ -15,7 +15,7 @@ const PARTS = [
   { key: 'roles', label: 'Roles & Rights', hint: 'Its roles and the rights each one holds, without its people' },
   { key: 'bands', label: 'Tier percentages', hint: 'The low and high percentages on every tier' },
   { key: 'lists', label: 'Lists', hint: 'The names in each list, in their order. Retired values are left behind' },
-  { key: 'assumptions', label: 'Assumptions', hint: 'Margins and other drivers, at their current values' },
+  { key: 'assumptions', label: 'Assumptions', hint: 'Every assumption that is not retired, at its adopted value. You become the owner' },
 ] as const;
 
 export function NewProgramPage() {

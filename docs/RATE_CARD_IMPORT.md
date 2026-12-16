@@ -34,8 +34,8 @@ only coded sheets are templates, the upload is planned at once and opens on the 
 Other cards are mapped on screen: each heading gets a dropdown saying what the column holds, suggested from
 the heading words (`suggestColumns` in `packages/domain/src/rate-card-columns.ts`) and turned into the
 mapping below (`sheetMappingFromPicks`). **New items from this import** sets `defaults.discipline` and
-`defaults.fallbackMarginKey` on every loaded sheet; the margin list is the program's assumptions whose driver type
-mentions margin (all keys when none does). A stored mapping opens as picks; settings the picker does not show
+`defaults.fallbackMarginKey` on every loaded sheet; the margin list is the program's live assumptions whose
+purpose is Margin. A mapping that names anything else loads its new items without a fallback margin and says so in the log. A stored mapping opens as picks; settings the picker does not show
 (code pattern, exclusions, rules, defaults, `orColumn`, `onlyIfDifferent`) are kept as they are. The JSON
 mapping below is what the screen sends and what the preview endpoint takes.
 

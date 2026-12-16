@@ -6,6 +6,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Fragment, useId, useState, type ReactNode } from 'react';
 import { api, type AssumptionRow, type ExpenseRow, type LineDetail } from '../api';
+import { AssumptionSelect } from './AssumptionSelect';
 import { expenseBasisLabel, EXPENSE_BASES } from '../expense-view';
 import { money, month, monthRange, number } from '../format';
 import { FORECAST_KEYS } from '../queries';
@@ -171,7 +172,8 @@ function ExpenseRowForm({ programId, lineId, currency, row, onDone }: { programI
   const quantity = parseNum(f.quantity);
   const unitCost = f.unitCostAssumptionKey ? 0 : parseNum(f.unitCost);
   const chosen = (assumptions.data ?? []).find((a) => a.key === f.unitCostAssumptionKey);
-  const keyValue = chosen?.active?.value ?? chosen?.proposed?.value;
+  // A proposed-only assumption counts as zero until it is adopted.
+  const keyValue = chosen?.active?.value;
   const effective = f.unitCostAssumptionKey ? keyValue ?? 0 : unitCost ?? 0;
   const valid = f.description.trim() && quantity !== null && quantity >= 0 && (f.unitCostAssumptionKey || (unitCost !== null && unitCost >= 0));
   const save = useMutation({
@@ -206,19 +208,9 @@ function ExpenseRowForm({ programId, lineId, currency, row, onDone }: { programI
         <F label="Unit" hint="trip, user, month…">
           {(id) => <input id={id} value={f.unit} onChange={set('unit')} maxLength={40} style={{ width: 120 }} />}
         </F>
-        <F label="Unit cost from" hint={f.unitCostAssumptionKey ? `${money(keyValue ?? 0, currency, { compact: false })} each, previewed and adopted with assumptions` : 'Or type the unit cost'}>
+        <F label="Unit cost from" hint={f.unitCostAssumptionKey ? `${money(keyValue ?? 0, currency, { compact: false })} each, previewed and adopted with assumptions` : 'An assumption whose purpose is Unit cost, or type the unit cost'}>
           {(id) => (
-            <select id={id} value={f.unitCostAssumptionKey} onChange={set('unitCostAssumptionKey')}>
-              <option value="">Typed below</option>
-              {(assumptions.data ?? [])
-                .filter((a) => a.active || a.proposed)
-                .map((a) => (
-                  <option key={a.key} value={a.key}>
-                    {a.key}
-                    {(a.active ?? a.proposed)?.description ? ` – ${(a.active ?? a.proposed)!.description}` : ''}
-                  </option>
-                ))}
-            </select>
+            <AssumptionSelect id={id} rows={assumptions.data ?? []} use="expenseUnitCost" value={f.unitCostAssumptionKey} onChange={(k) => setF({ ...f, unitCostAssumptionKey: k })} none="Typed below" />
           )}
         </F>
         {!f.unitCostAssumptionKey && (

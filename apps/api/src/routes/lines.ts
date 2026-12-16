@@ -20,10 +20,11 @@ import {
   type Principal,
 } from '@rolling-forecast/domain';
 import { calculateProgram, type LineResult, type PricedRow } from '@rolling-forecast/engine';
+import { checkAssumptionPick, checkAssumptionPicks } from '../assumptions.js';
 import { audit, businessFields } from '../audit.js';
 import { principalFor } from '../auth.js';
 import type { Db } from '../db/client.js';
-import { assumptions, catalogItems, expenseRows, forecastLines, mixProfiles, quantityRows, referenceItems, venues } from '../db/schema.js';
+import { catalogItems, expenseRows, forecastLines, mixProfiles, quantityRows, referenceItems, venues } from '../db/schema.js';
 import { loadProgramInput } from '../forecast/input.js';
 import { readForecastData } from '../forecast/lines-data.js';
 import { conflict, forbidden, HttpError, notFound } from '../http.js';
@@ -182,16 +183,23 @@ export function lineRoutes(app: FastifyInstance, db: Db) {
     });
   }
 
-  async function checkExpenseRow(programId: string, b: { unitCostAssumptionKey?: string }) {
-    if (!b.unitCostAssumptionKey) return;
-    const [k] = await db.select({ key: assumptions.key }).from(assumptions).where(and(eq(assumptions.programId, programId), eq(assumptions.key, b.unitCostAssumptionKey), isNull(assumptions.deletedAt), inArray(assumptions.status, ['Active', 'Proposed']))).limit(1);
-    if (!k) throw badRequest(`Unknown assumption "${b.unitCostAssumptionKey}"`);
-  }
+  /** A cost row's unit cost can come from a live assumption whose purpose is Unit cost. */
+  const checkExpenseRow = (programId: string, b: { unitCostAssumptionKey?: string }, current?: { unitCostAssumptionKey: string }) =>
+    checkAssumptionPick(db, programId, b.unitCostAssumptionKey, 'expenseUnitCost', current?.unitCostAssumptionKey);
 
   /** A line's Category picks from the Revenue categories until lines get their two category fields. */
   const LINE_LISTS = [['workstream', 'workstream', 'Workstreams'], ['category', 'revenue_category', 'Revenue categories']] as const;
 
-  async function checkLineRefs(programId: string, body: { venueId?: string; workstream?: string; category?: string }, current?: { workstream: string; category: string }) {
+  async function checkLineRefs(
+    programId: string,
+    body: { venueId?: string; workstream?: string; category?: string; revenueAssumptionKey?: string; marginAssumptionKey?: string },
+    current?: { workstream: string; category: string; revenueAssumptionKey: string; marginAssumptionKey: string },
+  ) {
+    // A line's revenue estimate and margin each name a live assumption with that purpose.
+    await checkAssumptionPicks(db, programId, [
+      { key: body.revenueAssumptionKey, use: 'lineRevenue', current: current?.revenueAssumptionKey },
+      { key: body.marginAssumptionKey, use: 'lineMargin', current: current?.marginAssumptionKey },
+    ]);
     if (body.venueId) {
       const [v] = await db.select({ id: venues.id }).from(venues).where(and(eq(venues.id, body.venueId), eq(venues.programId, programId), isNull(venues.deletedAt)));
       if (!v) throw badRequest('Unknown venue');
@@ -455,9 +463,9 @@ export function lineRoutes(app: FastifyInstance, db: Db) {
     const { programId, lineId, rowId } = req.params as { programId: string; lineId: string; rowId: string };
     const { who, line } = await expenseLine(req, programId, lineId);
     const { version, quantity, unitCost, ...rest } = expenseRowUpdateSchema.parse(req.body);
-    await checkExpenseRow(programId, rest);
     const [before] = await db.select().from(expenseRows).where(and(eq(expenseRows.id, rowId), eq(expenseRows.lineId, line.id), isNull(expenseRows.deletedAt)));
     if (!before) throw notFound('Row not found');
+    await checkExpenseRow(programId, rest, before);
     const changes: Partial<typeof expenseRows.$inferInsert> = { ...rest };
     if (quantity !== undefined) changes.quantity = String(quantity);
     if (unitCost !== undefined) changes.unitCost = String(unitCost);

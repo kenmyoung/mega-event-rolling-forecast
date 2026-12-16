@@ -6,6 +6,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { cloneElement, useId, useState, type FormEvent, type ReactElement } from 'react';
 import { api, type AssumptionRow, type LineDetail } from '../api';
+import { AssumptionSelect } from './AssumptionSelect';
 import { money } from '../format';
 import { pickerValues } from '../lists-view';
 import { FORECAST_KEYS, useCatalog, useMixes, useReference, useVenues } from '../queries';
@@ -81,7 +82,7 @@ export function LineForm({ programId, line, seesCosts, defaults, onDone, onCance
   const set = (patch: Partial<LineFormValues>) => setV((x) => ({ ...x, ...patch }));
   const { dirty } = useUnsavedChanges(v);
   const leave = useLeaveWithoutAsking();
-  const keys = (assumptions.data ?? []).map((a) => a.key);
+  const picks = assumptions.data ?? [];
 
   const save = useMutation({
     mutationFn: () => {
@@ -157,11 +158,11 @@ export function LineForm({ programId, line, seesCosts, defaults, onDone, onCance
         </Field>
         {seesCosts && v.model !== 'Expense' && (
           <>
-            <Field label="Revenue assumption" hint="Used while the line has no quantities">
-              <ListInput value={v.revenueAssumptionKey} onChange={(x) => set({ revenueAssumptionKey: x })} options={keys} />
+            <Field label="Revenue assumption" hint="Used while the line has no quantities. Offers assumptions whose purpose is Revenue estimate">
+              <AssumptionSelect rows={picks} use="lineRevenue" value={v.revenueAssumptionKey} onChange={(x) => set({ revenueAssumptionKey: x })} />
             </Field>
-            <Field label="Margin assumption">
-              <ListInput value={v.marginAssumptionKey} onChange={(x) => set({ marginAssumptionKey: x })} options={keys} />
+            <Field label="Margin assumption" hint="Offers assumptions whose purpose is Margin">
+              <AssumptionSelect rows={picks} use="lineMargin" value={v.marginAssumptionKey} onChange={(x) => set({ marginAssumptionKey: x })} />
             </Field>
           </>
         )}
