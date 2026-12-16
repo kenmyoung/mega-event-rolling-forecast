@@ -4,6 +4,7 @@
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
+import { AssumptionSelect } from './AssumptionSelect';
 import { api, type AssumptionRow, type DayRates, type DayRatesView, type DayTypeSetting } from '../api';
 import { codeFrom, coverage, dayRatesError, mergeHolidays, parseHolidays, shadowed, WEEKDAYS } from '../day-types-view';
 import { date } from '../format';
@@ -21,18 +22,9 @@ export function DayTypesTab() {
   return <DayTypesForm key={q.data.version} view={q.data} saved={saved} setSaved={setSaved} />;
 }
 
-function UpliftPicker({ value, onChange, keys, label, disabled }: { value: string | undefined; onChange: (v: string) => void; keys: { key: string; value: number | null }[]; label: string; disabled: boolean }) {
-  return (
-    <select className="field" aria-label={label} value={value ?? ''} onChange={(e) => onChange(e.target.value)} disabled={disabled}>
-      <option value="">None (base price)</option>
-      {keys.map((k) => (
-        <option key={k.key} value={k.key}>
-          {k.key}
-          {k.value === null ? '' : ` (${k.value >= 0 ? '+' : ''}${+(k.value * 100).toFixed(2)}%)`}
-        </option>
-      ))}
-    </select>
-  );
+/** An uplift is an assumption whose purpose is Labor uplift. */
+function UpliftPicker({ value, onChange, rows, label, disabled }: { value: string | undefined; onChange: (v: string) => void; rows: AssumptionRow[]; label: string; disabled: boolean }) {
+  return <AssumptionSelect className="field" label={label} rows={rows} use="uplift" value={value ?? ''} onChange={onChange} none="None (base price)" disabled={disabled} />;
 }
 
 function DayTypesForm({ view, saved, setSaved }: { view: DayRatesView; saved: boolean; setSaved: (v: boolean) => void }) {
@@ -44,7 +36,7 @@ function DayTypesForm({ view, saved, setSaved }: { view: DayRatesView; saved: bo
   const { dirty } = useUnsavedChanges(s);
   const editable = view.canEdit;
   const assumptions = useQuery({ queryKey: ['assumptions', programId], queryFn: () => api<AssumptionRow[]>(`/programs/${programId}/assumptions`) });
-  const keys = (assumptions.data ?? []).map((a) => ({ key: a.key, value: a.active?.value ?? a.proposed?.value ?? null })).sort((a, b) => a.key.localeCompare(b.key));
+  const keys = assumptions.data ?? [];
   const error = dayRatesError(s);
   const hidden = shadowed(s);
 
@@ -150,10 +142,10 @@ function DayTypesForm({ view, saved, setSaved }: { view: DayRatesView; saved: bo
                       <input type="checkbox" aria-label={`${t.name} covers holidays`} checked={t.holidays} disabled={!editable} onChange={(e) => setType(i, { holidays: e.target.checked })} />
                     </td>
                     <td>
-                      <UpliftPicker label={`${t.name} client uplift`} value={t.clientUpliftId} keys={keys} disabled={!editable} onChange={(v) => setType(i, { clientUpliftId: v || undefined })} />
+                      <UpliftPicker label={`${t.name} client uplift`} value={t.clientUpliftId} rows={keys} disabled={!editable} onChange={(v) => setType(i, { clientUpliftId: v || undefined })} />
                     </td>
                     <td>
-                      <UpliftPicker label={`${t.name} supplier uplift`} value={t.supplierUpliftId} keys={keys} disabled={!editable} onChange={(v) => setType(i, { supplierUpliftId: v || undefined })} />
+                      <UpliftPicker label={`${t.name} supplier uplift`} value={t.supplierUpliftId} rows={keys} disabled={!editable} onChange={(v) => setType(i, { supplierUpliftId: v || undefined })} />
                     </td>
                     <td style={{ whiteSpace: 'nowrap' }}>
                       {editable && (
@@ -205,11 +197,11 @@ function DayTypesForm({ view, saved, setSaved }: { view: DayRatesView; saved: bo
         <div className="form-grid">
           <label className="form-field">
             <span>Client uplift where a card has no overnight price</span>
-            <UpliftPicker label="Overnight client uplift" value={s.overnight.clientUpliftId} keys={keys} disabled={!editable} onChange={(v) => edit({ ...s, overnight: { ...s.overnight, clientUpliftId: v || undefined } })} />
+            <UpliftPicker label="Overnight client uplift" value={s.overnight.clientUpliftId} rows={keys} disabled={!editable} onChange={(v) => edit({ ...s, overnight: { ...s.overnight, clientUpliftId: v || undefined } })} />
           </label>
           <label className="form-field">
             <span>Supplier uplift where a quote has no overnight price</span>
-            <UpliftPicker label="Overnight supplier uplift" value={s.overnight.supplierUpliftId} keys={keys} disabled={!editable} onChange={(v) => edit({ ...s, overnight: { ...s.overnight, supplierUpliftId: v || undefined } })} />
+            <UpliftPicker label="Overnight supplier uplift" value={s.overnight.supplierUpliftId} rows={keys} disabled={!editable} onChange={(v) => edit({ ...s, overnight: { ...s.overnight, supplierUpliftId: v || undefined } })} />
           </label>
         </div>
       </section>

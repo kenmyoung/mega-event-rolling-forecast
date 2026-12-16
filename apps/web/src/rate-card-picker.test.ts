@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { rateCardMappingSchema } from '@rolling-forecast/domain';
+import { NO_ASSUMPTION_USES, rateCardMappingSchema } from '@rolling-forecast/domain';
 import type { SheetInfo } from './api';
 import { headingsAt, initialPicker, marginChoices, previewBody, roleFor, setPick } from './rate-card-picker';
 
@@ -56,9 +56,13 @@ describe('the rate-card column picker', () => {
   });
 
   it('offers margin assumptions as fallback margins', () => {
-    const v = (value: number, driverType: string) => ({ value, driverType, description: '' }) as never;
-    const rows = [{ key: 'M-B', active: v(0.3, 'Margin %'), proposed: null, change: null }, { key: 'REV', active: v(5000, 'Revenue $'), proposed: null, change: null }];
-    expect(marginChoices(rows, '')).toEqual([{ key: 'M-B', label: 'M-B (30%)' }]);
-    expect(marginChoices(rows, 'OLD').map((m) => m.key)).toEqual(['OLD', 'M-B']);
+    const v = (value: number) => ({ value }) as never;
+    const base = { description: '', valueType: 'Percentage', unit: '%', per: null, owner: null, proposed: null, change: null, uses: NO_ASSUMPTION_USES, misused: '' } as const;
+    const rows = [
+      { ...base, id: '1', key: 'A-002', purpose: 'Margin' as const, active: v(0.3) },
+      { ...base, id: '2', key: 'A-001', purpose: 'Revenue estimate' as const, valueType: 'Money' as const, unit: 'USD', active: v(5000) },
+    ];
+    expect(marginChoices(rows, '')).toEqual([{ key: 'A-002', label: 'A-002 (30%)' }]);
+    expect(marginChoices(rows, 'OLD').map((m) => m.key)).toEqual(['OLD', 'A-002']);
   });
 });

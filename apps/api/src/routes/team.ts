@@ -10,10 +10,11 @@ import type { FastifyInstance } from 'fastify';
 import { can, deleteSchema, teamActualSchema, teamOneTimeEntrySchema, teamOneTimeRuleCreateSchema, teamOneTimeRuleUpdateSchema, teamDepartureSchema, teamPersonCreateSchema, teamPersonUpdateSchema, teamPositionBulkSchema, teamPositionCreateSchema, teamPositionUpdateSchema, teamSettingsSchema } from '@rolling-forecast/domain';
 import { addMissingWeeks, calculateProgram, matchPlanToPeople, type TeamOneTimeCost, type TeamPersonResult, type TeamPositionResult, type TeamResult } from '@rolling-forecast/engine';
 import { z } from 'zod';
+import { checkAssumptionPick, checkAssumptionPicks, oneTimeUse } from '../assumptions.js';
 import { audit, businessFields } from '../audit.js';
 import { principalFor } from '../auth.js';
 import type { Db } from '../db/client.js';
-import { assumptions, catalogItems, programs, teamActuals, teamOneTimeEntries, teamOneTimeRules, teamPeople, teamPositions } from '../db/schema.js';
+import { catalogItems, programs, teamActuals, teamOneTimeEntries, teamOneTimeRules, teamPeople, teamPositions } from '../db/schema.js';
 import { loadProgramInput } from '../forecast/input.js';
 import { readCsv } from '../imports/csv.js';
 import { readTeamSheet } from '../imports/team-sheet.js';
@@ -39,15 +40,16 @@ function toColumns(b: PositionInput): Partial<typeof teamPositions.$inferInsert>
 }
 
 export function teamRoutes(app: FastifyInstance, db: Db) {
-  /** Checks references a position makes: its tier, charge-out role and assumptions. */
-  async function checkRefs(programId: string, b: PositionInput) {
-    const [items, keys] = await Promise.all([
-      b.roleCode ? db.select({ code: catalogItems.code }).from(catalogItems).where(and(eq(catalogItems.programId, programId), eq(catalogItems.code, b.roleCode), isNull(catalogItems.deletedAt))) : Promise.resolve([{ code: '' }]),
-      db.select({ key: assumptions.key }).from(assumptions).where(and(eq(assumptions.programId, programId), isNull(assumptions.deletedAt), inArray(assumptions.status, ['Active', 'Proposed']))),
+  /** Checks references a position makes: its charge-out role, and benefits and bonus assumptions whose purpose is Team cost rate. */
+  async function checkRefs(programId: string, b: PositionInput, current?: { benefitsAssumptionKey: string; bonusAssumptionKey: string }) {
+    if (b.roleCode) {
+      const items = await db.select({ code: catalogItems.code }).from(catalogItems).where(and(eq(catalogItems.programId, programId), eq(catalogItems.code, b.roleCode), isNull(catalogItems.deletedAt)));
+      if (!items.length) throw badRequest(`Unknown catalog item "${b.roleCode}"`);
+    }
+    await checkAssumptionPicks(db, programId, [
+      { key: b.benefitsAssumptionKey, use: 'teamRate', current: current?.benefitsAssumptionKey },
+      { key: b.bonusAssumptionKey, use: 'teamRate', current: current?.bonusAssumptionKey },
     ]);
-    if (b.roleCode && !items.length) throw badRequest(`Unknown catalog item "${b.roleCode}"`);
-    const known = new Set(keys.map((k) => k.key));
-    for (const k of [b.benefitsAssumptionKey, b.bonusAssumptionKey]) if (k && !known.has(k)) throw badRequest(`Unknown assumption "${k}"`);
   }
 
   app.get('/programs/:programId/team', async (req) => {
@@ -290,9 +292,9 @@ export function teamRoutes(app: FastifyInstance, db: Db) {
     const { programId, positionId } = req.params as { programId: string; positionId: string };
     const who = await manager(req, programId);
     const { version, ...changes } = teamPositionUpdateSchema.parse(req.body);
-    await checkRefs(programId, changes);
     const [before] = await db.select().from(teamPositions).where(and(eq(teamPositions.id, positionId), eq(teamPositions.programId, programId), isNull(teamPositions.deletedAt)));
     if (!before) throw notFound('Position not found');
+    await checkRefs(programId, changes, before);
     if (changes.code && changes.code !== before.code) {
       const [dup] = await db.select({ id: teamPositions.id }).from(teamPositions).where(and(eq(teamPositions.programId, programId), eq(teamPositions.code, changes.code), isNull(teamPositions.deletedAt)));
       if (dup) throw conflict(`A position with code ${changes.code} already exists`);
@@ -619,11 +621,15 @@ export function teamRoutes(app: FastifyInstance, db: Db) {
 
   // ---------------------------------------------------------------- one-time costs
 
-  async function checkRule(programId: string, b: { assumptionKey?: string; positionIds?: string[] }) {
-    if (b.assumptionKey) {
-      const [k] = await db.select({ key: assumptions.key }).from(assumptions).where(and(eq(assumptions.programId, programId), eq(assumptions.key, b.assumptionKey), isNull(assumptions.deletedAt), inArray(assumptions.status, ['Active', 'Proposed']))).limit(1);
-      if (!k) throw badRequest(`Unknown assumption "${b.assumptionKey}"`);
-    }
+  /**
+   * A one-time cost names a live assumption: a Team cost rate when it is a
+   * share of salary, a Unit cost when it is an amount per person.
+   */
+  async function checkRule(programId: string, b: { basis?: string; assumptionKey?: string; positionIds?: string[] }, current?: { basis: string; assumptionKey: string }) {
+    const basis = b.basis ?? current?.basis;
+    const key = b.assumptionKey ?? current?.assumptionKey;
+    // Changing the basis changes what the assumption has to be, so the one in place is checked again.
+    if (basis && key) await checkAssumptionPick(db, programId, key, oneTimeUse(basis), current && basis === current.basis ? current.assumptionKey : undefined);
     if (b.positionIds?.length) {
       const found = await db.select({ id: teamPositions.id }).from(teamPositions).where(and(eq(teamPositions.programId, programId), inArray(teamPositions.id, b.positionIds), isNull(teamPositions.deletedAt)));
       if (found.length !== new Set(b.positionIds).size) throw badRequest('Unknown position');
@@ -663,7 +669,7 @@ export function teamRoutes(app: FastifyInstance, db: Db) {
     const who = await manager(req, programId);
     const { version, ...changes } = teamOneTimeRuleUpdateSchema.parse(req.body);
     const before = await ruleOf(programId, ruleId);
-    await checkRule(programId, changes);
+    await checkRule(programId, changes, before);
     if ((changes.appliesTo ?? before.appliesTo) === 'Positions' && !(changes.positionIds ?? (before.positionIds as string[])).length) throw badRequest('Pick at least one position');
     return db
       .transaction(async (tx) => {

@@ -24,10 +24,11 @@ import {
   type RentalTermsInput,
 } from '@rolling-forecast/domain';
 import { SUPPLIER_TIERS, type ResolvedItem, type ResolvedMix } from '@rolling-forecast/engine';
+import { checkAssumptionPick, checkAssumptionPicks, upliftKeys } from '../assumptions.js';
 import { audit, businessFields } from '../audit.js';
 import { principalFor } from '../auth.js';
 import type { Db } from '../db/client.js';
-import { assumptions, catalogItems, clientRates, mixComponents, mixProfiles, programs, quantityRows, rateChanges, recipes, supplierRates, suppliers, teamPositions } from '../db/schema.js';
+import { catalogItems, clientRates, mixComponents, mixProfiles, programs, quantityRows, rateChanges, recipes, supplierRates, suppliers, teamPositions } from '../db/schema.js';
 import { conflict, forbidden, HttpError, notFound } from '../http.js';
 import { resolveProgramRates } from '../rates/book.js';
 import { parseDayRates } from '../rates/day-rates.js';
@@ -119,13 +120,10 @@ export function rateRoutes(app: FastifyInstance, db: Db) {
     const who = await principalFor(db, req, programId);
     requireCap(who, 'catalog.manage');
     const { dayRates, version } = dayRatesUpdateSchema.parse(req.body);
-    // Uplifts name assumptions; each one must exist in this program.
-    const keys = [...new Set([...dayRates.dayTypes.flatMap((d) => [d.clientUpliftId, d.supplierUpliftId]), dayRates.overnight.clientUpliftId, dayRates.overnight.supplierUpliftId].filter((k): k is string => !!k))];
-    if (keys.length) {
-      const found = await db.select({ key: assumptions.key }).from(assumptions).where(and(eq(assumptions.programId, programId), isNull(assumptions.deletedAt), inArray(assumptions.key, keys)));
-      const missing = keys.filter((k) => !found.some((f) => f.key === k));
-      if (missing.length) throw badRequest(`No assumption with key ${missing.join(', ')}`);
-    }
+    // An uplift names a live assumption whose purpose is Labor uplift. One already in place can stay as it is.
+    const [stored] = await db.select({ dayRates: programs.dayRates }).from(programs).where(eq(programs.id, programId));
+    const inPlace = new Set(upliftKeys(stored?.dayRates));
+    await checkAssumptionPicks(db, programId, upliftKeys(dayRates).filter((k) => !inPlace.has(k)).map((key) => ({ key, use: 'uplift' as const })));
     const tidy = { ...dayRates, holidays: [...dayRates.holidays].sort((a, b) => a.date.localeCompare(b.date)) };
     return db.transaction(async (tx) => {
       const [before] = await tx.select({ dayRates: programs.dayRates }).from(programs).where(eq(programs.id, programId));
@@ -178,6 +176,7 @@ export function rateRoutes(app: FastifyInstance, db: Db) {
     const who = await principalFor(db, req, programId);
     requireCap(who, 'catalog.manage');
     const body = catalogItemCreateSchema.parse(req.body);
+    await checkAssumptionPick(db, programId, body.fallbackMarginKey, 'fallbackMargin');
     const created = await db.transaction(async (tx) => {
       const [row] = await tx.insert(catalogItems).values({ ...body, programId, createdBy: who.userId, updatedBy: who.userId }).returning();
       await audit(tx as Db, { programId, actorId: who.userId, entity: 'catalog_item', entityId: row!.id, action: 'create', after: businessFields(row!) });
@@ -194,6 +193,7 @@ export function rateRoutes(app: FastifyInstance, db: Db) {
     const { version, ...changes } = catalogItemUpdateSchema.parse(req.body);
     return db.transaction(async (tx) => {
       const before = await liveItem(tx as Db, programId, itemId);
+      await checkAssumptionPick(tx as Db, programId, changes.fallbackMarginKey, 'fallbackMargin', before.fallbackMarginKey);
       const recoded = changes.code !== undefined && changes.code !== before.code ? await recode(tx as Db, programId, before.code, changes.code, who.userId) : undefined;
       const [after] = await tx
         .update(catalogItems)

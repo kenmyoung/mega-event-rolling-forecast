@@ -3,7 +3,7 @@
 // columns with a reason (NFR-04). Every write is recorded in audit_events (NFR-03).
 
 import { sql } from 'drizzle-orm';
-import { CLIENT_RATE_TIERS, PROGRAM_STAGES, QUANTITY_TIERS, REFERENCE_LISTS, RIGHTS, SUPPLIER_RATE_TIERS, TIER_LISTS, VENUE_ACCESS } from '@rolling-forecast/domain';
+import { ASSUMPTION_PURPOSES, ASSUMPTION_STATUSES, CLIENT_RATE_TIERS, PROGRAM_STAGES, PURPOSE_VALUE_TYPE, QUANTITY_TIERS, REFERENCE_LISTS, RIGHTS, SUPPLIER_RATE_TIERS, TIER_LISTS, VALUE_TYPES, VENUE_ACCESS } from '@rolling-forecast/domain';
 import {
   bigserial,
   boolean,
@@ -250,26 +250,65 @@ export const rateChanges = pgTable(
   (t) => [index('rate_changes_program').on(t.programId, t.createdAt)],
 );
 
+/**
+ * An assumption: a named figure other records point at. The key is generated
+ * and never changes, so it is safe to show and to match on. The value lives
+ * on its versions (the assumptions table below).
+ */
+export const assumptionDefs = pgTable(
+  'assumption_defs',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    programId: uuid('program_id').notNull().references(() => programs.id),
+    key: text('key').notNull(),
+    description: text('description').notNull().default(''),
+    purpose: text('purpose').notNull(),
+    valueType: text('value_type').notNull(),
+    /** What a money or number value is per: a value of the Units list. */
+    perUnitId: uuid('per_unit_id').references(() => referenceItems.id),
+    /** Who looks after it. Empty only on assumptions from before owners were people. */
+    ownerId: uuid('owner_id').references(() => users.id),
+    ...audited(),
+  },
+  (t) => [
+    // Keys are never reused, so this covers retired and deleted assumptions too.
+    uniqueIndex('assumption_defs_key').on(t.programId, t.key),
+    unique('assumption_defs_id_key').on(t.id, t.key),
+    check('assumption_defs_purpose_listed', sql`${t.purpose} in (${oneOf(ASSUMPTION_PURPOSES)})`),
+    check('assumption_defs_value_type_listed', sql`${t.valueType} in (${oneOf(VALUE_TYPES)})`),
+    check(
+      'assumption_defs_value_type_fits',
+      sql.join(
+        ASSUMPTION_PURPOSES.map((p) => (PURPOSE_VALUE_TYPE[p] ? sql`(${t.purpose} = ${sql.raw(`'${p}'`)} and ${t.valueType} = ${sql.raw(`'${PURPOSE_VALUE_TYPE[p]}'`)})` : sql`${t.purpose} = ${sql.raw(`'${p}'`)}`)),
+        sql` or `,
+      ),
+    ),
+    check('assumption_defs_per_fits', sql`${t.perUnitId} is null or ${t.valueType} <> 'Percentage'`),
+  ],
+);
+
+/** The versions of an assumption's value. At most one Active and one Proposed each. */
 export const assumptions = pgTable(
   'assumptions',
   {
     id: uuid('id').primaryKey().defaultRandom(),
     programId: uuid('program_id').notNull().references(() => programs.id),
+    defId: uuid('def_id').notNull(),
+    /** The assumption's key, kept beside the link; the database holds the two together. */
     key: text('key').notNull(),
     versionNo: integer('version_no').notNull(),
-    status: text('status').notNull(), // Active | Proposed | Superseded
+    status: text('status').notNull(),
     value: numeric('value').notNull(),
-    driverType: text('driver_type').notNull().default(''),
-    description: text('description').notNull().default(''),
-    unit: text('unit').notNull().default(''),
-    confidence: text('confidence').notNull().default(''),
-    owner: text('owner').notNull().default(''),
+    /** Why the value was set or changed. */
+    note: text('note').notNull().default(''),
     ...audited(),
   },
   (t) => [
     uniqueIndex('assumptions_version').on(t.programId, t.key, t.versionNo),
     uniqueIndex('assumptions_one_active').on(t.programId, t.key).where(sql`${t.status} = 'Active' and ${t.deletedAt} is null`),
     uniqueIndex('assumptions_one_proposed').on(t.programId, t.key).where(sql`${t.status} = 'Proposed' and ${t.deletedAt} is null`),
+    foreignKey({ name: 'assumptions_def', columns: [t.defId, t.key], foreignColumns: [assumptionDefs.id, assumptionDefs.key] }),
+    check('assumptions_status_listed', sql`${t.status} in (${oneOf(ASSUMPTION_STATUSES)})`),
   ],
 );
 

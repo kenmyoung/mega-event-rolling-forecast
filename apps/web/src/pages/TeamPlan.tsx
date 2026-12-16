@@ -7,6 +7,7 @@ import { EMPLOYMENT_TYPES } from '@rolling-forecast/domain';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from '@tanstack/react-router';
 import { Fragment, useId, useMemo, useState, type ReactNode } from 'react';
+import { AssumptionSelect } from '../components/AssumptionSelect';
 import { api, upload, type AssumptionRow, type CatalogItem, type TeamActual, type TeamPlan, type TeamPosition, type TeamSheet, type TeamStaffing } from '../api';
 import { DeleteWithReason } from '../components/LineEditing';
 import { UnsavedNote, UnsavedScope, useDiscardGuard, useLeaveWithoutAsking, useUnsavedChanges } from '../components/Unsaved';
@@ -630,7 +631,7 @@ function PositionForm({ team, p, onDone }: { team: TeamPlan; p?: TeamPosition; o
   });
   const set = (k: keyof typeof f) => (e: { target: { value: string } }) => setF({ ...f, [k]: e.target.value });
   const valid = f.code.trim() && f.area.trim() && f.title.trim() && f.tier && share !== null && share >= 0 && share <= 100 && salary !== null && dayCost !== null;
-  const keys = (assumptions.data ?? []).map((a) => a.key);
+  const rates = assumptions.data ?? [];
   const areas = [...new Set(team.positions.map((x) => x.area))];
   const roles = (catalog.data ?? []).filter((c: CatalogItem) => c.side !== 'Cost');
 
@@ -701,11 +702,11 @@ function PositionForm({ team, p, onDone }: { team: TeamPlan; p?: TeamPosition; o
         )}
         {f.employment === 'Employee' && (
           <>
-            <F label="Benefits assumption" hint="A fraction of salary">
-              {(id) => <KeySelect id={id} keys={keys} value={f.benefitsAssumptionKey} onChange={(v) => setF({ ...f, benefitsAssumptionKey: v })} />}
+            <F label="Benefits assumption" hint="A share of salary. Offers assumptions whose purpose is Team cost rate">
+              {(id) => <AssumptionSelect id={id} rows={rates} use="teamRate" value={f.benefitsAssumptionKey} onChange={(v) => setF({ ...f, benefitsAssumptionKey: v })} />}
             </F>
-            <F label="Bonus assumption" hint="A fraction of salary earned">
-              {(id) => <KeySelect id={id} keys={keys} value={f.bonusAssumptionKey} onChange={(v) => setF({ ...f, bonusAssumptionKey: v })} />}
+            <F label="Bonus assumption" hint="A share of salary earned">
+              {(id) => <AssumptionSelect id={id} rows={rates} use="teamRate" value={f.bonusAssumptionKey} onChange={(v) => setF({ ...f, bonusAssumptionKey: v })} />}
             </F>
             <F label="Bonus paid in" hint="Blank = month of the last day">
               {(id) => <input id={id} type="month" value={f.bonusMonth} onChange={set('bonusMonth')} />}
@@ -736,17 +737,6 @@ function mondayOnOrAfter(d: string) {
   const t = Date.parse(`${d}T00:00:00Z`);
   const day = new Date(t).getUTCDay();
   return new Date(t + ((8 - day) % 7) * 86_400_000).toISOString().slice(0, 10);
-}
-
-function KeySelect({ id, keys, value, onChange }: { id: string; keys: string[]; value: string; onChange: (v: string) => void }) {
-  return (
-    <select id={id} value={value} onChange={(e) => onChange(e.target.value)}>
-      <option value="">None</option>
-      {keys.map((k) => (
-        <option key={k}>{k}</option>
-      ))}
-    </select>
-  );
 }
 
 function Windows({ windows, onChange }: { windows: { from: string; to: string }[]; onChange: (w: { from: string; to: string }[]) => void }) {

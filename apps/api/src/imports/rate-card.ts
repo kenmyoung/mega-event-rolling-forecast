@@ -24,6 +24,8 @@ export interface CurrentRates {
   /** Names already in the program's Units and Disciplines lists, as name keys (see listKey). */
   units?: Set<string>;
   disciplines?: Set<string>;
+  /** Keys of the live assumptions whose purpose is Margin: the ones a fallback margin may name. */
+  marginKeys?: Set<string>;
 }
 
 export type LogLevel = 'info' | 'warning' | 'error';
@@ -419,6 +421,16 @@ export function planRateCard(sheets: Sheet[], mapping: RateCardMapping, current:
     return values.filter((v) => v.trim() && !seen.has(listKey(v)) && seen.add(listKey(v))).map((v) => v.trim());
   };
   const created = [...newItems.values()];
+  // A fallback margin must be a live assumption whose purpose is Margin; an item that names anything else loads without one.
+  if (current.marginKeys) {
+    const refused = new Set<string>();
+    for (const item of created) {
+      if (!item.fallbackMarginKey || current.marginKeys.has(item.fallbackMarginKey)) continue;
+      refused.add(item.fallbackMarginKey);
+      item.fallbackMarginKey = '';
+    }
+    for (const key of refused) log.push({ level: 'warning', type: 'mapping', sheet: '', row: null, code: '', message: `Fallback margin '${key}' is not a live assumption with the purpose Margin – new items load without a fallback margin` });
+  }
   const newListValues = { unit: missingFrom(current.units, created.map((i) => i.unit)), discipline: missingFrom(current.disciplines, created.map((i) => i.discipline)) };
   const count = (t: LogType) => log.filter((l) => l.type === t).length;
   return {

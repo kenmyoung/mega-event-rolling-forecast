@@ -12,6 +12,7 @@ import { api, type CatalogItem, type PricingModel, type SupplierRate } from '../
 import { priceColumns } from '../day-types-view';
 import { planSave, startDraft, type ClientStatus, type ItemDraft, type PricesDraft, type QuoteStatus } from '../item-edit';
 import { useDayRates } from '../queries';
+import { AssumptionSelect, useAssumptionRows } from './AssumptionSelect';
 import { RentalFields } from './RentalSetup';
 import { useProgram } from './Shell';
 import { UnsavedNote, useUnsavedChanges } from './Unsaved';
@@ -39,6 +40,7 @@ function Form({ item, supplierRates, onDone, onSaved, dayCols }: { item: Catalog
   const { programId, program, can } = useProgram();
   const cur = program?.currency ?? 'USD';
   const costs = can('costs.view');
+  const margins = useAssumptionRows(programId, costs);
   // Quotes that were live when the form opened; one set to Expired here stays on screen until saved.
   const [quotes] = useState(() => (costs ? supplierRates.filter((r) => r.status !== 'Expired') : []));
   const [start] = useState(() => startDraft(item, quotes, dayCols.map((c) => c.key)));
@@ -119,7 +121,11 @@ function Form({ item, supplierRates, onDone, onSaved, dayCols }: { item: Catalog
             )}
           </F>
           {model === 'Rental' && <F label="Minimum hire days">{(id) => <input id={id} type="number" min={0} max={365} value={d.details.minHireDays} onChange={setDetails('minHireDays')} />}</F>}
-          {costs && <F label="Fallback margin key">{(id) => <input id={id} value={d.details.fallbackMarginKey} onChange={setDetails('fallbackMarginKey')} maxLength={64} placeholder="Assumption key" />}</F>}
+          {costs && (
+            <F label="Fallback margin">
+              {(id) => <AssumptionSelect id={id} rows={margins} use="fallbackMargin" value={d.details.fallbackMarginKey} onChange={(k) => setD({ ...d, details: { ...d.details, fallbackMarginKey: k } })} />}
+            </F>
+          )}
         </div>
         <p className="hint" role="note">
           {PRICING_HINT[model]}

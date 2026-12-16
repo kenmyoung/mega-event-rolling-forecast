@@ -19,6 +19,7 @@ import {
 } from '@rolling-forecast/engine';
 import type { Db } from '../db/client.js';
 import { readDayRates } from './day-rates.js';
+import { loadAssumptions } from '../assumptions.js';
 import { assumptions, catalogItems, clientRates, mixComponents, mixProfiles, rateChanges, recipes, supplierRates, suppliers } from '../db/schema.js';
 
 export interface RateData {
@@ -118,14 +119,7 @@ export async function loadRateData(tx: Db, programId: string, actorId: string | 
     .values({ programId, kind: 'load', note, itemCount: data.catalog.length, detail: { clientRates: data.clientRates.length, supplierRates: data.supplierRates.length }, createdBy: actorId })
     .returning();
 
-  await insertChunked(data.assumptions, (c) =>
-    tx.insert(assumptions).values(
-      c.map((a) => ({
-        programId, key: a.id, versionNo: a.version, status: a.status, value: dec(a.value),
-        driverType: a.driverType ?? '', description: a.description ?? '', unit: a.unit ?? '', confidence: a.confidence ?? '', owner: a.owner ?? '', ...by,
-      })),
-    ),
-  );
+  await loadAssumptions(tx, programId, actorId, data.assumptions);
 
   const itemId = new Map<string, string>();
   const seen = new Set<string>();

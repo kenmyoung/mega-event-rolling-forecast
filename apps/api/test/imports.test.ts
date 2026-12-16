@@ -188,6 +188,13 @@ describe('planning an import', () => {
     // With no lists to compare against, every value on a new item is new, each named once.
     expect(planRateCard(await allSheets(), mapping(), empty()).newListValues).toEqual({ unit: ['m²', 'each', 'man-day'], discipline: ['Print', 'Labor'] });
   });
+
+  it('loads a new item without a fallback margin when the mapping names an assumption that is not a live margin', async () => {
+    const plan = planRateCard(await allSheets(), mapping(), { ...empty(), marginKeys: new Set(['M-PRINT', 'M-LABOR']) });
+    expect(plan.newItems.find((i) => i.code === 'KIT-001')!.fallbackMarginKey).toBe('');
+    expect(plan.newItems.find((i) => i.code === 'PNL-002-ECO')!.fallbackMarginKey).toBe('M-PRINT');
+    expect(plan.log.filter((l) => /Fallback margin 'M-EQUIP'/.test(l.message))).toHaveLength(1);
+  });
 });
 
 describe('import API', () => {

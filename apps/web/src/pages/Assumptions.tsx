@@ -1,18 +1,24 @@
 // Assumptions: every versioned assumption, open proposals with their effect,
 // and propose / adopt / discard for the roles allowed (ASM-01 to ASM-04).
-// Adopters also maintain a key without a new version: its confidence, owner
-// and description, and retiring it when nothing uses it any more.
+// The app gives each assumption its key. Its purpose says which fields can
+// pick it and how its value reads. Adopters also maintain an assumption
+// without a new version: its description and owner, its purpose while nothing
+// uses it, and retiring it when it is no longer needed.
 // Ticking proposals recalculates their combined effect before anything is
 // adopted; adopting records one change, and nothing is overwritten.
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useEffect, useId, useMemo, useState, type FormEvent, type ReactElement, cloneElement } from 'react';
-import { api, type AssumptionEvent, type AssumptionHistory, type AssumptionImpact, type AssumptionRow, type AssumptionVersion, type ImpactFigures, type Member } from '../api';
-import { confidenceChoices, eventText, usageText } from '../assumption-maintenance';
+import {
+  ASSUMPTION_PASTE_MAX, ASSUMPTION_PURPOSES, assumptionUseTotal, describeAssumptionUse, parsePastedAssumptions, PURPOSE_HINTS, PURPOSE_VALUE_TYPE, VALUE_TYPES, valueProblem, valueTypeFor,
+  type AssumptionPurpose, type ValueType,
+} from '@rolling-forecast/domain';
+import { api, type AssumptionEvent, type AssumptionHistory, type AssumptionImpact, type AssumptionRow, type ImpactFigures } from '../api';
+import { eventText } from '../assumption-maintenance';
 import { fromInput, inputSuffix, showChange, showValue, toInput } from '../assumption-values';
 import { useProgram } from '../components/Shell';
-import { useMe } from '../queries';
+import { useMe, useMembers, useReference } from '../queries';
 import { UnsavedNote, UnsavedScope, useDiscardGuard, useUnsavedChanges } from '../components/Unsaved';
 import { ErrorBox, Skeletons } from '../components/ui';
 import { date, money } from '../format';
@@ -34,7 +40,7 @@ export function AssumptionsPage() {
   const shownTab: Tab = tab ?? (proposedKeys.length ? 'proposed' : 'all');
   const [picked, setPicked] = useState<string | null>(null);
   const [done, setDone] = useState<string | null>(null);
-  const [adding, setAdding] = useState(false);
+  const [adding, setAdding] = useState<'one' | 'several' | null>(null);
   const detail = useDiscardGuard();
 
   const keysParam = [...include].filter((k) => proposedKeys.includes(k)).sort().join(',');
@@ -104,9 +110,14 @@ export function AssumptionsPage() {
         {((canAdopt && tickedKeys.length > 0) || (canPropose && !adding)) && (
           <div className="actions">
             {canPropose && !adding && (
-              <button type="button" className="btn" onClick={() => setAdding(true)}>
-                New assumption
-              </button>
+              <>
+                <button type="button" className="btn" onClick={() => setAdding('several')}>
+                  Paste several
+                </button>
+                <button type="button" className="btn" onClick={() => setAdding('one')}>
+                  New assumption
+                </button>
+              </>
             )}
             {canAdopt && tickedKeys.length > 0 && (
               <button type="button" className="btn primary" disabled={adopt.isPending} onClick={() => adopt.mutate(tickedKeys)}>
@@ -128,24 +139,38 @@ export function AssumptionsPage() {
         </div>
       )}
       {adopt.error || discard.error ? <ErrorBox error={adopt.error ?? discard.error} /> : null}
-      {adding && (
+      {adding === 'one' && (
         <NewAssumption
           programId={programId}
           currency={cur}
-          existing={rows.map((r) => r.key)}
-          retired={retiredRows.map((r) => r.key)}
-          units={rows.map((r) => (r.active ?? r.proposed)?.unit ?? '')}
           canAdopt={canAdopt}
-          onCancel={() => setAdding(false)}
+          onCancel={() => setAdding(null)}
           onCreated={async (key, status) => {
-            setAdding(false);
+            setAdding(null);
             setDone(
               status === 'Active'
-                ? `${key} added and active. It changes the forecast once a line, catalog item or team position uses it.`
+                ? `${key} added and active. It changes the forecast once a field that takes its purpose picks it.`
                 : `${key} proposed. It waits for adoption by someone who may adopt assumptions.`,
             );
             setTab(status === 'Active' ? 'all' : 'proposed');
             setPicked(key);
+            setTicked(null);
+            await refresh();
+          }}
+        />
+      )}
+      {adding === 'several' && (
+        <PasteAssumptions
+          programId={programId}
+          currency={cur}
+          canAdopt={canAdopt}
+          onCancel={() => setAdding(null)}
+          onCreated={async (keys, status) => {
+            setAdding(null);
+            const range = keys.length === 1 ? keys[0] : `${keys[0]} to ${keys.at(-1)}`;
+            setDone(`${keys.length} assumption${keys.length === 1 ? '' : 's'} added (${range}), ${status === 'Active' ? 'active now' : 'waiting for adoption'}. You own ${keys.length === 1 ? 'it' : 'them'}; change the owner from an assumption's details.`);
+            setTab(status === 'Active' ? 'all' : 'proposed');
+            setPicked(keys[0] ?? null);
             setTicked(null);
             await refresh();
           }}
@@ -188,17 +213,18 @@ export function AssumptionsPage() {
                 )}
                 <button type="button" onClick={() => showing(r.key, shownTab)} aria-pressed={on}>
                   <span className="item-top">
-                    <strong>{v.description || r.key}</strong>
+                    <strong>{r.description || r.key}</strong>
                     <span className={`chip ${r.proposed ? 'risk' : r.retired ? '' : 'good'}`}>{r.proposed ? 'Proposed' : r.retired ? 'Retired' : 'Active'}</span>
                   </span>
                   <span className="num" style={{ fontSize: 13, color: 'var(--ink-3)' }}>
-                    {r.proposed && r.active ? `${showValue(r.active.value, v.unit)} → ${showValue(r.proposed.value, v.unit)}` : showValue(v.value, v.unit)}
+                    {r.proposed && r.active ? `${showValue(r.active.value, r.unit)} → ${showValue(r.proposed.value, r.unit)}` : showValue(v.value, r.unit)}
+                    {r.per ? ` per ${r.per.name}` : ''}
                   </span>
                   <span className="small">
-                    {r.key}
-                    {v.owner ? ` · ${v.owner}` : ''}
-                    {v.confidence ? ` · ${v.confidence} confidence` : ''}
+                    {r.key} · {r.purpose}
+                    {r.owner ? ` · ${r.owner.name}` : ''}
                   </span>
+                  {!r.retired && checks(r).length > 0 && <span className="small risk-text">Needs a look: {checks(r).join('; ')}</span>}
                 </button>
               </div>
             );
@@ -292,14 +318,14 @@ function Detail({
   onMaintained: (message: string, tab?: Tab) => Promise<void>;
   busy: boolean;
 }) {
-  const v = (row.proposed ?? row.active ?? row.retired)!;
-  const unit = v.unit;
+  const unit = row.unit;
   const keyPath = `/programs/${programId}/assumptions/${encodeURIComponent(row.key)}`;
   const history = useQuery({ queryKey: ['assumption-history', programId, row.key], queryFn: () => api<AssumptionHistory[]>(`${keyPath}/history`) });
   const events = useQuery({ queryKey: ['assumption-events', programId, row.key], queryFn: () => api<AssumptionEvent[]>(`${keyPath}/events`) });
   const effect: ImpactFigures | undefined = impact?.perKey[row.key];
-  const used = impact?.usedBy[row.key];
-  const usedText = row.retired ? 'Nothing. Retired assumptions are left out of the forecast.' : used ? usageText(used) || 'Nothing in the forecast uses it yet.' : '…';
+  const usedBy = describeAssumptionUse(row.uses);
+  const usedText = row.retired ? 'Nothing. Retired assumptions are left out of the forecast.' : usedBy || 'Nothing in the forecast uses it yet.';
+  const flags = row.retired ? [] : checks(row);
   const m = (x: number | undefined) => (x === undefined ? '–' : money(x, currency, { sign: true }));
   const [reason, setReason] = useState('');
   const [rejecting, setRejecting] = useState(false);
@@ -309,11 +335,20 @@ function Detail({
     <article className="card" style={{ gridColumn: 'span 3', padding: '20px 22px', gap: 16 }}>
       <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
         <span className="small">
-          {row.key} · {v.driverType || 'Assumption'}
-          {v.confidence ? ` · confidence ${v.confidence}` : ''}
+          {row.key} · {row.purpose}
+          {row.per ? ` · per ${row.per.name}` : ''}
         </span>
-        <h2 style={{ fontSize: 20 }}>{v.description || row.key}</h2>
+        <h2 style={{ fontSize: 20 }}>{row.description || row.key}</h2>
       </div>
+      {flags.length > 0 && (
+        <div className="notice" role="note">
+          <strong style={{ whiteSpace: 'nowrap' }}>Needs a look.</strong>
+          <span>
+            {row.misused ? `It is used by ${row.misused}, which its purpose (${row.purpose}) does not cover. Point ${row.misused.startsWith('1 ') ? 'that record' : 'those records'} at an assumption with the right purpose. ` : ''}
+            {!row.owner ? 'It has no owner. Pick one under Edit details.' : !row.owner.onTeam ? `${row.owner.name} is no longer on the program team. Pick a new owner under Edit details.` : ''}
+          </span>
+        </div>
+      )}
       <div className="compare">
         {row.retired ? (
           <div>
@@ -332,7 +367,7 @@ function Detail({
           </div>
         )}
         {row.retired ? (
-          <Reactivate keyPath={keyPath} canAdopt={canAdopt} onDone={() => onMaintained(`${row.key} is active again with its last value. Lines and positions can use it.`, 'all')} />
+          <Reactivate keyPath={keyPath} canAdopt={canAdopt} onDone={() => onMaintained(`${row.key} is active again with its last value. Fields that take its purpose can pick it.`, 'all')} />
         ) : row.proposed ? (
           <div className="proposed">
             <span className="small" style={{ color: 'var(--amber-ink)' }}>
@@ -359,7 +394,15 @@ function Detail({
       <div style={{ fontSize: 13, lineHeight: 1.6, color: 'var(--ink-2)' }}>
         <strong style={{ fontWeight: 600 }}>Used by</strong> {usedText}
       </div>
-      <DetailsBox key={`${v.id}-${v.updatedAt}`} version={v} programId={programId} keyPath={keyPath} canEdit={canAdopt && !row.retired} onSaved={() => onMaintained(`Details of ${row.key} saved. Its value and version are unchanged.`)} />
+      <DetailsBox
+        key={`${row.description}|${row.purpose}|${row.valueType}|${row.per?.id ?? ''}|${row.owner?.id ?? ''}`}
+        row={row}
+        programId={programId}
+        currency={currency}
+        keyPath={keyPath}
+        canEdit={canAdopt && !row.retired}
+        onSaved={() => onMaintained(`Details of ${row.key} saved. Its value and version are unchanged.`)}
+      />
       {row.proposed && canAdopt && (
         <div className="decide">
           {!rejecting ? (
@@ -388,12 +431,12 @@ function Detail({
           )}
         </div>
       )}
-      {row.proposed && !canAdopt && <p className="small">Waiting for adoption by the Program Director, Finance lead or Steering Committee.</p>}
+      {row.proposed && !canAdopt && <p className="small">Waiting for adoption by someone who may adopt assumptions.</p>}
       {row.active && canAdopt && (
         <Retire
           keyPath={keyPath}
-          blockedBy={row.proposed ? 'it has an open proposal. Adopt or reject the proposal first.' : used && usageText(used) ? `it is still used by ${usageText(used)}. Point them at another assumption first.` : null}
-          onDone={() => onMaintained(`${row.key} retired. The forecast no longer uses it, and you can reactivate it from the Retired list.`, 'retired')}
+          blockedBy={row.proposed ? 'it has an open proposal. Adopt or reject the proposal first.' : usedBy ? `it is still used by ${usedBy}. Point them at another assumption first.` : null}
+          onDone={() => onMaintained(`${row.key} retired. The forecast no longer uses it, and you can restore it from the Retired list.`, 'retired')}
         />
       )}
       <div style={{ display: 'flex', flexDirection: 'column', gap: 0 }}>
@@ -403,7 +446,8 @@ function Detail({
             <div key={t.h.id} className="history">
               <span style={{ fontWeight: 600 }}>v{t.h.versionNo}</span>
               <span style={{ color: 'var(--ink-3)' }}>
-                {showValue(t.h.value, t.h.unit)} · {t.h.discarded ? `Discarded${t.h.discardReason ? `: ${t.h.discardReason}` : ''}` : t.h.status}
+                {showValue(t.h.value, unit)} · {t.h.discarded ? `Discarded${t.h.discardReason ? `: ${t.h.discardReason}` : ''}` : t.h.status}
+                {t.h.note ? ` · ${t.h.note}` : ''}
               </span>
               <span className="small">{date(t.h.createdAt)}</span>
             </div>
@@ -444,38 +488,78 @@ function timeline(history: AssumptionHistory[], events: AssumptionEvent[]) {
   return items.sort((a, b) => b.at.localeCompare(a.at));
 }
 
-/** The people who can own an assumption: program members and whoever is signed in, plus the current owner. */
-function usePeople(programId: string, current = '') {
-  const me = useMe();
-  const members = useQuery({ queryKey: ['members', programId], queryFn: () => api<Member[]>(`/programs/${programId}/members`) });
-  const names = [...(members.data ?? []).map((m) => m.displayName), ...(me.data ? [me.data.displayName] : []), ...(current ? [current] : [])];
-  return { me: me.data, people: [...new Set(names)].sort((a, b) => a.localeCompare(b)) };
+/** What needs a look on an assumption: a use its purpose does not cover, or no owner on the team. Only older data has any. */
+function checks(r: AssumptionRow): string[] {
+  return [r.misused ? 'used outside its purpose' : '', !r.owner ? 'no owner' : !r.owner.onTeam ? 'owner left the team' : ''].filter(Boolean);
 }
 
-/** Confidence, owner and description, read-only or edited in place by someone who may adopt. */
-function DetailsBox({ version, programId, keyPath, canEdit, onSaved }: { version: AssumptionVersion; programId: string; keyPath: string; canEdit: boolean; onSaved: () => Promise<void> }) {
+/** The people who can own an assumption: the program team, plus whoever is signed in and the current owner. */
+function usePeople(programId: string, current?: { id: string; name: string } | null) {
+  const me = useMe();
+  const members = useMembers(programId);
+  const byId = new Map<string, string>();
+  for (const m of members.data ?? []) byId.set(m.userId, m.displayName);
+  if (current && !byId.has(current.id)) byId.set(current.id, `${current.name} (not on the team)`);
+  const people = [...byId].map(([id, name]) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name));
+  return { me: me.data, people, onTeam: (id: string) => (members.data ?? []).some((m) => m.userId === id) };
+}
+
+/** The Units list, for what a money or number value is per. A retired unit stays only where it is already picked. */
+function useUnits(programId: string, currentId?: string) {
+  const reference = useReference(programId);
+  return (reference.data ?? []).filter((r) => r.list === 'unit' && (!r.retired || r.id === currentId));
+}
+
+const readsAs = (type: ValueType, currency: string) => (type === 'Percentage' ? 'Percentage' : type === 'Money' ? `Money (${currency})` : 'Number');
+
+/** Purpose, how the value reads, owner and description: read-only, or edited in place by someone who may adopt. */
+function DetailsBox({ row, programId, currency, keyPath, canEdit, onSaved }: { row: AssumptionRow; programId: string; currency: string; keyPath: string; canEdit: boolean; onSaved: () => Promise<void> }) {
   const [editing, setEditing] = useState(false);
-  const [f, setF] = useState({ confidence: version.confidence, owner: version.owner, description: version.description, note: '' });
-  const { people } = usePeople(programId, version.owner);
+  const start = { description: row.description, ownerId: row.owner?.id ?? '', purpose: row.purpose, valueType: row.valueType, perUnitId: row.per?.id ?? '', note: '' };
+  const [f, setF] = useState(start);
+  const { people } = usePeople(programId, row.owner);
+  const units = useUnits(programId, row.per?.id);
+  const used = assumptionUseTotal(row.uses) > 0;
+  const valueType = valueTypeFor(f.purpose, f.valueType) ?? f.valueType;
+  const live = [row.active, row.proposed].filter((x) => !!x);
+  const purposeProblem = f.purpose !== row.purpose ? live.map((x) => valueProblem(f.purpose, x.value)).find(Boolean) : null;
   const save = useMutation({
-    mutationFn: () => api(keyPath, { method: 'PATCH', body: { confidence: f.confidence, owner: f.owner, description: f.description, note: f.note } }),
+    mutationFn: () =>
+      api(keyPath, {
+        method: 'PATCH',
+        body: {
+          ...(f.description.trim() !== row.description ? { description: f.description.trim() } : {}),
+          ...(f.ownerId && f.ownerId !== (row.owner?.id ?? '') ? { ownerId: f.ownerId } : {}),
+          ...(f.purpose !== row.purpose ? { purpose: f.purpose } : {}),
+          ...(valueType !== row.valueType ? { valueType } : {}),
+          ...(valueType !== 'Percentage' && f.perUnitId !== (row.per?.id ?? '') ? { perUnitId: f.perUnitId || null } : {}),
+          note: f.note,
+        },
+      }),
     onSuccess: async () => {
       setEditing(false);
       await onSaved();
     },
   });
-  const changed = f.confidence !== version.confidence || f.owner !== version.owner || f.description !== version.description;
+  const changed = f.description.trim() !== row.description || f.ownerId !== start.ownerId || f.purpose !== row.purpose || valueType !== row.valueType || (valueType !== 'Percentage' && f.perUnitId !== start.perUnitId);
   useUnsavedChanges(editing && (changed || !!f.note.trim()), { baseline: false });
   if (!editing) {
     return (
       <div className="details-box">
         <div className="kv">
-          <span className="small">Confidence</span>
-          <strong>{version.confidence || 'Not set'}</strong>
+          <span className="small">Purpose</span>
+          <strong>{row.purpose}</strong>
+        </div>
+        <div className="kv">
+          <span className="small">Value reads as</span>
+          <strong>
+            {readsAs(row.valueType, currency)}
+            {row.per ? ` per ${row.per.name}` : ''}
+          </strong>
         </div>
         <div className="kv">
           <span className="small">Owner</span>
-          <strong>{version.owner || 'Not set'}</strong>
+          <strong>{row.owner ? `${row.owner.name}${row.owner.onTeam ? '' : ' (no longer on the team)'}` : 'Not set'}</strong>
         </div>
         {canEdit && (
           <button type="button" className="btn small" onClick={() => setEditing(true)}>
@@ -491,52 +575,70 @@ function DetailsBox({ version, programId, keyPath, canEdit, onSaved }: { version
       aria-label="Edit details"
       onSubmit={(e) => {
         e.preventDefault();
-        if (changed) save.mutate();
+        if (changed && f.description.trim() && !purposeProblem) save.mutate();
       }}
     >
       <div className="form-grid" style={{ flex: '1 1 100%' }}>
-        <Field label="Confidence">
-          <select value={f.confidence} onChange={(e) => setF({ ...f, confidence: e.target.value })} autoFocus>
-            <option value="">Not set</option>
-            {confidenceChoices(version.confidence).map((c) => (
-              <option key={c} value={c}>
-                {c}
-              </option>
-            ))}
-          </select>
+        <Field label="Description" wide>
+          <input value={f.description} onChange={(e) => setF({ ...f, description: e.target.value })} maxLength={500} required autoFocus />
         </Field>
         <Field label="Owner">
-          <select value={f.owner} onChange={(e) => setF({ ...f, owner: e.target.value })}>
-            <option value="">Not set</option>
+          <select value={f.ownerId} onChange={(e) => setF({ ...f, ownerId: e.target.value })}>
+            {!f.ownerId && <option value="">Choose a person</option>}
             {people.map((p) => (
-              <option key={p} value={p}>
-                {p}
+              <option key={p.id} value={p.id}>
+                {p.name}
               </option>
             ))}
           </select>
         </Field>
-        <Field label="Description" wide>
-          <input value={f.description} onChange={(e) => setF({ ...f, description: e.target.value })} maxLength={500} />
+        <Field label="Purpose" hint={used ? `Fixed while it is used by ${describeAssumptionUse(row.uses)}` : (purposeProblem ?? PURPOSE_HINTS[f.purpose])}>
+          <select value={f.purpose} onChange={(e) => setF({ ...f, purpose: e.target.value as AssumptionPurpose })} disabled={used} aria-invalid={!!purposeProblem}>
+            {ASSUMPTION_PURPOSES.map((p) => (
+              <option key={p}>{p}</option>
+            ))}
+          </select>
         </Field>
+        <Field label="Value reads as" hint={PURPOSE_VALUE_TYPE[f.purpose] ? 'Set by the purpose' : undefined}>
+          <select value={valueType} onChange={(e) => setF({ ...f, valueType: e.target.value as ValueType })} disabled={used || !!PURPOSE_VALUE_TYPE[f.purpose]}>
+            {VALUE_TYPES.map((t) => (
+              <option key={t} value={t}>
+                {readsAs(t, currency)}
+              </option>
+            ))}
+          </select>
+        </Field>
+        {valueType !== 'Percentage' && (
+          <Field label="Per" hint="Optional. From the Units list">
+            <select value={f.perUnitId} onChange={(e) => setF({ ...f, perUnitId: e.target.value })}>
+              <option value="">Nothing</option>
+              {units.map((u) => (
+                <option key={u.id} value={u.id}>
+                  {u.value}
+                </option>
+              ))}
+            </select>
+          </Field>
+        )}
         <Field label="Why? (optional, shown in the history)" wide>
           <input value={f.note} onChange={(e) => setF({ ...f, note: e.target.value })} maxLength={1000} />
         </Field>
       </div>
       <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-        <button type="submit" className="btn primary small" disabled={!changed || save.isPending}>
+        <button type="submit" className="btn primary small" disabled={!changed || !f.description.trim() || !!purposeProblem || save.isPending}>
           Save details
         </button>
         <button
           type="button"
           className="btn small"
           onClick={() => {
-            setF({ confidence: version.confidence, owner: version.owner, description: version.description, note: '' });
+            setF(start);
             setEditing(false);
           }}
         >
           Cancel
         </button>
-        <span className="small">These labels change no figure, so they apply at once without a proposal.</span>
+        <span className="small">These change no figure, so they apply at once without a proposal. The key {row.key} never changes.</span>
       </div>
       {save.error ? <ErrorBox error={save.error} /> : null}
     </form>
@@ -556,7 +658,7 @@ function Retire({ keyPath, blockedBy, onDone }: { keyPath: string; blockedBy: st
           <button type="button" className="btn" disabled={!!blockedBy} onClick={() => setOpen(true)}>
             Retire assumption
           </button>
-          <span className="small">{blockedBy ? `Can't retire yet: ${blockedBy}` : 'Retiring takes it out of the forecast. It stays in the history and can be reactivated.'}</span>
+          <span className="small">{blockedBy ? `Can't retire yet: ${blockedBy}` : 'Retiring takes it out of the forecast. It is never deleted: it stays in the history and can be restored.'}</span>
         </>
       ) : (
         <>
@@ -585,7 +687,7 @@ function Reactivate({ keyPath, canAdopt, onDone }: { keyPath: string; canAdopt: 
   if (!canAdopt) {
     return (
       <div className="proposed muted-box">
-        <span className="small">Retired. The Program Director, Finance lead or Steering Committee can reactivate it.</span>
+        <span className="small">Retired. Someone who may adopt assumptions can restore it.</span>
       </div>
     );
   }
@@ -599,11 +701,11 @@ function Reactivate({ keyPath, canAdopt, onDone }: { keyPath: string; canAdopt: 
       }}
     >
       <label className="small" htmlFor="reactivate-reason">
-        Reactivate with its last value
+        Restore with its last value
       </label>
       <input id="reactivate-reason" className="field" placeholder="Why is it needed again?" value={reason} onChange={(e) => setReason(e.target.value)} />
       <button type="submit" className="btn small" style={{ alignSelf: 'flex-start' }} disabled={!reason.trim() || go.isPending}>
-        Reactivate
+        Restore
       </button>
       {go.error ? <ErrorBox error={go.error} /> : null}
     </form>
@@ -611,10 +713,11 @@ function Reactivate({ keyPath, canAdopt, onDone }: { keyPath: string; canAdopt: 
 }
 
 function ProposeBox({ row, programId, canPropose, onProposed }: { row: AssumptionRow; programId: string; canPropose: boolean; onProposed: () => Promise<void> }) {
-  const unit = row.active?.unit ?? '';
+  const unit = row.unit;
   const [text, setText] = useState(row.active ? toInput(row.active.value, unit) : '');
   const [note, setNote] = useState('');
   const value = fromInput(text, unit);
+  const problem = value === null ? null : valueProblem(row.purpose, value);
   const { dirty } = useUnsavedChanges({ text, note }, { enabled: canPropose && !!row.active });
   const propose = useMutation({
     mutationFn: () => api(`/programs/${programId}/assumptions/proposals`, { method: 'POST', body: { note, items: [{ key: row.key, value }] } }),
@@ -633,18 +736,19 @@ function ProposeBox({ row, programId, canPropose, onProposed }: { row: Assumptio
       className="proposed"
       onSubmit={(e) => {
         e.preventDefault();
-        if (value !== null && !unchanged) propose.mutate();
+        if (value !== null && !unchanged && !problem) propose.mutate();
       }}
     >
       <label className="small" htmlFor="propose-value" style={{ color: 'var(--amber-ink)' }}>
         Propose a new value
       </label>
       <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-        <input id="propose-value" className="field big-field num" inputMode="decimal" value={text} onChange={(e) => setText(e.target.value)} aria-invalid={value === null} />
+        <input id="propose-value" className="field big-field num" inputMode="decimal" value={text} onChange={(e) => setText(e.target.value)} aria-invalid={value === null || !!problem} />
         <span className="small">{inputSuffix(unit)}</span>
       </span>
+      {problem && <span className="small risk-text">{problem}</span>}
       <input className="field" placeholder="Why? (shown in the history)" value={note} onChange={(e) => setNote(e.target.value)} aria-label="Reason for the proposal" />
-      <button type="submit" className="btn small" style={{ alignSelf: 'flex-start' }} disabled={value === null || unchanged || propose.isPending}>
+      <button type="submit" className="btn small" style={{ alignSelf: 'flex-start' }} disabled={value === null || unchanged || !!problem || propose.isPending}>
         Propose
       </button>
       <UnsavedNote dirty={dirty} />
@@ -664,48 +768,39 @@ function Field({ label, hint, wide, children }: { label: string; hint?: string; 
   );
 }
 
-/** Add a brand-new assumption key. Adopters create it Active; proposers create a proposal. */
-function NewAssumption({
-  programId,
-  currency,
-  existing,
-  retired,
-  units,
-  canAdopt,
-  onCancel,
-  onCreated,
-}: {
-  programId: string;
-  currency: string;
-  existing: string[];
-  retired: string[];
-  units: string[];
-  canAdopt: boolean;
-  onCancel: () => void;
-  onCreated: (key: string, status: string) => Promise<void>;
-}) {
+const unitOf = (type: ValueType, currency: string) => (type === 'Percentage' ? '%' : type === 'Money' ? currency : '');
+
+/** Add an assumption. The app gives it the next key. Adopters add it Active; proposers add a proposal. */
+function NewAssumption({ programId, currency, canAdopt, onCancel, onCreated }: { programId: string; currency: string; canAdopt: boolean; onCancel: () => void; onCreated: (key: string, status: string) => Promise<void> }) {
   const { me, people } = usePeople(programId);
-  const [f, setF] = useState({ key: '', description: '', unit: '%', value: '', confidence: '', owner: null as string | null });
+  const units = useUnits(programId);
+  const [f, setF] = useState({ description: '', purpose: 'Revenue estimate' as AssumptionPurpose, valueType: 'Number' as ValueType, perUnitId: '', value: '', ownerId: null as string | null, note: '' });
   const set = (p: Partial<typeof f>) => setF({ ...f, ...p });
   const { dirty } = useUnsavedChanges(f);
-  const key = f.key.trim();
-  const isRetired = retired.includes(key);
-  const taken = existing.includes(key) || isRetired;
-  const value = fromInput(f.value, f.unit);
+  const valueType = valueTypeFor(f.purpose, f.valueType)!;
+  const unit = unitOf(valueType, currency);
+  const value = fromInput(f.value, unit);
+  const problem = value === null ? null : valueProblem(f.purpose, value);
   // Owner defaults to whoever is entering the assumption.
-  const owner = f.owner ?? me?.displayName ?? '';
-  const unitOptions = unitChoices(currency, units);
+  const ownerId = f.ownerId ?? me?.id ?? '';
+  const meListed = people.some((p) => p.id === me?.id);
+  const ready = !!f.description.trim() && value !== null && !problem;
   const create = useMutation({
     mutationFn: () =>
-      api<{ status: string }>(`/programs/${programId}/assumptions`, {
+      api<{ key: string; status: string }>(`/programs/${programId}/assumptions`, {
         method: 'POST',
-        body: { key, value, description: f.description, unit: f.unit, confidence: f.confidence, owner },
+        body: {
+          description: f.description.trim(), purpose: f.purpose, value, note: f.note.trim(),
+          ...(PURPOSE_VALUE_TYPE[f.purpose] ? {} : { valueType }),
+          ...(valueType !== 'Percentage' && f.perUnitId ? { perUnitId: f.perUnitId } : {}),
+          ...(ownerId ? { ownerId } : {}),
+        },
       }),
-    onSuccess: (r) => onCreated(key, r.status),
+    onSuccess: (r) => onCreated(r.key, r.status),
   });
   const submit = (e: FormEvent) => {
     e.preventDefault();
-    if (key && !taken && value !== null) create.mutate();
+    if (ready) create.mutate();
   };
   return (
     <form className="card" onSubmit={submit} aria-label="New assumption" style={{ gap: 14 }}>
@@ -713,47 +808,57 @@ function NewAssumption({
         <h2>New assumption</h2>
       </div>
       <div className="form-grid">
-        <Field label="Key" hint={isRetired ? 'Retired. Reactivate it from the Retired list instead.' : taken ? 'Already exists. Propose a new value from it instead.' : 'Short and unique, used to refer to it'}>
-          <input value={f.key} onChange={(e) => set({ key: e.target.value })} required maxLength={64} autoFocus aria-invalid={taken} />
+        <Field label="Description" hint="What people read. The app gives the assumption its key (A-001, A-002 and so on)" wide>
+          <input value={f.description} onChange={(e) => set({ description: e.target.value })} maxLength={500} required autoFocus />
         </Field>
-        <Field label="Description" wide>
-          <input value={f.description} onChange={(e) => set({ description: e.target.value })} maxLength={500} />
+        <Field label="Purpose" hint={PURPOSE_HINTS[f.purpose]}>
+          <select value={f.purpose} onChange={(e) => set({ purpose: e.target.value as AssumptionPurpose })}>
+            {ASSUMPTION_PURPOSES.map((p) => (
+              <option key={p}>{p}</option>
+            ))}
+          </select>
         </Field>
-        <Field label="Unit">
-          <select value={f.unit} onChange={(e) => set({ unit: e.target.value })}>
-            {unitOptions.map((o) => (
-              <option key={o.value} value={o.value}>
-                {o.label}
+        <Field label="Value reads as" hint={PURPOSE_VALUE_TYPE[f.purpose] ? 'Set by the purpose' : undefined}>
+          <select value={valueType} onChange={(e) => set({ valueType: e.target.value as ValueType })} disabled={!!PURPOSE_VALUE_TYPE[f.purpose]}>
+            {VALUE_TYPES.map((t) => (
+              <option key={t} value={t}>
+                {readsAs(t, currency)}
               </option>
             ))}
           </select>
         </Field>
-        <Field label={`Value${inputSuffix(f.unit) ? ` (${inputSuffix(f.unit)})` : ''}`} hint={f.unit === '%' ? 'Type 25 for 25%' : undefined}>
-          <input className="num" inputMode="decimal" value={f.value} onChange={(e) => set({ value: e.target.value })} required aria-invalid={f.value !== '' && value === null} />
+        <Field label={`Value${inputSuffix(unit) ? ` (${inputSuffix(unit)})` : ''}`} hint={problem ?? (valueType === 'Percentage' ? 'Type 25 for 25%' : undefined)}>
+          <input className="num" inputMode="decimal" value={f.value} onChange={(e) => set({ value: e.target.value })} required aria-invalid={(f.value !== '' && value === null) || !!problem} />
         </Field>
-        <Field label="Confidence">
-          <select value={f.confidence} onChange={(e) => set({ confidence: e.target.value })}>
-            <option value="">Not set</option>
-            {confidenceChoices('').map((c) => (
-              <option key={c} value={c}>
-                {c}
-              </option>
-            ))}
-          </select>
-        </Field>
-        <Field label="Owner">
-          <select value={owner} onChange={(e) => set({ owner: e.target.value })}>
-            {!owner && <option value="">Choose a person</option>}
+        {valueType !== 'Percentage' && (
+          <Field label="Per" hint="Optional. From the Units list">
+            <select value={f.perUnitId} onChange={(e) => set({ perUnitId: e.target.value })}>
+              <option value="">Nothing</option>
+              {units.map((u) => (
+                <option key={u.id} value={u.id}>
+                  {u.value}
+                </option>
+              ))}
+            </select>
+          </Field>
+        )}
+        <Field label="Owner" hint="Someone on the program team">
+          <select value={ownerId} onChange={(e) => set({ ownerId: e.target.value })}>
+            {!ownerId && <option value="">Choose a person</option>}
+            {me && !meListed && <option value={me.id}>{me.displayName}</option>}
             {people.map((p) => (
-              <option key={p} value={p}>
-                {p}
+              <option key={p.id} value={p.id}>
+                {p.name}
               </option>
             ))}
           </select>
+        </Field>
+        <Field label="Why? (optional, shown in the history)" wide>
+          <input value={f.note} onChange={(e) => set({ note: e.target.value })} maxLength={1000} />
         </Field>
       </div>
       <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-        <button type="submit" className="btn primary" disabled={!key || taken || value === null || create.isPending}>
+        <button type="submit" className="btn primary" disabled={!ready || create.isPending}>
           {canAdopt ? 'Add assumption' : 'Propose assumption'}
         </button>
         <button type="button" className="btn" onClick={onCancel}>
@@ -767,13 +872,84 @@ function NewAssumption({
   );
 }
 
-/** Percentage, the program's currency and a plain number, plus any other unit the program's assumptions already use. */
-function unitChoices(currency: string, used: string[]): { value: string; label: string }[] {
-  const base = [
-    { value: '%', label: '% (percentage)' },
-    { value: currency, label: `${currency} (money)` },
-    { value: '', label: 'Number (no unit)' },
-  ];
-  const extra = [...new Set(used.map((u) => u.trim()))].filter((u) => !base.some((b) => b.value === u)).sort((a, b) => a.localeCompare(b));
-  return [...base, ...extra.map((u) => ({ value: u, label: u }))];
+/** Add several assumptions from pasted rows. They are read and shown first; nothing is added until every row is right. */
+function PasteAssumptions({ programId, currency, canAdopt, onCancel, onCreated }: { programId: string; currency: string; canAdopt: boolean; onCancel: () => void; onCreated: (keys: string[], status: string) => Promise<void> }) {
+  const [text, setText] = useState('');
+  const { dirty } = useUnsavedChanges(text);
+  const id = useId();
+  const rows = useMemo(() => parsePastedAssumptions(text), [text]);
+  const bad = rows.filter((r) => r.problem).length;
+  const tooMany = rows.length > ASSUMPTION_PASTE_MAX;
+  const create = useMutation({
+    mutationFn: () =>
+      api<{ created: { key: string; status: string }[] }>(`/programs/${programId}/assumptions/bulk`, {
+        method: 'POST',
+        body: { items: rows.map((r) => ({ description: r.description, purpose: r.purpose, value: r.value, ...(PURPOSE_VALUE_TYPE[r.purpose!] ? {} : { valueType: r.valueType }) })) },
+      }),
+    onSuccess: (r) => onCreated(r.created.map((c) => c.key), r.created[0]?.status ?? 'Active'),
+  });
+  const ready = rows.length > 0 && bad === 0 && !tooMany;
+  return (
+    <form
+      className="card"
+      aria-label="Paste several assumptions"
+      style={{ gap: 14 }}
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (ready) create.mutate();
+      }}
+    >
+      <div className="card-head">
+        <h2>Paste several assumptions</h2>
+      </div>
+      <div className="form-field wide">
+        <label htmlFor={id}>One assumption per line: description, purpose, value</label>
+        <textarea id={id} className="field list-paste" rows={6} value={text} onChange={(e) => setText(e.target.value)} placeholder={'Description, Margin, 35\nDescription, Unit cost, 1400'} autoFocus />
+        <span className="hint">
+          Paste from a spreadsheet (three columns) or separate with commas. Purposes: {ASSUMPTION_PURPOSES.join(', ')}. Type a percentage as 25 or 25%. Money is in {currency}. The app gives each one its key.
+        </span>
+      </div>
+      {rows.length > 0 && (
+        <div className="table-wrap">
+          <table className="data compact">
+            <thead>
+              <tr>
+                <th scope="col">Line</th>
+                <th scope="col">Description</th>
+                <th scope="col">Purpose</th>
+                <th scope="col" className="num">
+                  Value
+                </th>
+                <th scope="col">Check</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((r) => (
+                <tr key={r.line}>
+                  <td>{r.line}</td>
+                  <td>{r.description}</td>
+                  <td>{r.purpose ?? '–'}</td>
+                  <td className="num">{r.value !== null && r.valueType ? showValue(r.value, unitOf(r.valueType, currency)) : '–'}</td>
+                  <td className={r.problem ? 'risk-text' : undefined}>{r.problem ?? 'Ready'}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+        <button type="submit" className="btn primary" disabled={!ready || create.isPending}>
+          {rows.length ? `${canAdopt ? 'Add' : 'Propose'} ${rows.length} assumption${rows.length === 1 ? '' : 's'}` : canAdopt ? 'Add assumptions' : 'Propose assumptions'}
+        </button>
+        <button type="button" className="btn" onClick={onCancel}>
+          Cancel
+        </button>
+        <UnsavedNote dirty={dirty} />
+        <span className="small" role="status">
+          {tooMany ? `At most ${ASSUMPTION_PASTE_MAX} at a time.` : bad ? `${bad} line${bad === 1 ? ' needs' : 's need'} fixing before anything is added.` : rows.length ? 'All lines are ready. You will own them.' : ''}
+        </span>
+      </div>
+      {create.error ? <ErrorBox error={create.error} /> : null}
+    </form>
+  );
 }

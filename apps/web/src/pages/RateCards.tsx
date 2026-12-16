@@ -9,6 +9,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate } from '@tanstack/react-router';
 import { Fragment, useId, useState, type ReactNode } from 'react';
 import { api, type CatalogItem, type DayRates, type ClientRateVersion, type RateChange, type Supplier, type SupplierRate } from '../api';
+import { AssumptionSelect, useAssumptionRows } from '../components/AssumptionSelect';
 import { DeleteWithReason } from '../components/LineEditing';
 import { ItemEditor, PRICING_HINT, PRICING_LABEL } from '../components/ItemEditor';
 import { RentalView } from '../components/RentalSetup';
@@ -327,6 +328,7 @@ function ItemForm({ onDone }: { onDone: () => void }) {
   const { programId, can } = useProgram();
   const refresh = useRefresh();
   const [f, setF] = useState({ code: '', description: '', discipline: '', unit: '', side: 'Sell', pricing: 'Unit', minHireDays: '0', fallbackMarginKey: '', rate: '' });
+  const margins = useAssumptionRows(programId, can('costs.view'));
   const save = useMutation({
     mutationFn: async () => {
       const body = { code: f.code.trim(), description: f.description.trim(), discipline: f.discipline.trim(), unit: f.unit.trim(), side: f.side, pricing: f.pricing, minHireDays: Number(f.minHireDays) || 0, ...(can('costs.view') ? { fallbackMarginKey: f.fallbackMarginKey.trim() } : {}) };
@@ -380,7 +382,11 @@ function ItemForm({ onDone }: { onDone: () => void }) {
           )}
         </F>
         {f.pricing === 'Rental' && <F label="Minimum hire days">{(id) => <input id={id} type="number" min={0} max={365} value={f.minHireDays} onChange={set('minHireDays')} />}</F>}
-        {can('costs.view') && <F label="Fallback margin key">{(id) => <input id={id} value={f.fallbackMarginKey} onChange={set('fallbackMarginKey')} maxLength={64} placeholder="Assumption key" />}</F>}
+        {can('costs.view') && (
+          <F label="Fallback margin">
+            {(id) => <AssumptionSelect id={id} rows={margins} use="fallbackMargin" value={f.fallbackMarginKey} onChange={(k) => setF({ ...f, fallbackMarginKey: k })} />}
+          </F>
+        )}
         {f.side !== 'Cost' && <F label="Client rate (proposed)">{(id) => <input id={id} inputMode="decimal" value={f.rate} onChange={set('rate')} placeholder="Optional" />}</F>}
       </div>
       <p className="hint" role="note">

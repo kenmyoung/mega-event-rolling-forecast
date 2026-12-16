@@ -24,8 +24,8 @@ describe('expense lines', () => {
     const res = await director('POST', url('/lines'), { code: 'X-001', workstream, category, model: 'Expense', startMonth: '2029-04', endMonth: '2029-09' });
     expect(res.statusCode, res.body).toBe(201);
     lineId = res.json().id;
-    expect((await director('POST', url('/assumptions'), { key: 'TRIP', value: 1800, unit: 'USD', description: 'Round trip' })).statusCode).toBe(201);
-    let r = await director('POST', url(`/lines/${lineId}/expense-rows`), { description: 'Site visits', quantity: 12, unit: 'trip', unitCostAssumptionKey: 'TRIP' });
+    expect((await director('POST', url('/assumptions'), { value: 1800, purpose: 'Unit cost', description: 'Round trip' })).json()).toMatchObject({ key: 'A-001' });
+    let r = await director('POST', url(`/lines/${lineId}/expense-rows`), { description: 'Site visits', quantity: 12, unit: 'trip', unitCostAssumptionKey: 'A-001' });
     expect(r.statusCode, r.body).toBe(201);
     r = await director('POST', url(`/lines/${lineId}/expense-rows`), { description: 'Licences', quantity: 20, unit: 'user', unitCost: 600, basis: 'Signed', month: '2029-05' });
     expect(r.statusCode, r.body).toBe(201);

@@ -9,7 +9,7 @@ import { and, asc, eq, isNull, sql } from 'drizzle-orm';
 import type { AnyPgColumn, PgTable } from 'drizzle-orm/pg-core';
 import { listKey, LIST_LABELS, REFERENCE_LISTS, STARTER_LIST_VALUES, type ReferenceList, type VenueWindow } from '@rolling-forecast/domain';
 import type { Db } from './db/client.js';
-import { assumptions, catalogItems, expenseRows, forecastLines, mixProfiles, quantityRows, referenceItems, teamPositions, venues } from './db/schema.js';
+import { assumptionDefs, catalogItems, expenseRows, forecastLines, mixProfiles, quantityRows, referenceItems, teamPositions, venues } from './db/schema.js';
 
 export type ListRow = typeof referenceItems.$inferSelect;
 
@@ -34,7 +34,6 @@ const USES: Record<ReferenceList, Use[]> = {
   unit: [
     use(catalogItems, catalogItems.unit, 'catalog item', 'catalog items'),
     use(expenseRows, expenseRows.unit, 'expense row', 'expense rows'),
-    use(assumptions, assumptions.unit, 'assumption', 'assumptions'),
     use(mixProfiles, mixProfiles.unit, 'mix profile', 'mix profiles'),
   ],
   phase: [use(quantityRows, quantityRows.phase, 'labor row', 'labor rows')],
@@ -42,6 +41,7 @@ const USES: Record<ReferenceList, Use[]> = {
   cluster: [use(venues, venues.cluster, 'venue', 'venues')],
 };
 const WINDOWS: [string, string] = ['venue window', 'venue windows'];
+const ASSUMPTIONS: [string, string] = ['assumption', 'assumptions'];
 
 export interface Usage {
   total: number;
@@ -73,6 +73,17 @@ export async function listUsage(db: Db, programId: string, lists: readonly Refer
       const rows = await db.select({ key, n: sql<number>`count(*)::int` }).from(u.table).where(and(eq(u.programId, programId), isNull(u.deletedAt))).groupBy(key);
       for (const r of rows) add(list, r.key, u.what, r.n);
     }
+  }
+  if (lists.includes('unit')) {
+    // An assumption links to its unit, so it is counted through the link and a rename needs nothing from it.
+    const key = sql<string>`lower(btrim(${referenceItems.value}))`;
+    const rows = await db
+      .select({ key, n: sql<number>`count(*)::int` })
+      .from(assumptionDefs)
+      .innerJoin(referenceItems, eq(referenceItems.id, assumptionDefs.perUnitId))
+      .where(and(eq(assumptionDefs.programId, programId), isNull(assumptionDefs.deletedAt)))
+      .groupBy(key);
+    for (const r of rows) add('unit', r.key, ASSUMPTIONS, r.n);
   }
   if (lists.includes('phase')) {
     // A venue window is tied to a phase by its label until venues get a true link.

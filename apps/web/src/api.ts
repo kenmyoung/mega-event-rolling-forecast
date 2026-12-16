@@ -1,7 +1,7 @@
 // Thin fetch wrapper. The dev server proxies /api to the API, so cookies work
 // without CORS. Errors carry the API's message for display.
 
-import type { ProgramStage } from '@rolling-forecast/domain';
+import type { AssumptionPurpose, AssumptionUseCounts, ProgramStage, ValueType } from '@rolling-forecast/domain';
 
 export class ApiError extends Error {
   constructor(public status: number, message: string) {
@@ -411,26 +411,37 @@ export interface AssumptionVersion {
   versionNo: number;
   status: string;
   value: number;
-  driverType: string;
-  description: string;
-  unit: string;
-  confidence: string;
-  owner: string;
+  /** Why the value was set or changed. */
+  note: string;
   updatedAt: string;
   updatedBy: string | null;
   updatedByName?: string;
 }
 
+/** One assumption: what it is, its live versions and what uses it. */
 export interface AssumptionRow {
+  id: string;
+  /** Given by the app and never changed. */
   key: string;
+  description: string;
+  purpose: AssumptionPurpose;
+  valueType: ValueType;
+  /** How the value reads: "%" for a percentage, the program's currency for money, nothing for a number. */
+  unit: string;
+  /** What a money or number value is per: a value of the Units list. */
+  per: { id: string; name: string } | null;
+  owner: { id: string; name: string; onTeam: boolean } | null;
   active: AssumptionVersion | null;
   proposed: AssumptionVersion | null;
   change: number | null;
-  /** Only with ?include=retired: the retired version, when the key has no active or proposed one. */
+  /** Only with ?include=retired: the retired version, when the assumption has no active or proposed one. */
   retired?: AssumptionVersion | null;
+  uses: AssumptionUseCounts;
+  /** Uses its purpose does not cover, in words; empty for anything added since purposes. */
+  misused: string;
 }
 
-/** A change to a key that made no new version: labels edited, retired, reactivated. */
+/** A change to an assumption that made no new version: details edited, retired, restored. */
 export interface AssumptionEvent {
   id: number;
   at: string;
@@ -456,7 +467,7 @@ export interface AssumptionImpact {
   preview: ImpactFigures;
   delta: ImpactFigures;
   perKey: Record<string, ImpactFigures>;
-  usedBy: Record<string, { revenueLines: number; marginLines: number; fallbackItems: number; teamPositions: number; teamOneTimeCosts?: number }>;
+  usedBy: Record<string, AssumptionUseCounts>;
 }
 
 export interface AssumptionHistory extends AssumptionVersion {

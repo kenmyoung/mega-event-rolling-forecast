@@ -18,7 +18,7 @@ async function venueId(code: string) {
 const calendar = {
   dayTypes: [
     { code: 'hol', name: 'Public holiday', weekdays: [], holidays: true },
-    { code: 'sun', name: 'Sunday', weekdays: [0], holidays: false, supplierUpliftId: 'SUP-SUN' },
+    { code: 'sun', name: 'Sunday', weekdays: [0], holidays: false, supplierUpliftId: 'A-001' },
   ],
   holidays: [{ date: '2030-05-06', name: 'Spring holiday' }],
   overnight: {},
@@ -34,11 +34,16 @@ describe('day-type rates', () => {
 
     const bad = await director('PUT', url('/day-rates'), { dayRates: calendar, version: empty.version });
     expect(bad.statusCode).toBe(400);
-    expect(bad.json().error).toMatch(/SUP-SUN/);
+    expect(bad.json().error).toMatch(/A-001/);
     expect((await director('PUT', url('/day-rates'), { dayRates: { ...calendar, dayTypes: [{ code: 'overnight', name: 'x', weekdays: [1] }] }, version: empty.version })).statusCode).toBe(400);
     expect((await director('PUT', url('/day-rates'), { dayRates: { ...calendar, dayTypes: [{ code: 'x', name: 'Nothing', weekdays: [] }] }, version: empty.version })).statusCode).toBe(400);
 
-    expect((await director('POST', url('/assumptions'), { key: 'SUP-SUN', value: 0.5, description: 'Supplier Sunday uplift' })).statusCode).toBe(201);
+    expect((await director('POST', url('/assumptions'), { value: 0.5, purpose: 'Labor uplift', description: 'Supplier Sunday uplift' })).json()).toMatchObject({ key: 'A-001' });
+    // An uplift takes an assumption whose purpose is Labor uplift, and no other.
+    const margin = (await director('POST', url('/assumptions'), { value: 0.3, purpose: 'Margin', description: 'Not an uplift' })).json().key;
+    const wrong = await director('PUT', url('/day-rates'), { dayRates: { ...calendar, overnight: { clientUpliftId: margin } }, version: empty.version });
+    expect(wrong.statusCode).toBe(400);
+    expect(wrong.json().error).toMatch(/purpose is Margin/);
     const saved = await director('PUT', url('/day-rates'), { dayRates: calendar, version: empty.version });
     expect(saved.statusCode).toBe(200);
     expect(saved.json().dayRates.dayTypes.map((d: any) => d.code)).toEqual(['hol', 'sun']);
