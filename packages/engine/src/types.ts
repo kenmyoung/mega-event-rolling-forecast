@@ -15,13 +15,18 @@ export type ClientAgreement = 'Draft' | 'Submitted' | 'Agreed';
 export type SupplierRateStatus = 'Quoted' | 'Signed' | 'Expired';
 export type SupplierBasis = 'Estimated' | 'Quoted' | 'Signed';
 export type QuantityTier = 'Allowance' | 'Estimate' | 'Submitted' | 'Approved' | 'Actual';
+/** The tiers a forecast line itself can be at. Actual is not one: the invoiced part of a line is its Actual. */
+export type LineTier = 'Allowance' | 'Estimate' | 'Submitted' | 'Approved';
+export const LINE_TIERS: readonly LineTier[] = ['Allowance', 'Estimate', 'Submitted', 'Approved'];
 export type ItemSide = 'Sell' | 'Cost' | 'Both';
 /** Expense: cost only, from cost rows; no revenue. */
 export type CommercialModel = 'Rate card' | 'Fixed' | 'Expense';
-export type CommitmentType = 'Budget Approved' | 'Fixed Contract' | 'CO Approved' | 'CO Pending' | 'Invoice';
+/** What the client has committed to is the line's tier. The only client record is an invoice, which is an actual. */
+export type CommitmentType = 'Invoice';
 export type POStatus = 'Open' | 'Closed' | 'Cancelled';
 export type RiskStatus = 'Open' | 'Occurred' | 'Closed';
-export type RevenueBasis = 'Fixed contract' | 'Rate card' | 'Budget approved' | 'Assumption';
+/** Where a line's revenue comes from: its assumption while at Allowance, then its quantity rows (Rate card) or its amount (Fixed). */
+export type RevenueBasis = 'Assumption' | 'Rate card' | 'Amount';
 
 /** Low / high adjustment for one confidence tier, e.g. { low: -0.3, high: 0.25 }. */
 export interface Band {
@@ -31,8 +36,10 @@ export interface Band {
 
 /**
  * Confidence bands, keyed by tier name. Unknown tier names adjust by 0.
- * lumpSum keys: 'Invoiced', 'Fixed contract', 'Budget approved', 'Assumption',
- * 'PO issued', 'Margin assumption'.
+ * `quantity` ranges every line's revenue by the line's tier: a rate-card
+ * line's quantities, a Fixed line's amount, and the revenue assumption of a
+ * line still at Allowance. lumpSum keys are the cost commitment tiers:
+ * 'Margin assumption', 'PO issued', 'Invoiced'.
  */
 export interface Bands {
   quantity: Record<string, Band>;
@@ -132,7 +139,8 @@ export interface PrintRow {
   /** Catalog item code or mix code. */
   code: string;
   quantity: number;
-  tier: QuantityTier | string;
+  /** Part of a revision the client has not approved yet: priced and reported, not counted in the line. */
+  pending?: boolean;
 }
 
 export interface LaborRow {
@@ -144,7 +152,8 @@ export interface LaborRow {
   billable: boolean;
   /** Per-row uplift. Retired once the program has day types; ignored then. */
   uplift: number;
-  tier: QuantityTier | string;
+  /** Part of a revision the client has not approved yet: priced and reported, not counted in the line. */
+  pending?: boolean;
   /** The code of one of the program's shifts: priced at the shift's rate, or the day's if higher. Left out or 'Day' is the standard shift. */
   shift?: Shift;
   /** Crew on each date, 'YYYY-MM-DD'. Splits the crew-days across day types. */
@@ -156,7 +165,8 @@ export interface EquipmentRow {
   code: string;
   units: number;
   days: number;
-  tier: QuantityTier | string;
+  /** Part of a revision the client has not approved yet: priced and reported, not counted in the line. */
+  pending?: boolean;
   /** Units on site on each date, 'YYYY-MM-DD'. Rental items price one hire per unit layer from these. */
   daily?: Record<string, number>;
 }
@@ -175,6 +185,15 @@ export interface ForecastLine {
   model: CommercialModel;
   revenueAssumptionId: string;
   marginAssumptionId: string;
+  /**
+   * How far the line has matured. At Allowance (or absent) its revenue is its
+   * revenue assumption, and any quantity rows are priced but not counted. From
+   * Estimate on, a rate-card line's revenue is its quantity rows and a Fixed
+   * line's is its amount. Every quantity row on the line is at the line's tier.
+   */
+  tier?: LineTier | string;
+  /** Fixed lines: the amount put to the client. Counted once the line is past Allowance. */
+  amount?: number;
 }
 
 /**
@@ -197,6 +216,7 @@ export interface ExpenseRow {
   month: string | null;
 }
 
+/** A client invoice against a line: the invoiced part of the line's revenue is Actual. */
 export interface ClientCommitment {
   id: string;
   lineId: string;

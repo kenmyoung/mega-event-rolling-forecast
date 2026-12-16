@@ -525,12 +525,18 @@ const lineFields = {
   model: z.enum(COMMERCIAL_MODELS).default('Rate card'),
   revenueAssumptionKey: z.string().trim().max(64).default(''),
   marginAssumptionKey: z.string().trim().max(64).default(''),
+  /** A Fixed line's amount: what is submitted to the client and approved. Only a Fixed line has one. */
+  amount: z.number().finite().min(0).max(1e12).nullable().default(null),
   note: z.string().trim().max(1000).default(''),
 };
-type LineShape = { model: (typeof COMMERCIAL_MODELS)[number]; venueId: string | null; revenueCategoryId: string | null; expenseCategoryId: string | null; revenueAssumptionKey: string; startMonth: string | null; endMonth: string | null };
+type LineShape = {
+  model: (typeof COMMERCIAL_MODELS)[number]; venueId: string | null; revenueCategoryId: string | null; expenseCategoryId: string | null; revenueAssumptionKey: string;
+  startMonth: string | null; endMonth: string | null; amount?: number | null;
+};
 /** What a line's commercial model asks of its other fields, as the first problem found. */
 export function lineProblem(l: LineShape): { message: string; path: string } | null {
   if (l.startMonth && l.endMonth && l.startMonth > l.endMonth) return { message: 'End month is before start month', path: 'endMonth' };
+  if (l.model !== 'Fixed' && l.amount != null) return { message: 'Only a Fixed line has an amount', path: 'amount' };
   if (l.model === 'Expense') {
     if (l.revenueCategoryId) return { message: 'An Expense line has no revenue category', path: 'revenueCategoryId' };
     if (!l.expenseCategoryId) return { message: 'Pick an expense category', path: 'expenseCategoryId' };
@@ -574,10 +580,10 @@ export const linePasteSchema = z.object({
 });
 
 const qty = z.number().finite().min(0).max(1e9);
-const tier = z.enum(QUANTITY_TIERS);
 
 /**
  * A new quantity row: a catalog item or a mix, and the figures its shape takes.
+ * A row has no tier of its own: it is at its line's tier.
  * The item's pricing model gives the shape: a Labor item takes crew and days,
  * a Rental item units and days, and an item priced per unit, or a mix, a quantity.
  */
@@ -589,8 +595,6 @@ export const quantityRowSchema = z
     crew: qty.optional(),
     units: qty.optional(),
     days: qty.optional(),
-    /** A new row starts as an allowance. */
-    tier: tier.default(QUANTITY_TIERS[0]),
     /** Labor with no window: a value of the Phases list. A row on a window shows its window's phase. */
     phaseId: z.string().uuid().nullable().default(null),
     /** Labor: the window at the line's venue the row is placed on. Left out, the row's days are not set. */
@@ -606,7 +610,7 @@ export type QuantityRowInput = z.infer<typeof quantityRowSchema>;
 /** Row edits: any of the row's fields, with the version last read. An old row's uplift can only be cleared. */
 export const quantityRowUpdateSchema = z
   .object({
-    itemId: z.string().uuid(), mixId: z.string().uuid(), quantity: qty, crew: qty, days: qty, units: qty, tier,
+    itemId: z.string().uuid(), mixId: z.string().uuid(), quantity: qty, crew: qty, days: qty, units: qty,
     phaseId: z.string().uuid().nullable(), windowId: z.string().uuid().nullable(), billable: z.boolean(), uplift: z.literal(0), shiftId: z.string().uuid(), note: z.string().trim().max(500),
   })
   .partial()
@@ -615,14 +619,18 @@ export const quantityRowUpdateSchema = z
 
 // ---- Commitments, purchase orders and invoices (CMT-01 to CMT-04) ----
 
-export const COMMITMENT_TYPES = ['Budget Approved', 'Fixed Contract', 'CO Approved', 'CO Pending', 'Invoice'] as const;
+/**
+ * What the client has committed to is the line's tier, so the only client
+ * record entered is an invoice, which is an actual.
+ */
+export const COMMITMENT_TYPES = ['Invoice'] as const;
 export const PO_STATUSES = ['Open', 'Closed', 'Cancelled'] as const;
 const amount = z.number().finite().min(-1e12).max(1e12);
 
 export const commitmentCreateSchema = z.object({
   reference: code,
   lineId: z.string().uuid(),
-  type: z.enum(COMMITMENT_TYPES),
+  type: z.enum(COMMITMENT_TYPES).default('Invoice'),
   amount,
   date: isoDate.nullable().default(null),
   note: z.string().trim().max(1000).default(''),

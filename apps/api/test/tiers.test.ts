@@ -62,7 +62,7 @@ describe('tier percentages', () => {
     const rf_session = login.cookies.find((c) => c.name === 'rf_session')!.value;
     const settings = (method: 'GET' | 'PATCH', u: string, payload?: unknown) => ctx.app.inject({ method, url: u, payload: payload as any, cookies: { rf_session } });
     const mine = (await settings('GET', url(''))).json();
-    expect(Object.keys(mine.bands).sort()).toEqual(['clientRate', 'quantity', 'revenueCommitment']);
+    expect(Object.keys(mine.bands).sort()).toEqual(['clientRate', 'quantity']);
     expect((await settings('PATCH', url(''), { version: mine.version, bands: { supplierRate: STARTER_BANDS.supplierRate } })).statusCode).toBe(403);
     expect((await settings('PATCH', url(''), { version: mine.version, bands: { clientRate: mine.bands.clientRate } })).statusCode).toBe(200);
   });
@@ -73,9 +73,15 @@ describe('fields that hold a tier', () => {
     const director = await ctx.as('director@example.com');
     const line = (await director('GET', url('/lines'))).json().find((l: any) => l.model !== 'Expense' && l.planStatus !== 'signed_off');
     const item = (await director('GET', url('/catalog'))).json().find((i: any) => i.code === 'PRN-001');
-    expect((await director('POST', url(`/lines/${line.id}/rows`), { itemId: item.id, quantity: 1, tier: 'Design estimate' })).statusCode).toBe(400);
+    // A quantity row holds no tier of its own; the line's tier is set by its steps, never typed.
     const ok = await director('POST', url(`/lines/${line.id}/rows`), { itemId: item.id, quantity: 1, tier: 'Submitted' });
     expect(ok.statusCode).toBe(201);
+    expect(ok.json()).not.toHaveProperty('tier');
+    expect((await director('PATCH', url(`/lines/${line.id}`), { tier: 'Approved', version: line.version })).statusCode).toBe(200);
+    expect((await director('GET', url(`/lines/${line.id}`))).json().tier).toBe(line.tier);
+    await expect(ctx.client.query(`update forecast_lines set tier = 'Design estimate' where id = $1`, [line.id])).rejects.toThrow(/forecast_lines_tier_listed/);
+    await expect(ctx.client.query(`update forecast_lines set tier = 'Actual' where id = $1`, [line.id])).rejects.toThrow(/forecast_lines_tier_listed/);
+    await expect(ctx.client.query(`update forecast_lines set revision = 'draft' where id = $1 and tier <> 'Approved'`, [line.id])).rejects.toThrow(/forecast_lines_revision_listed/);
     await expect(ctx.client.query(`update quantity_rows set tier = 'Design estimate' where id = $1`, [ok.json().id])).rejects.toThrow(/quantity_rows_tier_listed/);
     await expect(ctx.client.query(`update client_rates set agreement = 'Proposed'`)).rejects.toThrow(/client_rates_agreement_listed/);
     await expect(ctx.client.query(`insert into expense_rows (program_id, line_id, description, quantity, basis) values ($1, $2, 'x', 1, 'Fallback')`, [ctx.programId, line.id])).rejects.toThrow(/expense_rows_basis_listed/);

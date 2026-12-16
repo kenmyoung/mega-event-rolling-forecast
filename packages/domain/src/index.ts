@@ -6,5 +6,6 @@ export * from './schemas.js';
 export * from './venue-plan.js';
 export * from './venues.js';
 export * from './lines.js';
+export * from './maturity.js';
 export * from './daily.js';
 export * from './rate-card-columns.js';

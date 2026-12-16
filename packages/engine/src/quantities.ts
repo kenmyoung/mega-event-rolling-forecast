@@ -1,10 +1,15 @@
 // Section 5.2: quantity rows. Prices print, labor and equipment rows at the
 // resolved item rates and applies the quantity / rate bands for ranges.
+//
+// A row has no tier of its own: it is at its line's tier. A row counts toward
+// its line once the line is past Allowance (its estimate is marked ready),
+// unless the row is part of a revision the client has not approved yet. Rows
+// that do not count are still priced, so they can be shown.
 
 import { CLIENT_TIERS, SUPPLIER_TIERS, type RateBook } from './rates.js';
 import { BASE_DAY, dayTypesActive, priceFor, splitByDayType, type DayRateSettings } from './daytypes.js';
 import { chargedUnitDays, hiresOf, priceHires, type HirePrice, type MixPart } from './rental.js';
-import type { Band, Bands, EquipmentRow, LaborRow, PrintRow } from './types.js';
+import { LINE_TIERS, type Band, type Bands, type EquipmentRow, type ForecastLine, type LaborRow, type LineTier, type PrintRow } from './types.js';
 
 export type Discipline = 'print' | 'labor' | 'equipment' | 'team' | 'expense';
 
@@ -14,7 +19,10 @@ export interface PricedRow {
   code: string;
   /** Billable quantity (m², man-days, charged machine-days, …). */
   quantity: number;
+  /** The tier of the row's line; '' when the line is unknown. */
   tier: string;
+  /** Whether the row is part of its line's forecast. False while the line is at Allowance, on a line that is not a rate-card line, and for a pending revision. */
+  counted: boolean;
   clientRate: number;
   costRate: number;
   revenue: number;
@@ -68,20 +76,31 @@ export function applyRanges(
   };
 }
 
-function rowCheck(lineIds: Set<string>, lineId: string, clientRate: number, tier: string, what: string) {
-  if (!lineIds.has(lineId)) return 'Unknown line ID';
+function rowCheck(known: boolean, clientRate: number, what: string) {
+  if (!known) return 'Unknown line ID';
   if (clientRate === 0) return `Unknown ${what} / no client rate`;
-  if (!tier) return 'Missing quantity tier';
   return 'OK';
+}
+
+/** A line's tier: one of the four a line can be at, Allowance when it has none. */
+export function lineTier(line: Pick<ForecastLine, 'tier'>): LineTier {
+  return (LINE_TIERS as readonly string[]).includes(String(line.tier ?? '')) ? (line.tier as LineTier) : 'Allowance';
 }
 
 export function priceRows(
   input: { printRows: PrintRow[]; laborRows: LaborRow[]; equipmentRows: EquipmentRow[]; dayRates?: DayRateSettings },
   book: RateBook,
   bands: Bands,
-  lineIds: Set<string>,
+  lines: ForecastLine[],
 ): PricedRow[] {
   const out: PricedRow[] = [];
+  const lineOf = new Map(lines.map((l) => [l.id, l]));
+  /** The row's tier and whether it counts, from its line. */
+  const place = (r: { lineId: string; pending?: boolean }) => {
+    const line = lineOf.get(r.lineId);
+    const tier = line ? lineTier(line) : '';
+    return { known: !!line, tier, counted: !!line && line.model === 'Rate card' && tier !== 'Allowance' && !r.pending };
+  };
 
   for (const r of input.printRows) {
     const item = book.items.get(r.code);
@@ -90,20 +109,22 @@ export function priceRows(
     const costRate = item?.cost ?? mix?.cost ?? 0;
     const cRank = item?.clientRank ?? mix?.clientRank ?? 0;
     const sRank = item?.costRank ?? mix?.costRank ?? 0;
+    const at = place(r);
     out.push(
       applyRanges(bands, {
         discipline: 'print',
         lineId: r.lineId,
         code: r.code,
         quantity: r.quantity,
-        tier: r.tier,
+        tier: at.tier,
+        counted: at.counted,
         clientRate,
         costRate,
         revenue: r.quantity * clientRate,
         cost: r.quantity * costRate,
         clientStatus: !r.code ? '' : clientRate === 0 ? 'Missing' : CLIENT_TIERS[cRank]!,
         supplierBasis: !r.code ? '' : SUPPLIER_TIERS[sRank]!,
-        check: rowCheck(lineIds, r.lineId, clientRate, r.tier, 'code'),
+        check: rowCheck(at.known, clientRate, 'code'),
       }),
     );
   }
@@ -127,13 +148,15 @@ export function priceRows(
       mix.push({ dayType, quantity: q, clientRate: c, costRate: k });
     }
     const plain = mix.length === 1 && mix[0]!.dayType === BASE_DAY && mix[0]!.clientRate === baseClient && mix[0]!.costRate === baseCost;
+    const at = place(r);
     out.push(
       applyRanges(bands, {
         discipline: 'labor',
         lineId: r.lineId,
         code: r.roleCode,
         quantity: manDays,
-        tier: r.tier,
+        tier: at.tier,
+        counted: at.counted,
         // The average price over the row's days, so quantity × rate still gives the amount.
         clientRate: plain || manDays === 0 ? baseClient : clientValue / manDays,
         costRate: plain || manDays === 0 ? baseCost : costValue / manDays,
@@ -141,7 +164,7 @@ export function priceRows(
         cost: (plain ? manDays * baseCost : costValue) * uplift,
         clientStatus: !r.roleCode ? '' : baseClient === 0 ? 'Missing' : CLIENT_TIERS[item?.clientRank ?? 0]!,
         supplierBasis: !r.roleCode ? '' : SUPPLIER_TIERS[item?.costRank ?? 0]!,
-        check: rowCheck(lineIds, r.lineId, baseClient, r.tier, 'role'),
+        check: rowCheck(at.known, baseClient, 'role'),
         ...(plain ? {} : { dayMix: mix }),
       }),
     );
@@ -149,8 +172,9 @@ export function priceRows(
 
   for (const r of input.equipmentRows) {
     const item = book.items.get(r.code);
+    const at = place(r);
     if (item?.rental) {
-      out.push(applyRanges(bands, rentalRow(r, item, lineIds)));
+      out.push(applyRanges(bands, rentalRow(r, item, at)));
       continue;
     }
     // Priced per unit: one charge per unit, however long it stays.
@@ -163,14 +187,15 @@ export function priceRows(
         lineId: r.lineId,
         code: r.code,
         quantity: charged,
-        tier: r.tier,
+        tier: at.tier,
+        counted: at.counted,
         clientRate,
         costRate,
         revenue: charged * clientRate,
         cost: charged * costRate,
         clientStatus: !r.code ? '' : clientRate === 0 ? 'Missing' : CLIENT_TIERS[item?.clientRank ?? 0]!,
         supplierBasis: !r.code ? '' : SUPPLIER_TIERS[item?.costRank ?? 0]!,
-        check: rowCheck(lineIds, r.lineId, clientRate, r.tier, 'code'),
+        check: rowCheck(at.known, clientRate, 'code'),
       }),
     );
   }
@@ -186,7 +211,7 @@ type ResolvedItem = NonNullable<ReturnType<RateBook['items']['get']>>;
  * separately. The cost follows the item's basis: a supplier quote, a recipe,
  * or the client price less the fallback margin.
  */
-function rentalRow(r: EquipmentRow, item: ResolvedItem, lineIds: Set<string>): Omit<PricedRow, 'downsideRevenue' | 'downsideCost' | 'upsideRevenue' | 'upsideCost'> {
+function rentalRow(r: EquipmentRow, item: ResolvedItem, at: { known: boolean; tier: string; counted: boolean }): Omit<PricedRow, 'downsideRevenue' | 'downsideCost' | 'upsideRevenue' | 'upsideCost'> {
   const rental = item.rental!;
   const hires = hiresOf(r);
   const client = priceHires(rental.client, hires);
@@ -208,7 +233,8 @@ function rentalRow(r: EquipmentRow, item: ResolvedItem, lineIds: Set<string>): O
     lineId: r.lineId,
     code: r.code,
     quantity: unitDays,
-    tier: r.tier,
+    tier: at.tier,
+    counted: at.counted,
     // The average per unit-day, so quantity × rate still gives the amount.
     clientRate: unitDays > 0 ? revenue / unitDays : item.clientRate,
     costRate: unitDays > 0 ? cost / unitDays : item.cost,
@@ -216,7 +242,7 @@ function rentalRow(r: EquipmentRow, item: ResolvedItem, lineIds: Set<string>): O
     cost,
     clientStatus: item.clientRate === 0 ? 'Missing' : CLIENT_TIERS[item.clientRank]!,
     supplierBasis: SUPPLIER_TIERS[item.costRank]!,
-    check: rowCheck(lineIds, r.lineId, item.clientRate, r.tier, 'code'),
+    check: rowCheck(at.known, item.clientRate, 'code'),
     rental: {
       unitDays,
       client: { hire: client.hire, charges: client.charges, mix: client.mix },

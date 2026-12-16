@@ -79,7 +79,7 @@ describe('team plan', () => {
     expect(r.phasing.cost[1]).toBeCloseTo(3 * 625 + 750, 6);
     expect(r.phasing.unphasedCost).toBeCloseTo(0, 6);
     // Confidence splits still sum to the EACs.
-    expect(line.revRateCardAgreed + line.revRateCardNotAgreed).toBeCloseTo(line.revenueEac, 6);
+    expect(line.revActual + line.revApproved + line.revSubmitted + line.revEstimate + line.revAllowance).toBeCloseTo(line.revenueEac, 6);
     expect(line.costActual + line.costOpenPO + line.costSigned + line.costQuoted + line.costFallback).toBeCloseTo(line.costEac, 6);
   });
 
@@ -121,7 +121,7 @@ describe('team plan', () => {
     expect(p.cost).toBe(15 * 400);
     expect(p.clientStatus).toBe('Draft');
     expect(r.lines[0]!.costQuoted).toBe(6000);
-    expect(r.lines[0]!.revRateCardNotAgreed).toBe(7500);
+    expect(r.lines[0]!.revRateCard - r.lines[0]!.rcRevenueAgreed).toBe(7500);
   });
 
   it('follows preview assumptions', () => {

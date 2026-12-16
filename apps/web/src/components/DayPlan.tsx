@@ -35,6 +35,9 @@ export function DayPlanCard({ plan, programId }: { plan: VenuePlan; programId: s
   const [sel, setSel] = useState<{ row: string; from: number; to: number } | null>(null);
   const dragging = useRef(false);
   const signedOff = plan.venue.planStatus === 'signed_off';
+  // Rows of a line the client has approved: with the plan's sign-off, or on a line approved on its own.
+  const approvedLines = useMemo(() => new Set(plan.lines.filter((l) => l.locked).map((l) => l.id)), [plan.lines]);
+  const approved = (r: PlanRow) => signedOff || approvedLines.has(r.lineId);
   const dayRates = useDayRates(programId).data?.dayRates;
   // With day types, moving a day can change a row's charge, so the server checks the charge; without, crew-days are the charge.
   const dayTyped = (dayRates?.dayTypes ?? []).some((t) => !t.retired);
@@ -72,7 +75,7 @@ export function DayPlanCard({ plan, programId }: { plan: VenuePlan; programId: s
   });
 
   /** Totals drift is only checked here for labor; rental charges are checked by the server, which knows minimum hires. */
-  const heldBySignOff = (r: PlanRow, d: Daily) => signedOff && !dayTyped && r.shape === 'labor' && Math.abs(dailyTotal(d) - dailyTotal(saved(r))) > 1e-6;
+  const heldBySignOff = (r: PlanRow, d: Daily) => approved(r) && !dayTyped && r.shape === 'labor' && Math.abs(dailyTotal(d) - dailyTotal(saved(r))) > 1e-6;
 
   const flush = (r: PlanRow, d = drafts[r.id]) => {
     if (!d || heldBySignOff(r, d)) return;
@@ -161,7 +164,7 @@ export function DayPlanCard({ plan, programId }: { plan: VenuePlan; programId: s
     const d = current(r);
     const total = dailyTotal(d);
     const peak = dailyPeak(d).qty || 1;
-    const drift = signedOff && !dayTyped ? total - dailyTotal(saved(r)) : 0;
+    const drift = approved(r) && !dayTyped ? total - dailyTotal(saved(r)) : 0;
     const noDays = !r.byDay && !drafts[r.id];
     const weekly = view === 'week' ? byWeek(d) : null;
     const weekPeak = weekly ? Math.max(1, ...Object.values(weekly)) : 1;

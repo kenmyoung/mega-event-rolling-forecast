@@ -1,5 +1,9 @@
 // Tiers: how firm a figure is, and the range placed around it.
 //
+// The quantity tiers range every line's revenue by the line's tier: a
+// rate-card line's quantities, a Fixed line's amount, and the revenue
+// assumption of a line still at Allowance.
+//
 // The tier lists are system lists. Their names and order are the same in every
 // program and cannot be changed, because stored rows, rates and the forecast
 // calculation all refer to them. A program sets only the percentages.
@@ -12,11 +16,11 @@ export const CLIENT_RATE_TIERS = ['Draft', 'Submitted', 'Agreed'] as const;
 export const SUPPLIER_RATE_TIERS = ['Estimated', 'Quoted', 'Signed'] as const;
 export const COST_COMMITMENT_TIERS = ['Margin assumption', 'PO issued', 'Invoiced'] as const;
 /**
- * Revenue commitment tiers. Still used by the forecast for lump-sum revenue
- * (docs/CALCULATIONS.md, "Tier names"); they go away when every line matures
- * through the quantity tiers.
+ * Tier lists the forecast no longer uses. Revenue commitment tiers ranged
+ * lump-sum revenue until every line took the quantity tiers. The percentages a
+ * program stored for them are kept in the database and read by nothing.
  */
-export const REVENUE_COMMITMENT_TIERS = ['Assumption', 'Budget approved', 'Fixed contract'] as const;
+export const RETIRED_TIER_LISTS = { revenueCommitment: ['Assumption', 'Budget approved', 'Fixed contract'] } as const;
 
 export type QuantityTier = (typeof QUANTITY_TIERS)[number];
 export type ClientRateTier = (typeof CLIENT_RATE_TIERS)[number];
@@ -28,7 +32,6 @@ export const TIER_LISTS = {
   clientRate: CLIENT_RATE_TIERS,
   supplierRate: SUPPLIER_RATE_TIERS,
   costCommitment: COST_COMMITMENT_TIERS,
-  revenueCommitment: REVENUE_COMMITMENT_TIERS,
 } as const;
 export type TierList = keyof typeof TIER_LISTS;
 export const TIER_LIST_KEYS = Object.keys(TIER_LISTS) as TierList[];
@@ -71,12 +74,6 @@ export const STARTER_BANDS: BandLists = {
     ['PO issued', -0.02, 0.05],
     ['Invoiced', 0, 0],
   ]),
-  // Start level with the quantity tiers these will be replaced by.
-  revenueCommitment: starter([
-    ['Assumption', -0.3, 0.25],
-    ['Budget approved', -0.15, 0.15],
-    ['Fixed contract', -0.05, 0.05],
-  ]),
 };
 
 /** The quantity tiers a venue plan moves rows to. Fixed: submitting lifts rows to Submitted, client sign-off to Approved. */
@@ -99,7 +96,6 @@ export const bandsUpdateSchema = z
     clientRate: fixedList('clientRate'),
     supplierRate: fixedList('supplierRate'),
     costCommitment: fixedList('costCommitment'),
-    revenueCommitment: fixedList('revenueCommitment'),
   })
   .partial();
 export type BandsUpdate = z.infer<typeof bandsUpdateSchema>;
@@ -116,14 +112,14 @@ export function bandLists(rows: readonly { list: string; tier: string; low: numb
   return out;
 }
 
-/** Converts the band lists to the engine's lookup shape. Lump-sum amounts use the two commitment lists. */
+/** Converts the band lists to the engine's lookup shape. The engine's lump-sum bands are the cost commitment tiers. */
 export function bandsToEngine(b: BandLists) {
   const toRecord = (l: readonly TierBand[]) => Object.fromEntries(l.map((x) => [x.tier, { low: x.low, high: x.high }]));
   return {
     quantity: toRecord(b.quantity),
     clientRate: toRecord(b.clientRate),
     supplierRate: toRecord(b.supplierRate),
-    lumpSum: { ...toRecord(b.revenueCommitment), ...toRecord(b.costCommitment) },
+    lumpSum: toRecord(b.costCommitment),
   };
 }
 

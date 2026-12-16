@@ -6,16 +6,22 @@
 // of the engine's three lists it goes in. A plain quantity row is priced as
 // the engine prices a print row (quantity × rate), a labor row as a labor row
 // and a rental row as an equipment row.
+//
+// A row has no tier: the engine takes it from the row's line. While an
+// approved line is revised, the forecast still counts what the client
+// approved: the engine is handed the held copies of the approved rows to
+// count, and the rows being revised as pending, which it prices and leaves
+// out. A Fixed line under revision is handed its approved amount.
 
 import { and, eq, inArray, isNull } from 'drizzle-orm';
 import { assumedDaily, listKey, rowShape, type Daily, type RowShape } from '@rolling-forecast/domain';
-import type { EquipmentRow, ExpenseRow, ForecastLine, LaborRow, PrintRow, SupplierBasis } from '@rolling-forecast/engine';
+import { lineTier, type EquipmentRow, type ExpenseRow, type ForecastLine, type LaborRow, type PrintRow, type SupplierBasis } from '@rolling-forecast/engine';
 import type { Db } from '../db/client.js';
 import { assumptionDefs, catalogItems, expenseRows, forecastLines, mixProfiles, programMembers, quantityRows, shifts, users, venues } from '../db/schema.js';
 import { readTimelines, readWindows } from '../venue-windows.js';
 import { seedShifts } from '../rates/day-rates.js';
 import { listIdsFor } from '../rates/catalog.js';
-import { lineCategory, readCostRows, readLines, readRows } from './line-records.js';
+import { lineCategory, readCostRows, readLines, readRows, type RowView } from './line-records.js';
 
 export interface ForecastData {
   lines: ForecastLine[];
@@ -28,12 +34,12 @@ export interface ForecastData {
 const num = (v: string | null) => (v === null ? 0 : Number(v));
 
 /** The order the engine prices rows in, and so the order of its priced rows. */
-export const ENGINE_ROW_ORDER: readonly RowShape[] = ['quantity', 'labor', 'rental'];
+const ENGINE_ROW_ORDER: readonly RowShape[] = ['quantity', 'labor', 'rental'];
 
 export async function readForecastData(db: Db, programId: string) {
   const [lineRows, rows, venueRows, costRows, shiftRows, windowsOf] = await Promise.all([
     readLines(db, programId),
-    readRows(db, programId),
+    readRows(db, programId, undefined, 'all'),
     db.select().from(venues).where(eq(venues.programId, programId)),
     readCostRows(db, programId),
     db.select({ id: shifts.id, standard: shifts.standard }).from(shifts).where(eq(shifts.programId, programId)),
@@ -47,7 +53,14 @@ export async function readForecastData(db: Db, programId: string) {
   const venueOfLine = new Map(lineRows.map((l) => [l.id, l.venueId]));
   const laborDaily = (r: (typeof rows)[number]): Daily | null =>
     (r.daily as Daily | null) ?? assumedDaily({ shape: 'labor', count: num(r.count), days: num(r.days), windowId: r.windowId }, windowsOf.get(venueOfLine.get(r.lineId) ?? '') ?? []);
-  const live = rows.filter((r) => lineCode.has(r.lineId));
+  const revised = new Set(lineRows.filter((l) => l.revision).map((l) => l.id));
+  const live = rows.filter((r) => lineCode.has(r.lineId) && !r.held);
+  // Held copies count only while their line's revision is open.
+  const held = rows.filter((r) => r.held && revised.has(r.lineId));
+  // The rows as the engine gets them, in the order it prices them: by shape, the working rows before the held ones.
+  const engineRows: RowView[] = ENGINE_ROW_ORDER.flatMap((shape) => [...live, ...held].filter((r) => r.shape === shape));
+  const pending = (r: RowView) => (!r.held && revised.has(r.lineId) ? { pending: true } : {});
+  const ofShape = (shape: RowShape) => engineRows.filter((r) => r.shape === shape);
   const liveCosts = costRows.filter((r) => lineCode.has(r.lineId));
   const data: ForecastData = {
     lines: lineRows.map((l) => ({
@@ -62,27 +75,28 @@ export async function readForecastData(db: Db, programId: string) {
       model: l.model as ForecastLine['model'],
       revenueAssumptionId: l.revenueAssumptionKey,
       marginAssumptionId: l.marginAssumptionKey,
+      tier: l.tier,
+      // While a Fixed line is revised, the amount the client approved is the one that counts.
+      ...(l.model === 'Fixed' ? { amount: num(l.revision ? (l.approvedAmount ?? l.amount) : l.amount) } : {}),
     })),
-    printRows: live.filter((r) => r.shape === 'quantity').map((r) => ({ lineId: lineCode.get(r.lineId)!, code: r.code, quantity: num(r.quantity), tier: r.tier })),
-    laborRows: live
-      .filter((r) => r.shape === 'labor')
+    printRows: ofShape('quantity').map((r) => ({ lineId: lineCode.get(r.lineId)!, code: r.code, quantity: num(r.quantity), ...pending(r) })),
+    laborRows: ofShape('labor')
       .map((r) => {
         const daily = laborDaily(r);
         return {
-          lineId: lineCode.get(r.lineId)!, phase: r.phase, roleCode: r.code, crew: num(r.count), days: num(r.days), billable: r.billable, uplift: num(r.uplift), tier: r.tier,
+          lineId: lineCode.get(r.lineId)!, phase: r.phase, roleCode: r.code, crew: num(r.count), days: num(r.days), billable: r.billable, uplift: num(r.uplift), ...pending(r),
           ...(r.shiftId && !standardShift.has(r.shiftId) ? { shift: r.shiftId } : {}),
           ...(daily ? { daily } : {}),
         };
       }),
-    equipmentRows: live
-      .filter((r) => r.shape === 'rental')
-      .map((r) => ({ lineId: lineCode.get(r.lineId)!, code: r.code, units: num(r.count), days: num(r.days), tier: r.tier, ...(r.daily ? { daily: r.daily as Daily } : {}) })),
+    equipmentRows: ofShape('rental')
+      .map((r) => ({ lineId: lineCode.get(r.lineId)!, code: r.code, units: num(r.count), days: num(r.days), ...pending(r), ...(r.daily ? { daily: r.daily as Daily } : {}) })),
     expenseRows: liveCosts.map((r) => ({
       id: r.id, lineId: lineCode.get(r.lineId)!, description: r.description, quantity: num(r.quantity), unit: r.unit, unitCost: num(r.unitCost),
       unitCostAssumptionId: r.unitCostAssumptionKey, basis: r.basis as SupplierBasis, month: r.month,
     })),
   };
-  return { data, lines: lineRows, rows: live, venues: venueRows, expenseRows: liveCosts };
+  return { data, lines: lineRows, rows: live, heldRows: held, engineRows, venues: venueRows, expenseRows: liveCosts };
 }
 
 /**
@@ -98,6 +112,8 @@ export async function readForecastData(db: Db, programId: string) {
  * - An item priced per unit that a labor row uses becomes a Labor item, and
  *   each row then takes the shape of its item: an equipment row on an item
  *   priced per unit is stored as a plain quantity of its units.
+ * - A line arrives at its tier, and a Fixed line with its amount. Rows carry
+ *   no tier of their own.
  * - Engine rows carry a phase and no window, so a labor row goes on the first
  *   window at its venue that has that phase, when there is one, and otherwise
  *   links to the phase.
@@ -139,7 +155,8 @@ export async function loadForecastData(tx: Db, programId: string, actorId: strin
         programId, code: l.id, venueId: venueId.get(l.venue)!, workstreamId: workstreamId(named(l.workstream))!,
         revenueCategoryId: expense(l) ? null : revenueCategoryId(named(l.category)), expenseCategoryId: expense(l) ? expenseCategoryId(named(l.category)) : null,
         ownerId: memberId.get(listKey(l.owner ?? '')) ?? null, startMonth: l.startMonth, endMonth: l.endMonth, model: l.model,
-        revenueAssumptionId: assumptionId.get(l.revenueAssumptionId) ?? null, marginAssumptionId: assumptionId.get(l.marginAssumptionId) ?? null, ...by,
+        revenueAssumptionId: assumptionId.get(l.revenueAssumptionId) ?? null, marginAssumptionId: assumptionId.get(l.marginAssumptionId) ?? null,
+        tier: expense(l) ? 'Allowance' : lineTier(l), amount: l.model === 'Fixed' && l.amount != null ? String(l.amount) : null, ...by,
       })
       .returning();
     lineId.set(l.id, row!.id);
@@ -160,7 +177,7 @@ export async function loadForecastData(tx: Db, programId: string, actorId: strin
   const phaseId = await listIdsFor(tx, programId, 'phase', data.laborRows.filter((r) => !windowFor(r.lineId, r.phase)).map((r) => r.phase ?? ''), actorId);
 
   type Stored = typeof quantityRows.$inferInsert;
-  type Entered = { lineId: string; code: string; tier: string | number; kind: 'print' | 'labor' | 'equipment'; amount: number; days: number; labor?: LaborRow };
+  type Entered = { lineId: string; code: string; kind: 'print' | 'labor' | 'equipment'; amount: number; days: number; labor?: LaborRow };
   /** The row as its item's shape stores it, keeping the quantity it is charged on. */
   const shaped = (r: Entered): Omit<Stored, 'programId'> | null => {
     const line = lineId.get(r.lineId);
@@ -169,7 +186,7 @@ export async function loadForecastData(tx: Db, programId: string, actorId: strin
     // Only a print row is priced from a mix.
     const mix = !item && r.kind === 'print' ? mixOf.get(r.code) : undefined;
     const target = item ? { itemId: item.id } : mix ? { mixId: mix } : { legacyCode: r.code };
-    const base = { lineId: line, tier: String(r.tier), ...target };
+    const base = { lineId: line, ...target };
     const shape: RowShape = item ? rowShape(item.pricing) : r.kind === 'labor' && !mix ? 'labor' : 'quantity';
     if (shape === 'quantity') return { ...base, quantity: String(r.kind === 'labor' ? r.amount * r.days : r.amount) };
     if (shape === 'rental') return { ...base, count: String(r.amount), days: String(r.kind === 'print' ? 1 : r.days) };
@@ -180,9 +197,9 @@ export async function loadForecastData(tx: Db, programId: string, actorId: strin
     };
   };
   const rows = [
-    ...data.printRows.map((r) => shaped({ kind: 'print', lineId: r.lineId, code: r.code, tier: r.tier, amount: r.quantity, days: 0 })),
-    ...data.laborRows.map((r) => shaped({ kind: 'labor', lineId: r.lineId, code: r.roleCode, tier: r.tier, amount: r.crew, days: r.days, labor: r })),
-    ...data.equipmentRows.map((r) => shaped({ kind: 'equipment', lineId: r.lineId, code: r.code, tier: r.tier, amount: r.units, days: r.days })),
+    ...data.printRows.map((r) => shaped({ kind: 'print', lineId: r.lineId, code: r.code, amount: r.quantity, days: 0 })),
+    ...data.laborRows.map((r) => shaped({ kind: 'labor', lineId: r.lineId, code: r.roleCode, amount: r.crew, days: r.days, labor: r })),
+    ...data.equipmentRows.map((r) => shaped({ kind: 'equipment', lineId: r.lineId, code: r.code, amount: r.units, days: r.days })),
   ].filter((r): r is NonNullable<typeof r> => !!r);
   for (let i = 0; i < rows.length; i += 500) {
     await tx.insert(quantityRows).values(rows.slice(i, i + 500).map((r, j) => ({ ...r, programId, sortOrder: i + j, ...by })));

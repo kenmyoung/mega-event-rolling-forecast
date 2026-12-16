@@ -1,5 +1,5 @@
 import { fileURLToPath } from 'node:url';
-import { COST_COMMITMENT_TIERS, QUANTITY_TIERS, REVENUE_COMMITMENT_TIERS, type BandLists } from '@rolling-forecast/domain';
+import { COST_COMMITMENT_TIERS, type BandLists } from '@rolling-forecast/domain';
 import type { ProgramInput } from '@rolling-forecast/engine';
 import { PGlite } from '@electric-sql/pglite';
 import { drizzle } from 'drizzle-orm/pglite';
@@ -77,7 +77,7 @@ export async function setup() {
 
 type Send = Awaited<ReturnType<Awaited<ReturnType<typeof setup>>['as']>>;
 
-/** A reference case's tier percentages as the program stores them: the engine's lump-sum bands are the two commitment lists. */
+/** A reference case's tier percentages as the program stores them: the engine's lump-sum bands are the cost commitment list. */
 export function referenceBands(bands: ProgramInput['bands']): BandLists {
   const list = (r: Record<string, { low: number; high: number }>, names?: readonly string[]) => (names ?? Object.keys(r)).map((tier) => ({ tier, ...r[tier]! }));
   return {
@@ -85,7 +85,6 @@ export function referenceBands(bands: ProgramInput['bands']): BandLists {
     clientRate: list(bands.clientRate),
     supplierRate: list(bands.supplierRate),
     costCommitment: list(bands.lumpSum, COST_COMMITMENT_TIERS),
-    revenueCommitment: list(bands.lumpSum, REVENUE_COMMITMENT_TIERS),
   };
 }
 
@@ -100,12 +99,5 @@ export async function createReferenceProgram(admin: Send, body: Record<string, u
   return set.json() as { id: string; version: number };
 }
 
-/**
- * The reference workbook has a quantity row with no tier, which it ranges at
- * zero. A stored row must name a listed tier, so that row is stored at Actual,
- * whose range in the reference cases is also zero.
- */
-export function storable<T extends Pick<ProgramInput, 'printRows' | 'laborRows' | 'equipmentRows'>>(input: T): T {
-  const fix = <R extends { tier: string }>(rows: R[]) => rows.map((r) => ((QUANTITY_TIERS as readonly string[]).includes(r.tier) ? r : { ...r, tier: 'Actual' }));
-  return { ...input, printRows: fix(input.printRows), laborRows: fix(input.laborRows), equipmentRows: fix(input.equipmentRows) };
-}
+/** A reference case as it is stored. The tier is on the line, so the rows need no change. */
+export const storable = <T>(input: T): T => input;

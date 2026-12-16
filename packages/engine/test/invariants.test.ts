@@ -13,7 +13,7 @@ describe('confidence splits', () => {
     it(`sum to revenue and cost EAC on every line (${name})`, () => {
       const input = JSON.parse(readFileSync(join(ROOT, name, 'input.json'), 'utf8')) as ProgramInput;
       for (const l of calculateProgram(input).lines) {
-        const rev = l.revInvoiced + l.revFixedContract + l.revRateCardAgreed + l.revRateCardNotAgreed + l.revBudgetApproved + l.revAssumption;
+        const rev = l.revActual + l.revApproved + l.revSubmitted + l.revEstimate + l.revAllowance;
         const cost = l.costActual + l.costOpenPO + l.costSigned + l.costQuoted + l.costFallback;
         expect(Math.abs(rev - l.revenueEac), l.id).toBeLessThan(0.005);
         expect(Math.abs(cost - l.costEac), l.id).toBeLessThan(0.005);

@@ -96,11 +96,14 @@ describe('venue plan', () => {
     expect((await install('POST', url(`/venues/${await venueId('HST')}/plan/submit`), { version: 1 })).statusCode).toBe(404);
   });
 
-  it('moves rows up a tier on submit and sign-off, then freezes them', async () => {
+  it('moves its lines up a tier on submit and sign-off, then freezes them', async () => {
     const install = await ctx.as('install@example.com');
     const nar = await venueId('NAR');
     const plan = (await install('GET', url(`/venues/${nar}/plan`))).json();
-    expect(plan.rows.filter((r: any) => r.tier === 'Allowance')).toHaveLength(1);
+    expect(plan.hasPlan).toBe(true);
+    // The tier is the line's, and every row of a line is at it.
+    expect(plan.lines.map((l: any) => [l.code, l.tier, l.notReady, l.locked])).toEqual([['L-001', 'Estimate', false, false], ['L-002', 'Estimate', false, false]]);
+    expect(new Set(plan.rows.map((r: any) => r.tier))).toEqual(new Set(['Estimate']));
 
     // Out of order and stale versions are refused.
     expect((await install('POST', url(`/venues/${nar}/plan/sign-off`), { version: plan.venue.version })).statusCode).toBe(409);
@@ -108,29 +111,92 @@ describe('venue plan', () => {
 
     const submitted = await install('POST', url(`/venues/${nar}/plan/submit`), { version: plan.venue.version });
     expect(submitted.statusCode).toBe(200);
-    expect(submitted.json()).toMatchObject({ planStatus: 'submitted', rowsMoved: 6, tier: 'Submitted' });
+    expect(submitted.json()).toMatchObject({ planStatus: 'submitted', linesMoved: 2, tier: 'Submitted' });
     let after = (await install('GET', url(`/venues/${nar}/plan`))).json();
     expect(new Set(after.rows.map((r: any) => r.tier))).toEqual(new Set(['Submitted']));
     expect(after.venue.planStatusByName).toBeTruthy();
+    // A line on a plan is not submitted or approved on its own.
+    const director = await ctx.as('director@example.com');
+    const l1 = (await director('GET', url(`/lines/${after.lines[0].id}`))).json();
+    expect(l1).toMatchObject({ tier: 'Submitted', onPlan: true, steps: [] });
+    expect((await director('POST', url(`/lines/${l1.id}/steps/approve`), { version: l1.version })).json().error).toBe("This line is approved with its venue's plan.");
 
     const signed = await install('POST', url(`/venues/${nar}/plan/sign-off`), { version: after.venue.version });
-    expect(signed.json()).toMatchObject({ planStatus: 'signed_off', rowsMoved: 6, tier: 'Approved' });
+    expect(signed.json()).toMatchObject({ planStatus: 'signed_off', linesMoved: 2, tier: 'Approved' });
     after = (await install('GET', url(`/venues/${nar}/plan`))).json();
     expect(after.canEdit).toBe(false);
+    expect(after.lines.every((l: any) => l.tier === 'Approved' && l.locked)).toBe(true);
     expect((await install('GET', url(`/lines/${after.rows[0].lineId}`))).json().planStatus).toBe('signed_off');
-    const row = after.rows[0];
+    const row = after.rows.find((r: any) => r.lineCode === 'L-001' && r.code === 'PRN-001');
     const edit = await install('PATCH', url(`/lines/${row.lineId}/rows/${row.id}`), { note: 'late change', version: row.version });
     expect(edit.statusCode).toBe(409);
     expect(edit.json().error).toMatch(/signed off/);
-    expect((await install('POST', url(`/lines/${row.lineId}/rows`), { ...(await ctx.pick('PRN-001')), quantity: 1, tier: 'Allowance' })).statusCode).toBe(409);
+    expect((await install('POST', url(`/lines/${row.lineId}/rows`), { ...(await ctx.pick('PRN-001')), quantity: 1 })).statusCode).toBe(409);
+    // An approved line stays in the forecast, at its venue.
+    const approved = (await director('GET', url(`/lines/${row.lineId}`))).json();
+    expect((await director('DELETE', url(`/lines/${row.lineId}`), { reason: 'No longer needed', version: approved.version })).statusCode).toBe(409);
 
-    // Reopening starts a new plan version; tiers are kept and edits work again.
+    // Reopening starts a new plan version: each approved line is in revision, and edits work again.
     const reopened = await install('POST', url(`/venues/${nar}/plan/reopen`), { version: after.venue.version });
-    expect(reopened.json()).toMatchObject({ planStatus: 'draft', planVersion: 2, rowsMoved: 0 });
-    expect((await install('PATCH', url(`/lines/${row.lineId}/rows/${row.id}`), { note: 'late change', version: row.version })).statusCode).toBe(200);
+    expect(reopened.json()).toMatchObject({ planStatus: 'draft', planVersion: 2, linesMoved: 2 });
+    const changed = await install('PATCH', url(`/lines/${row.lineId}/rows/${row.id}`), { quantity: row.quantity + 100, version: row.version });
+    expect(changed.statusCode).toBe(200);
+    // What the client approved stays in the forecast until the new version is signed off; the change shows as not counted yet.
+    const revised = (await director('GET', url(`/lines/${row.lineId}`))).json();
+    expect(revised).toMatchObject({ tier: 'Approved', revision: 'draft', revenueEac: approved.revenueEac, revisionRows: { approved: 2, removed: 0 } });
+    expect(revised.uncountedRevenue).toBeCloseTo(approved.revenueEac + 100 * row.clientRate, 6);
+    expect(revised.rows.find((r: any) => r.id === row.id)).toMatchObject({ quantity: row.quantity + 100, approvedRevenue: row.revenue });
+    const draft = (await install('GET', url(`/venues/${nar}/plan`))).json();
+    expect(draft.rows).toHaveLength(after.rows.length);
+    expect(draft.rows.find((r: any) => r.id === row.id).approvedRevenue).toBeCloseTo(row.revenue, 6);
+
+    const again = await install('POST', url(`/venues/${nar}/plan/submit`), { version: draft.venue.version });
+    expect(again.json()).toMatchObject({ planStatus: 'submitted', linesMoved: 2 });
+    expect((await director('GET', url(`/lines/${row.lineId}`))).json()).toMatchObject({ tier: 'Approved', revision: 'submitted', revenueEac: approved.revenueEac });
+    const resigned = await install('POST', url(`/venues/${nar}/plan/sign-off`), { version: again.json().version });
+    expect(resigned.json()).toMatchObject({ planStatus: 'signed_off', linesMoved: 2 });
+    const final = (await director('GET', url(`/lines/${row.lineId}`))).json();
+    expect(final).toMatchObject({ tier: 'Approved', revision: null, uncountedRevenue: 0 });
+    expect(final.revenueEac).toBeCloseTo(approved.revenueEac + 100 * row.clientRate, 6);
+    expect(final).not.toHaveProperty('revisionRows');
+    // The copies of the approved rows are gone, as removed rows with the reason.
+    const held = await ctx.client.query<{ live: number; gone: number }>(`select count(*) filter (where deleted_at is null)::int as live, count(*) filter (where deleted_at is not null)::int as gone from quantity_rows where held`);
+    expect(held.rows[0]).toEqual({ live: 0, gone: after.rows.length });
 
     const events = await ctx.db.select().from(auditEvents).where(eq(auditEvents.entityId, nar));
     expect(events.map((e) => e.action)).toEqual(expect.arrayContaining(['plan_submit', 'plan_sign_off', 'plan_reopen']));
+    expect(events.find((e) => e.action === 'plan_reopen')!.after).toMatchObject({ linesInRevision: 2, approvedRowsKept: after.rows.length });
+    // Leave the plan open for the tests that follow.
+    expect((await install('POST', url(`/venues/${nar}/plan/reopen`), { version: resigned.json().version })).statusCode).toBe(200);
+  });
+
+  it('holds the plan back while a line has quantities but its estimate is not marked ready', async () => {
+    const director = await ctx.as('director@example.com');
+    const owner = await ctx.as('cluster@example.com');
+    const hst = await venueId('HST');
+    // A new line starts at Allowance; a quantity on it is priced but not in the forecast.
+    const line = (await director('POST', url('/lines'), { ...(await ctx.lineBody({ venueId: hst, workstream: 'Look', category: 'Installation' })), revenueAssumptionKey: 'R-HST-LOOK' })).json();
+    const row = (await owner('POST', url(`/lines/${line.id}/rows`), { ...(await ctx.pick('PRN-001')), quantity: 10 })).json();
+    let plan = (await owner('GET', url(`/venues/${hst}/plan`))).json();
+    const mine = () => plan.lines.find((l: any) => l.id === line.id);
+    expect(mine()).toMatchObject({ tier: 'Allowance', notReady: true, canMarkReady: false, rows: 1 });
+    const held = await owner('POST', url(`/venues/${hst}/plan/submit`), { version: plan.venue.version });
+    expect(held.statusCode).toBe(409);
+    expect(held.json().error).toBe(`${line.code} has quantities but its estimate is not marked ready. Mark it ready, or remove the quantities, before the plan goes to the client.`);
+    // Marking an estimate ready is for people who can change lines, not for the venue's team.
+    expect((await owner('POST', url(`/lines/${line.id}/steps/ready`), { version: line.version })).statusCode).toBe(403);
+    expect((await director('GET', url(`/venues/${hst}/plan`))).json().lines.find((l: any) => l.id === line.id).canMarkReady).toBe(true);
+    const ready = await director('POST', url(`/lines/${line.id}/steps/ready`), { version: line.version });
+    expect(ready.json()).toMatchObject({ tier: 'Estimate', revision: null });
+    plan = (await owner('GET', url(`/venues/${hst}/plan`))).json();
+    expect(mine()).toMatchObject({ tier: 'Estimate', notReady: false });
+    expect(plan.rows.find((r: any) => r.id === row.id).tier).toBe('Estimate');
+    // A line with no quantities stays at Allowance and does not hold the plan back.
+    const empty = (await director('POST', url('/lines'), await ctx.lineBody({ venueId: hst, workstream: 'Look', category: 'Installation' }))).json();
+    const sent = await owner('POST', url(`/venues/${hst}/plan/submit`), { version: plan.venue.version });
+    expect(sent.statusCode).toBe(200);
+    expect((await director('GET', url(`/lines/${empty.id}`))).json()).toMatchObject({ tier: 'Allowance', steps: [], readyProblem: "This venue's plan is with the client. The estimate can be marked ready once a new plan version starts." });
+    expect((await director('GET', url(`/lines/${line.id}`))).json().tier).toBe('Submitted');
   });
 
   it('plans labor and rental rows by day, and keeps signed-off totals while the days move', async () => {
@@ -154,7 +220,7 @@ describe('venue plan', () => {
     const put = (r: any, daily: Record<string, number>) => install('PUT', url(`/venues/${nar}/plan/rows/${r.id}/days`), { daily, version: r.version });
     expect((await install('PUT', url(`/venues/${nar}/plan/rows/${labor.id}/days`), { daily: { 'not a date': 3 }, version: labor.version })).statusCode).toBe(400);
     const saved = await put(labor, days);
-    expect(saved.statusCode).toBe(200);
+    expect(saved.statusCode, saved.body).toBe(200);
     expect(saved.json()).toMatchObject({ total: 12, days: 3, daily: { '2030-05-04': 4, '2030-05-05': 6, '2030-05-09': 2 } });
     plan = (await install('GET', url(`/venues/${nar}/plan`))).json();
     const row = plan.rows.find((r: any) => r.id === labor.id);

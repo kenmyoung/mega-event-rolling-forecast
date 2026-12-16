@@ -10,11 +10,14 @@ import { PreviewToggle, useProgram } from '../components/Shell';
 import { ErrorBox, Skeletons } from '../components/ui';
 import { LineForm, PasteLines } from '../components/LineEditing';
 import { lineCategory, ownerText } from '../lines-view';
+import { TierChip } from '../components/Maturity';
+import { LADDER } from '../maturity-view';
 import { money, monthRange, pct } from '../format';
 import { useCockpit, useLines, useReference } from '../queries';
 import { linesRoute } from '../router';
 
-const BASIS_CHIP: Record<string, string> = { 'Fixed contract': 'good', 'Rate card': 'blue', 'Budget approved': '', Assumption: 'risk' };
+/** How each revenue basis reads beside the line's tier. */
+const BASIS_TEXT: Record<string, string> = { 'Rate card': 'quantities at client rates', Amount: 'fixed amount', Assumption: 'revenue assumption' };
 
 export function LinesPage() {
   const { programId, preview, program, can } = useProgram();
@@ -29,6 +32,8 @@ export function LinesPage() {
   const [said, setSaid] = useState('');
   // Lines whose owner is no longer on the program's team, so they can be given a new one.
   const [leftOnly, setLeftOnly] = useState(false);
+  // '' = every tier; 'revision' = approved lines being revised; 'not-ready' = quantities entered but not counted yet.
+  const [tier, setTier] = useState('');
   const reference = useReference(programId);
   const routerNavigate = useNavigate();
 
@@ -42,6 +47,7 @@ export function LinesPage() {
       (!search.venue || l.venueId === search.venue) &&
       (!search.workstream || l.workstream === search.workstream) &&
       (!(leftOnly && ownerLeft) || l.ownerLeft) &&
+      (!tier || (l.model !== 'Expense' && (tier === 'revision' ? !!l.revision : tier === 'not-ready' ? l.tier === 'Allowance' && (l.uncountedRevenue ?? 0) > 0 : l.tier === tier))) &&
       (!q || [l.code, l.description, l.venue, l.workstream, l.revenueCategory, l.expenseCategory, l.owner].some((v) => v.toLowerCase().includes(q))),
   );
   const set = (patch: Partial<typeof search>) => navigate({ search: (s: Record<string, unknown>) => ({ ...s, ...patch }), replace: true, ignoreBlocker: true });
@@ -123,6 +129,17 @@ export function LinesPage() {
             </option>
           ))}
         </select>
+        <label className="visually-hidden" htmlFor="f-tier">
+          Tier
+        </label>
+        <select id="f-tier" value={tier} onChange={(e) => setTier(e.target.value)}>
+          <option value="">All tiers</option>
+          {LADDER.slice(0, 4).map((t) => (
+            <option key={t}>{t}</option>
+          ))}
+          <option value="not-ready">Quantities not counted yet</option>
+          <option value="revision">Being revised</option>
+        </select>
         <label className="visually-hidden" htmlFor="f-q">
           Search lines
         </label>
@@ -132,8 +149,8 @@ export function LinesPage() {
             <input type="checkbox" checked={leftOnly} onChange={(e) => setLeftOnly(e.target.checked)} /> Owner has left ({ownerLeft})
           </label>
         )}
-        {(search.venue || search.workstream || search.q || (leftOnly && ownerLeft > 0)) && (
-          <button type="button" className="btn small" onClick={() => (setLeftOnly(false), set({ venue: undefined, workstream: undefined, q: undefined }))}>
+        {(search.venue || search.workstream || search.q || tier || (leftOnly && ownerLeft > 0)) && (
+          <button type="button" className="btn small" onClick={() => (setLeftOnly(false), setTier(''), set({ venue: undefined, workstream: undefined, q: undefined }))}>
             Clear filters
           </button>
         )}
@@ -156,7 +173,7 @@ export function LinesPage() {
                   <tr>
                     <th scope="col">Line</th>
                     <th scope="col">Months</th>
-                    <th scope="col">Revenue basis</th>
+                    <th scope="col">Tier</th>
                     <th scope="col" className="r">
                       Revenue EAC
                     </th>
@@ -193,11 +210,21 @@ export function LinesPage() {
                       </td>
                       <td style={{ whiteSpace: 'nowrap' }}>{monthRange(l.startMonth, l.endMonth)}</td>
                       <td>
-                        {l.model === 'Expense' ? <span className="chip">Expense, not billed</span> : <span className={`chip ${BASIS_CHIP[l.revenueBasis] ?? ''}`}>{l.revenueBasis}</span>}
+                        {l.model === 'Expense' ? (
+                          <span className="chip">Expense, not billed</span>
+                        ) : (
+                          <>
+                            <TierChip line={l} />
+                            <span className="sub">
+                              {BASIS_TEXT[l.revenueBasis] ?? l.revenueBasis}
+                              {l.tier === 'Allowance' && (l.uncountedRevenue ?? 0) > 0 ? ` · ${money(l.uncountedRevenue ?? 0, cur)} in quantities not counted yet` : ''}
+                            </span>
+                          </>
+                        )}
                       </td>
                       <td className="r">{l.model === 'Expense' ? <span className="muted">–</span> : money(l.revenueEac, cur)}</td>
                       <td className="r muted">
-                        {l.model === 'Expense' ? '–' : `${money(l.downsideRevenue, cur)} / ${money(l.upsideRevenue, cur)}`}
+                        {l.model === 'Expense' ? '–' : `${money(l.revenueLow ?? l.downsideRevenue, cur)} / ${money(l.revenueHigh ?? l.upsideRevenue, cur)}`}
                       </td>
                       {seesCosts && (
                         <>
@@ -217,7 +244,7 @@ export function LinesPage() {
                     <td />
                     <td className="r">{money(totalRev, cur)}</td>
                     <td className="r muted">
-                      {money(sum((l) => l.downsideRevenue), cur)} / {money(sum((l) => l.upsideRevenue), cur)}
+                      {money(sum((l) => l.revenueLow ?? l.downsideRevenue), cur)} / {money(sum((l) => l.revenueHigh ?? l.upsideRevenue), cur)}
                     </td>
                     {seesCosts && (
                       <>

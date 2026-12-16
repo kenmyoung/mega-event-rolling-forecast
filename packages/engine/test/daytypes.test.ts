@@ -31,7 +31,7 @@ function input(rows: LaborRow[], extra: Partial<ProgramInput> = {}): ProgramInpu
     supplierRates: [{ supplier: 'Crew Co', itemCode: 'CREW', status: 'Signed', rate: 600, share: 1, dayPrices: { hol: 900 } }],
     recipes: [], mixes: [], mixComponents: [], printRows: [], equipmentRows: [],
     laborRows: rows,
-    lines: [{ id: 'L1', venue: 'Venue A', workstream: 'Install', category: 'Labor', subcategory: '', startMonth: '2030-06', endMonth: '2030-06', model: 'Rate card', revenueAssumptionId: '', marginAssumptionId: '' }],
+    lines: [{ id: 'L1', venue: 'Venue A', workstream: 'Install', category: 'Labor', subcategory: '', startMonth: '2030-06', endMonth: '2030-06', model: 'Rate card', revenueAssumptionId: '', marginAssumptionId: '', tier: 'Approved' }],
     commitments: [], purchaseOrders: [], risks: [], drawdowns: [],
     dayRates: calendar,
     ...extra,
@@ -39,7 +39,7 @@ function input(rows: LaborRow[], extra: Partial<ProgramInput> = {}): ProgramInpu
 }
 
 const row = (extra: Partial<LaborRow> = {}): LaborRow => ({
-  lineId: 'L1', roleCode: 'CREW', crew: 2, days: 4, billable: true, uplift: 0, tier: 'Approved',
+  lineId: 'L1', roleCode: 'CREW', crew: 2, days: 4, billable: true, uplift: 0,
   daily: { '2030-06-01': 2, '2030-06-02': 2, '2030-06-03': 2, '2030-06-04': 2 },
   ...extra,
 });

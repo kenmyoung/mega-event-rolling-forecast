@@ -87,23 +87,24 @@ describe('purchase orders and invoices by hand', () => {
     expect(audit.map((a: any) => a.action)).toEqual(['delete', 'update', 'create']);
   });
 
-  it('records client commitments, which set the revenue basis', async () => {
+  it('records client invoices, which never set a line’s revenue', async () => {
     const finance = await ctx.as('finance@example.com');
     const line = await lineByCode('L-003');
-    const res = await finance('POST', url('/commitments'), { reference: 'CC-T1', lineId: line.id, type: 'Fixed Contract', amount: 25000 });
+    // The only client record is an invoice: a budget, a contract or a change order is not entered.
+    const res = await finance('POST', url('/commitments'), { reference: 'CC-T1', lineId: line.id, amount: 25000 });
     expect(res.statusCode).toBe(201);
-    expect((await finance('POST', url('/commitments'), { reference: 'CC-T2', lineId: line.id, type: 'Handshake', amount: 1 })).statusCode).toBe(400);
-    expect(await lineByCode('L-003')).toMatchObject({ fixedContract: 25000, revenueBasis: 'Rate card' });
-    // On a fixed-price line the contract sets revenue.
-    const director = await ctx.as('director@example.com');
-    const fixed = (await director('PATCH', url(`/lines/${line.id}`), { model: 'Fixed', version: line.version })).json();
-    expect(await lineByCode('L-003')).toMatchObject({ revenueEac: 25000, revenueBasis: 'Fixed contract' });
-    await director('PATCH', url(`/lines/${line.id}`), { model: 'Rate card', version: fixed.version });
+    expect(res.json().type).toBe('Invoice');
+    for (const type of ['Budget Approved', 'Fixed Contract', 'CO Approved', 'CO Pending', 'Handshake']) {
+      expect((await finance('POST', url('/commitments'), { reference: 'CC-T2', lineId: line.id, type, amount: 1 })).statusCode, type).toBe(400);
+    }
+    await expect(ctx.client.query(`update client_commitments set type = 'Fixed Contract' where id = $1`, [res.json().id])).rejects.toThrow(/client_commitments_invoice_only/);
+    // What is invoiced shows on the line, and its revenue stays what its quantities make it.
+    expect(await lineByCode('L-003')).toMatchObject({ clientInvoiced: 25000, revenueEac: line.revenueEac, revenueBasis: 'Rate card' });
     const c = res.json();
     expect((await finance('PATCH', url(`/commitments/${c.id}`), { amount: 26000, version: c.version })).json()).toMatchObject({ amount: 26000, lineCode: 'L-003' });
     expect((await finance('GET', url(`/commitments?lineId=${line.id}`))).json()).toHaveLength(1);
     expect((await finance('DELETE', url(`/commitments/${c.id}`), { reason: 'Superseded', version: c.version + 1 })).statusCode).toBe(200);
-    expect((await lineByCode('L-003')).fixedContract).toBe(0);
+    expect((await lineByCode('L-003')).clientInvoiced).toBe(0);
   });
 });
 
@@ -215,14 +216,14 @@ describe('importing finance-system exports', () => {
     expect(audit[0].after.created).toHaveLength(2);
   });
 
-  it('imports client commitments, with defaults for missing columns', async () => {
+  it('imports client invoices, with no type column needed', async () => {
     const finance = await ctx.as('finance@example.com');
     const up = (await uploadCsv('client_commitments', ['Ref,Line,Amount', 'CC-I1,L-004,4000', 'CC-I2,L-004,1000'].join('\n'))).json();
-    const mapping = { sheet: 'CSV', headerRow: 1, columns: { reference: 'A', line: 'B', amount: 'C' }, defaults: { type: 'Budget Approved' } };
+    const mapping = { sheet: 'CSV', headerRow: 1, columns: { reference: 'A', line: 'B', amount: 'C' } };
     const p = (await finance('POST', url(`/imports/${up.id}/preview`), mapping)).json();
     expect(p.summary).toMatchObject({ created: 2, errors: 0, total: 5000 });
     expect((await finance('POST', url(`/imports/${up.id}/commit`), { version: p.version })).statusCode).toBe(200);
-    expect((await lineByCode('L-004')).budgetApproved).toBe(5000);
+    expect((await lineByCode('L-004')).clientInvoiced).toBe(5000);
     const list = (await finance('GET', url('/imports'))).json();
     expect(list.map((i: any) => i.kind)).toContain('client_commitments');
   });
@@ -236,7 +237,7 @@ const cases = existsSync(ROOT) ? readdirSync(ROOT).filter((d) => existsSync(join
 const FIELDS: [string, string][] = [
   ['revenueEac', 'revenueEac'], ['revenueBasis', 'revenueBasis'], ['costEac', 'costEac'], ['etc', 'etc'], ['grossProfit', 'grossProfit'], ['gpPct', 'gpPct'],
   ['committedCost', 'committedCost'], ['supplierInvoiced', 'supplierInvoiced'], ['sellValueCovered', 'sellValueCovered'], ['uncommittedRevenue', 'uncommittedRevenue'],
-  ['budgetApproved', 'budgetApproved'], ['fixedContract', 'fixedContract'], ['clientInvoiced', 'invoiced'], ['pendingCOs', 'pendingCOs'],
+  ['clientInvoiced', 'invoiced'], ['uncountedRevenue', 'uncountedRevenue'], ['uncountedCost', 'uncountedCost'], ['tier', 'tier'],
   ['marginSource', 'marginSource'], ['check', 'check'],
 ];
 

@@ -65,7 +65,7 @@ export interface Program {
   currency: string;
   asOfDate: string;
   /** Tier percentages, each list least firm first. Names and order are fixed. People who do not see costs get the client-side lists only. */
-  bands: { quantity: Band[]; clientRate: Band[]; revenueCommitment: Band[]; supplierRate?: Band[]; costCommitment?: Band[] };
+  bands: { quantity: Band[]; clientRate: Band[]; supplierRate?: Band[]; costCommitment?: Band[] };
   /** The roles the user holds here, and the rights those roles add up to. */
   access: { roles: { id: string; name: string }[]; capabilities: string[]; venueScoped: boolean };
   version: number;
@@ -77,7 +77,8 @@ export interface Program {
   drawdownApprovalThreshold?: number;
 }
 
-export type FirmnessKey = 'locked' | 'priced' | 'budget' | 'assumption';
+/** Revenue by tier, firmest first: Actual is what the client has been invoiced, the rest is at its line's tier. */
+export type FirmnessKey = 'actual' | 'approved' | 'submitted' | 'estimate' | 'allowance';
 export type Firmness = Record<FirmnessKey, number>;
 
 export interface Breakdown {
@@ -131,7 +132,9 @@ export interface Cockpit {
     fallbackItems?: string[];
     /** The program's phasing window, for the unphased item. Absent from older servers. */
     phasingPeriod?: { start: string; end: string };
-    pendingCOs: number;
+    /** Rate-card lines with quantities that are not in the forecast yet, and approved lines being revised. */
+    estimatesNotReady?: number;
+    revisionsOpen?: number;
     linesFlagged: number;
     rowsFlagged: number;
     unphasedEac: number;
@@ -196,11 +199,28 @@ export interface Line {
   upsideCost?: number;
   assumedRevenue?: number;
   supplierInvoiced?: number;
-  budgetApproved?: number;
-  fixedContract?: number;
+  /** What the client has been invoiced: the line's Actual. */
   clientInvoiced?: number;
-  pendingCOs?: number;
+  /** Where the line is on its path: Allowance, Estimate, Submitted or Approved. An Expense line stays at Allowance. */
+  tier: LineTier;
+  /** Open while an approved line is being changed: 'draft' until it goes back to the client, then 'submitted'. */
+  revision: 'draft' | 'submitted' | null;
+  tierAt?: string | null;
+  /** A Fixed line's amount, and while it is revised the amount the client approved. */
+  amount: number | null;
+  approvedAmount: number | null;
+  /** The line is submitted and approved with its venue's plan, not on its own. */
+  onPlan?: boolean;
+  /** The line's revenue range at its tier. */
+  revenueLow?: number;
+  revenueHigh?: number;
+  /** Quantity rows priced but not in the forecast: the estimate is not ready, or they are a revision not yet approved. */
+  uncountedRevenue?: number;
+  uncountedCost?: number;
 }
+
+export type LineTier = 'Allowance' | 'Estimate' | 'Submitted' | 'Approved';
+export type LineStep = 'ready' | 'unready' | 'submit' | 'approve' | 'revise';
 
 /** A quantity row's shape, from the pricing model of its item: a Labor item, a Rental item, or anything priced per unit (a mix included). */
 export type RowShape = 'labor' | 'rental' | 'quantity';
@@ -249,6 +269,8 @@ export interface LineRow {
   revenue: number;
   downsideRevenue: number;
   upsideRevenue: number;
+  /** While the row's line is revised: what the client approved for this row, null for a row added in the revision. */
+  approvedRevenue?: number | null;
   costRate?: number;
   supplierBasis?: string;
   cost?: number;
@@ -259,6 +281,14 @@ export interface LineDetail extends Line {
   revenueAssumptionKey?: string;
   marginAssumptionKey?: string;
   planStatus: PlanStatus;
+  /** The steps this person can take on the line now. */
+  steps: { step: LineStep; label: string }[];
+  /** At Allowance: why the estimate cannot be marked ready yet, or null when it can. */
+  readyProblem: string | null;
+  /** Why the quantity rows or the amount cannot be changed now, or null when they can. */
+  locked: string | null;
+  /** While a rate-card line is revised: how many approved rows are kept, and how many of them the revision removes. */
+  revisionRows?: { approved: number; removed: number };
   rows: (LineRow & { version: number })[];
   /** Expense lines only, costs.view only. */
   expenseRows?: ExpenseRow[];
@@ -607,7 +637,17 @@ export interface VenuePlan {
   canEdit: boolean;
   canEditDays: boolean;
   canChangeStatus: boolean;
-  lines: { id: string; code: string; description: string; workstream: string; category: string }[];
+  /** False for the program-wide venue: its lines are submitted and approved one by one. */
+  hasPlan?: boolean;
+  lines: {
+    id: string; code: string; description: string; workstream: string; category: string; version: number;
+    tier: LineTier; revision: 'draft' | 'submitted' | null; rows: number;
+    /** The line has quantities but its estimate is not marked ready, so they are not in the forecast and the plan cannot go to the client. */
+    notReady: boolean;
+    canMarkReady: boolean;
+    /** The client's approval holds the line's quantities. */
+    locked: boolean;
+  }[];
   rows: PlanRow[];
 }
 

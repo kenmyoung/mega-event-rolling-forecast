@@ -68,7 +68,7 @@ describe('hires from days on site', () => {
 
 describe('rental rows in the forecast', () => {
   it('prices client and supplier separately, with charges per unit', () => {
-    const r = calculateProgram(input([{ lineId: 'L1', code: 'VAN', units: 3, days: 17, tier: 'Approved' }]));
+    const r = calculateProgram(input([{ lineId: 'L1', code: 'VAN', units: 3, days: 17 }]));
     const row = r.rows.find((x) => x.code === 'VAN')!;
     // Client: 2 weeks + 3 days = 1,560 per van, plus 150 charges per van.
     expect(row.revenue).toBeCloseTo(3 * (1560 + 150));
@@ -80,7 +80,7 @@ describe('rental rows in the forecast', () => {
   });
 
   it('applies the minimum hire per side', () => {
-    const r = calculateProgram(input([{ lineId: 'L1', code: 'VAN', units: 1, days: 2, tier: 'Approved' }], {
+    const r = calculateProgram(input([{ lineId: 'L1', code: 'VAN', units: 1, days: 2 }], {
       catalog: [{ code: 'VAN', discipline: 'vehicle', unit: 'vehicle', side: 'Both', minHireDays: 3, fallbackMarginId: 'FM', pricing: 'Rental' }],
       clientRates: [{ itemCode: 'VAN', version: 1, lifecycle: 'Active', agreement: 'Agreed', rate: 120 }],
       supplierRates: [{ supplier: 'Fleet Co', itemCode: 'VAN', status: 'Signed', rate: 90, share: 1, rental: { minHireDays: 5 } }],
@@ -91,19 +91,19 @@ describe('rental rows in the forecast', () => {
   });
 
   it('falls back to the client hire price less the margin when there is no quote', () => {
-    const r = calculateProgram(input([{ lineId: 'L1', code: 'VAN', units: 1, days: 7, tier: 'Approved' }], { supplierRates: [] }));
+    const r = calculateProgram(input([{ lineId: 'L1', code: 'VAN', units: 1, days: 7 }], { supplierRates: [] }));
     const row = r.rows.find((x) => x.code === 'VAN')!;
     expect(row.revenue).toBe(750);
     expect(row.cost).toBeCloseTo(750 * 0.75);
   });
 
   it('keeps unit-priced equipment at one charge per unit', () => {
-    const r = calculateProgram(input([{ lineId: 'L1', code: 'CONE', units: 40, days: 12, tier: 'Approved' }]));
+    const r = calculateProgram(input([{ lineId: 'L1', code: 'CONE', units: 40, days: 12 }]));
     expect(r.rows.find((x) => x.code === 'CONE')!.revenue).toBe(160);
   });
 
   it('prices a machine-day item with no periods as before: units × days at the day rate', () => {
-    const r = calculateProgram(input([{ lineId: 'L1', code: 'LIFT', units: 2, days: 3, tier: 'Approved' }], {
+    const r = calculateProgram(input([{ lineId: 'L1', code: 'LIFT', units: 2, days: 3 }], {
       catalog: [{ code: 'LIFT', discipline: 'equipment', unit: 'machine-day', side: 'Both', minHireDays: 5, fallbackMarginId: 'FM' }],
       clientRates: [{ itemCode: 'LIFT', version: 1, lifecycle: 'Active', agreement: 'Agreed', rate: 200 }],
       supplierRates: [],
@@ -115,7 +115,7 @@ describe('rental rows in the forecast', () => {
 
   it('prices hires from days on site', () => {
     const daily = { ...days(1, 10, 2), ...days(4, 3, 3) };
-    const r = calculateProgram(input([{ lineId: 'L1', code: 'VAN', units: 2.3, days: 10, tier: 'Approved', daily }]));
+    const r = calculateProgram(input([{ lineId: 'L1', code: 'VAN', units: 2.3, days: 10, daily }]));
     const row = r.rows.find((x) => x.code === 'VAN')!;
     // Two vans for 10 days (week + 3 days = 960 each), one for 3 days (360), charges 150 × 3.
     expect(row.revenue).toBeCloseTo(960 * 2 + 360 + 450);

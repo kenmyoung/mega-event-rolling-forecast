@@ -40,14 +40,14 @@ describe('venue roles', () => {
     const director = await ctx.as('director@example.com');
     const hst = byCode((await director('GET', url('/lines'))).json()).get('L-003');
     expect((await install('GET', url(`/lines/${hst.id}`))).statusCode).toBe(404);
-    expect((await install('POST', url(`/lines/${hst.id}/rows`), { ...(await ctx.pick('PRN-001')), quantity: 1, tier: 'Allowance' })).statusCode).toBe(404);
+    expect((await install('POST', url(`/lines/${hst.id}/rows`), { ...(await ctx.pick('PRN-001')), quantity: 1 })).statusCode).toBe(404);
   });
 
   it('can enter quantities on their own lines but not create lines', async () => {
     const install = await ctx.as('install@example.com');
     const nar = byCode((await install('GET', url('/lines'))).json()).get('L-001');
     const before = nar.rateCardRevenue;
-    const res = await install('POST', url(`/lines/${nar.id}/rows`), { ...(await ctx.pick('PRN-003')), quantity: 100, tier: 'Estimate' });
+    const res = await install('POST', url(`/lines/${nar.id}/rows`), { ...(await ctx.pick('PRN-003')), quantity: 100 });
     expect(res.statusCode).toBe(201);
     const after = byCode((await install('GET', url('/lines'))).json()).get('L-001');
     expect(after.rateCardRevenue - before).toBeCloseTo(100 * 28, 6);
@@ -121,8 +121,10 @@ describe('lines', () => {
     expect((await director('POST', url(`/lines/${line.id}/rows`), { itemId: '00000000-0000-4000-8000-000000000000', quantity: 1 })).json().error).toMatch(/not in the catalog/);
     const mixRow = await director('POST', url(`/lines/${line.id}/rows`), { ...(await ctx.pick('MIX-STD')), quantity: 10 });
     expect(mixRow.statusCode).toBe(201);
-    // A new row starts as an allowance; a mix is a plain quantity with no pricing model of its own.
-    expect(mixRow.json()).toMatchObject({ shape: 'quantity', code: 'MIX-STD', pricing: null, tier: 'Allowance', quantity: 10 });
+    // A mix is a plain quantity with no pricing model of its own. A row has no tier: the tier is the line's.
+    expect(mixRow.json()).toMatchObject({ shape: 'quantity', code: 'MIX-STD', pricing: null, quantity: 10 });
+    expect(mixRow.json()).not.toHaveProperty('tier');
+    expect((await director('GET', url(`/lines/${line.id}`))).json()).toMatchObject({ tier: 'Allowance', revision: null, onPlan: true });
     expect((await director('PATCH', url(`/lines/${line.id}`), { endMonth: '2030-01', version: line.version + 1 })).statusCode).toBe(400);
 
     // Deleting a line removes its rows from the forecast, and its code is not handed out again.
@@ -267,7 +269,7 @@ describe('quantity rows', () => {
     const shifts = (await director('GET', url('/day-rates'))).json().dayRates.shifts as { id: string; standard: boolean }[];
     const made = await director('POST', rows, { ...labor, crew: 2, days: 3, phaseId: await ctx.listId('phase', 'Derig'), uplift: 0.5 });
     expect(made.statusCode).toBe(201);
-    expect(made.json()).toMatchObject({ shape: 'labor', code: 'LAB-INST', crew: 2, days: 3, tier: 'Allowance', billable: true, windowId: null, phase: 'Derig', uplift: 0, shiftId: shifts.find((x) => x.standard)!.id });
+    expect(made.json()).toMatchObject({ shape: 'labor', code: 'LAB-INST', crew: 2, days: 3, billable: true, windowId: null, phase: 'Derig', uplift: 0, shiftId: shifts.find((x) => x.standard)!.id });
     expect((await director('POST', rows, { ...labor, crew: 2, days: 3, phaseId: await ctx.listId('workstream', 'Look') })).json().error).toMatch(/not in the Phases list/);
 
     // Its item changes only to one priced the same way.

@@ -1,7 +1,10 @@
-// Parity tests: the engine must reproduce the reference workbook's results on
-// the same inputs (acceptance test CAL-00). Each folder under
-// test-data/reference holds an input.json and the workbook's expected.json,
-// produced by tools/reference/extract.py.
+// Parity tests: the engine must reproduce the reference cases on the same
+// inputs (acceptance test CAL-00). Each folder under test-data/reference holds
+// an input.json and an expected.json, extracted from the v3 workbook by
+// tools/reference/extract.py and then brought to the app's line maturity model
+// by tools/reference/line-maturity.ts. The values that model changed on
+// purpose are listed in expected.json under `recalculated`; every other value
+// is still the workbook's (test-data/reference/README.md).
 
 import { readdirSync, readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
@@ -41,7 +44,7 @@ for (const name of cases) {
       }
     });
 
-    it('calculates every forecast line like the workbook', () => {
+    it('calculates every forecast line like the reference', () => {
       const byId = new Map(result.lines.map((l) => [l.id, l]));
       for (const e of expected.lines) {
         const a = byId.get(e.id) as any;
@@ -70,7 +73,7 @@ for (const name of cases) {
       close(result.bridge?.currentGrossProfit, d.bridge.currentGrossProfit, 'bridge.current');
       for (const [w, s] of Object.entries(d.bridge.steps as Record<string, any>))
         for (const [k, v] of Object.entries(s)) close((result.bridge?.steps[w] as any)?.[k] ?? 0, v, `bridge.${w}.${k}`);
-      for (const k of ['proposedChanges', 'itemsOnFallback', 'pendingCOs', 'linesFlagged', 'unphasedEac'])
+      for (const k of ['proposedChanges', 'itemsOnFallback', 'estimatesNotReady', 'linesFlagged', 'unphasedEac'])
         close((result.health as any)[k], d.health[k], `health.${k}`);
     });
 

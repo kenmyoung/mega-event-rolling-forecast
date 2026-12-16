@@ -66,18 +66,6 @@
     "low": 0,
     "high": 0
    },
-   "Fixed contract": {
-    "low": -0.02,
-    "high": 0.02
-   },
-   "Budget approved": {
-    "low": -0.1,
-    "high": 0.05
-   },
-   "Assumption": {
-    "low": -0.25,
-    "high": 0.1
-   },
    "PO issued": {
     "low": -0.02,
     "high": 0.05
@@ -12715,56 +12703,47 @@
   {
    "lineId": "L-001",
    "code": "LOK-PAN-001",
-   "quantity": 1200,
-   "tier": "Estimate"
+   "quantity": 1200
   },
   {
    "lineId": "L-001",
    "code": "LOK-PAN-002",
-   "quantity": 800,
-   "tier": "Allowance"
+   "quantity": 800
   },
   {
    "lineId": "L-001",
    "code": "LOK-PAN-004",
-   "quantity": 450,
-   "tier": "Approved"
+   "quantity": 450
   },
   {
    "lineId": "L-002",
    "code": "MIX-STD",
-   "quantity": 2500,
-   "tier": "Allowance"
+   "quantity": 2500
   },
   {
    "lineId": "L-002",
    "code": "LOK-KOP-001",
-   "quantity": 40,
-   "tier": "Actual"
+   "quantity": 40
   },
   {
    "lineId": "L-004",
    "code": "LOK-PAN-003",
-   "quantity": 600,
-   "tier": "Estimate"
+   "quantity": 600
   },
   {
    "lineId": "L-004",
    "code": "NOT-A-CODE",
-   "quantity": 10,
-   "tier": "Allowance"
+   "quantity": 10
   },
   {
    "lineId": "L-999",
    "code": "LOK-PAN-001",
-   "quantity": 5,
-   "tier": "Allowance"
+   "quantity": 5
   },
   {
    "lineId": "L-007",
    "code": "LOK-PAN-005",
-   "quantity": 300,
-   "tier": ""
+   "quantity": 300
   }
  ],
  "laborRows": [
@@ -12775,8 +12754,7 @@
    "crew": 6,
    "days": 14,
    "billable": true,
-   "uplift": 0,
-   "tier": "Estimate"
+   "uplift": 0
   },
   {
    "lineId": "L-003",
@@ -12785,8 +12763,7 @@
    "crew": 2,
    "days": 14,
    "billable": true,
-   "uplift": 0.25,
-   "tier": "Allowance"
+   "uplift": 0.25
   },
   {
    "lineId": "L-003",
@@ -12795,8 +12772,7 @@
    "crew": 4,
    "days": 3,
    "billable": false,
-   "uplift": 0,
-   "tier": "Approved"
+   "uplift": 0
   },
   {
    "lineId": "L-008",
@@ -12805,8 +12781,7 @@
    "crew": 1,
    "days": 20,
    "billable": true,
-   "uplift": 0,
-   "tier": "Actual"
+   "uplift": 0
   }
  ],
  "equipmentRows": [
@@ -12814,22 +12789,19 @@
    "lineId": "L-003",
    "code": "LNS-VEH-001",
    "units": 2,
-   "days": 3,
-   "tier": "Estimate"
+   "days": 3
   },
   {
    "lineId": "L-003",
    "code": "LNS-VEH-002",
    "units": 1,
-   "days": 10,
-   "tier": "Allowance"
+   "days": 10
   },
   {
    "lineId": "L-009",
    "code": "LNS-MIC-001-DEL",
    "units": 3,
-   "days": 0,
-   "tier": "Approved"
+   "days": 0
   }
  ],
  "lines": [
@@ -12844,7 +12816,8 @@
    "endMonth": "2028-05",
    "model": "Rate card",
    "revenueAssumptionId": "R-001",
-   "marginAssumptionId": "M-LOOK-PROD"
+   "marginAssumptionId": "M-LOOK-PROD",
+   "tier": "Estimate"
   },
   {
    "id": "L-002",
@@ -12857,7 +12830,8 @@
    "endMonth": "2028-07",
    "model": "Rate card",
    "revenueAssumptionId": "R-002",
-   "marginAssumptionId": "M-CREW"
+   "marginAssumptionId": "M-CREW",
+   "tier": "Allowance"
   },
   {
    "id": "L-003",
@@ -12870,7 +12844,8 @@
    "endMonth": "2028-07",
    "model": "Rate card",
    "revenueAssumptionId": "R-003",
-   "marginAssumptionId": "M-MACH"
+   "marginAssumptionId": "M-MACH",
+   "tier": "Submitted"
   },
   {
    "id": "L-004",
@@ -12883,7 +12858,8 @@
    "endMonth": "2028-05",
    "model": "Rate card",
    "revenueAssumptionId": "R-004",
-   "marginAssumptionId": "M-SIG-PROD"
+   "marginAssumptionId": "M-SIG-PROD",
+   "tier": "Estimate"
   },
   {
    "id": "L-005",
@@ -12896,7 +12872,8 @@
    "endMonth": "2028-07",
    "model": "Rate card",
    "revenueAssumptionId": "R-005",
-   "marginAssumptionId": "M-CREW"
+   "marginAssumptionId": "M-CREW",
+   "tier": "Allowance"
   },
   {
    "id": "L-006",
@@ -12909,7 +12886,8 @@
    "endMonth": "2028-06",
    "model": "Rate card",
    "revenueAssumptionId": "R-006",
-   "marginAssumptionId": "M-SIG-PROD"
+   "marginAssumptionId": "M-SIG-PROD",
+   "tier": "Allowance"
   },
   {
    "id": "L-007",
@@ -12922,7 +12900,8 @@
    "endMonth": "2028-05",
    "model": "Rate card",
    "revenueAssumptionId": "R-007",
-   "marginAssumptionId": "M-LOOK-PROD"
+   "marginAssumptionId": "M-LOOK-PROD",
+   "tier": "Estimate"
   },
   {
    "id": "L-008",
@@ -12935,7 +12914,8 @@
    "endMonth": "2028-07",
    "model": "Rate card",
    "revenueAssumptionId": "R-008",
-   "marginAssumptionId": "M-CREW"
+   "marginAssumptionId": "M-CREW",
+   "tier": "Approved"
   },
   {
    "id": "L-009",
@@ -12948,7 +12928,8 @@
    "endMonth": "2028-07",
    "model": "Rate card",
    "revenueAssumptionId": "R-009",
-   "marginAssumptionId": "M-MACH"
+   "marginAssumptionId": "M-MACH",
+   "tier": "Approved"
   },
   {
    "id": "L-010",
@@ -12961,7 +12942,8 @@
    "endMonth": "2028-05",
    "model": "Rate card",
    "revenueAssumptionId": "R-010",
-   "marginAssumptionId": "M-SIG-PROD"
+   "marginAssumptionId": "M-SIG-PROD",
+   "tier": "Allowance"
   },
   {
    "id": "L-011",
@@ -12974,7 +12956,8 @@
    "endMonth": "2028-07",
    "model": "Rate card",
    "revenueAssumptionId": "R-011",
-   "marginAssumptionId": "M-CREW"
+   "marginAssumptionId": "M-CREW",
+   "tier": "Allowance"
   },
   {
    "id": "L-012",
@@ -12987,7 +12970,8 @@
    "endMonth": "2028-06",
    "model": "Rate card",
    "revenueAssumptionId": "R-012",
-   "marginAssumptionId": "M-SIG-PROD"
+   "marginAssumptionId": "M-SIG-PROD",
+   "tier": "Allowance"
   },
   {
    "id": "L-013",
@@ -13000,7 +12984,8 @@
    "endMonth": "2028-05",
    "model": "Rate card",
    "revenueAssumptionId": "R-013",
-   "marginAssumptionId": "M-LOOK-PROD"
+   "marginAssumptionId": "M-LOOK-PROD",
+   "tier": "Allowance"
   },
   {
    "id": "L-014",
@@ -13013,7 +12998,8 @@
    "endMonth": "2028-07",
    "model": "Rate card",
    "revenueAssumptionId": "R-014",
-   "marginAssumptionId": "M-CREW"
+   "marginAssumptionId": "M-CREW",
+   "tier": "Allowance"
   },
   {
    "id": "L-015",
@@ -13026,7 +13012,8 @@
    "endMonth": "2028-07",
    "model": "Rate card",
    "revenueAssumptionId": "R-015",
-   "marginAssumptionId": "M-MACH"
+   "marginAssumptionId": "M-MACH",
+   "tier": "Allowance"
   },
   {
    "id": "L-016",
@@ -13039,7 +13026,8 @@
    "endMonth": "2028-05",
    "model": "Rate card",
    "revenueAssumptionId": "R-016",
-   "marginAssumptionId": "M-SIG-PROD"
+   "marginAssumptionId": "M-SIG-PROD",
+   "tier": "Allowance"
   },
   {
    "id": "L-017",
@@ -13052,7 +13040,8 @@
    "endMonth": "2028-07",
    "model": "Rate card",
    "revenueAssumptionId": "R-017",
-   "marginAssumptionId": "M-CREW"
+   "marginAssumptionId": "M-CREW",
+   "tier": "Allowance"
   },
   {
    "id": "L-018",
@@ -13065,7 +13054,8 @@
    "endMonth": "2028-06",
    "model": "Rate card",
    "revenueAssumptionId": "R-018",
-   "marginAssumptionId": "M-SIG-PROD"
+   "marginAssumptionId": "M-SIG-PROD",
+   "tier": "Allowance"
   },
   {
    "id": "L-019",
@@ -13078,7 +13068,8 @@
    "endMonth": "2028-05",
    "model": "Rate card",
    "revenueAssumptionId": "R-019",
-   "marginAssumptionId": "M-LOOK-PROD"
+   "marginAssumptionId": "M-LOOK-PROD",
+   "tier": "Allowance"
   },
   {
    "id": "L-020",
@@ -13091,7 +13082,8 @@
    "endMonth": "2028-07",
    "model": "Rate card",
    "revenueAssumptionId": "R-020",
-   "marginAssumptionId": "M-CREW"
+   "marginAssumptionId": "M-CREW",
+   "tier": "Allowance"
   },
   {
    "id": "L-021",
@@ -13104,7 +13096,8 @@
    "endMonth": "2028-07",
    "model": "Rate card",
    "revenueAssumptionId": "R-021",
-   "marginAssumptionId": "M-MACH"
+   "marginAssumptionId": "M-MACH",
+   "tier": "Allowance"
   },
   {
    "id": "L-022",
@@ -13117,7 +13110,8 @@
    "endMonth": "2028-05",
    "model": "Rate card",
    "revenueAssumptionId": "R-022",
-   "marginAssumptionId": "M-SIG-PROD"
+   "marginAssumptionId": "M-SIG-PROD",
+   "tier": "Allowance"
   },
   {
    "id": "L-023",
@@ -13130,7 +13124,8 @@
    "endMonth": "2028-07",
    "model": "Rate card",
    "revenueAssumptionId": "R-023",
-   "marginAssumptionId": "M-CREW"
+   "marginAssumptionId": "M-CREW",
+   "tier": "Allowance"
   },
   {
    "id": "L-024",
@@ -13143,7 +13138,8 @@
    "endMonth": "2028-06",
    "model": "Rate card",
    "revenueAssumptionId": "R-024",
-   "marginAssumptionId": "M-SIG-PROD"
+   "marginAssumptionId": "M-SIG-PROD",
+   "tier": "Allowance"
   },
   {
    "id": "L-025",
@@ -13156,7 +13152,8 @@
    "endMonth": "2028-05",
    "model": "Rate card",
    "revenueAssumptionId": "R-025",
-   "marginAssumptionId": "M-LOOK-PROD"
+   "marginAssumptionId": "M-LOOK-PROD",
+   "tier": "Allowance"
   },
   {
    "id": "L-026",
@@ -13169,7 +13166,8 @@
    "endMonth": "2028-07",
    "model": "Rate card",
    "revenueAssumptionId": "R-026",
-   "marginAssumptionId": "M-CREW"
+   "marginAssumptionId": "M-CREW",
+   "tier": "Allowance"
   },
   {
    "id": "L-027",
@@ -13182,7 +13180,8 @@
    "endMonth": "2028-07",
    "model": "Rate card",
    "revenueAssumptionId": "R-027",
-   "marginAssumptionId": "M-MACH"
+   "marginAssumptionId": "M-MACH",
+   "tier": "Allowance"
   },
   {
    "id": "L-028",
@@ -13195,7 +13194,8 @@
    "endMonth": "2028-05",
    "model": "Rate card",
    "revenueAssumptionId": "R-028",
-   "marginAssumptionId": "M-SIG-PROD"
+   "marginAssumptionId": "M-SIG-PROD",
+   "tier": "Allowance"
   },
   {
    "id": "L-029",
@@ -13208,7 +13208,8 @@
    "endMonth": "2028-07",
    "model": "Rate card",
    "revenueAssumptionId": "R-029",
-   "marginAssumptionId": "M-CREW"
+   "marginAssumptionId": "M-CREW",
+   "tier": "Allowance"
   },
   {
    "id": "L-030",
@@ -13221,7 +13222,8 @@
    "endMonth": "2028-06",
    "model": "Rate card",
    "revenueAssumptionId": "R-030",
-   "marginAssumptionId": "M-SIG-PROD"
+   "marginAssumptionId": "M-SIG-PROD",
+   "tier": "Allowance"
   },
   {
    "id": "L-031",
@@ -13234,7 +13236,8 @@
    "endMonth": "2028-05",
    "model": "Rate card",
    "revenueAssumptionId": "R-031",
-   "marginAssumptionId": "M-LOOK-PROD"
+   "marginAssumptionId": "M-LOOK-PROD",
+   "tier": "Allowance"
   },
   {
    "id": "L-032",
@@ -13247,7 +13250,8 @@
    "endMonth": "2028-07",
    "model": "Rate card",
    "revenueAssumptionId": "R-032",
-   "marginAssumptionId": "M-CREW"
+   "marginAssumptionId": "M-CREW",
+   "tier": "Allowance"
   },
   {
    "id": "L-033",
@@ -13260,7 +13264,8 @@
    "endMonth": "2028-07",
    "model": "Rate card",
    "revenueAssumptionId": "R-033",
-   "marginAssumptionId": "M-MACH"
+   "marginAssumptionId": "M-MACH",
+   "tier": "Allowance"
   },
   {
    "id": "L-034",
@@ -13273,7 +13278,8 @@
    "endMonth": "2028-05",
    "model": "Rate card",
    "revenueAssumptionId": "R-034",
-   "marginAssumptionId": "M-SIG-PROD"
+   "marginAssumptionId": "M-SIG-PROD",
+   "tier": "Allowance"
   },
   {
    "id": "L-035",
@@ -13286,7 +13292,8 @@
    "endMonth": "2028-07",
    "model": "Rate card",
    "revenueAssumptionId": "R-035",
-   "marginAssumptionId": "M-CREW"
+   "marginAssumptionId": "M-CREW",
+   "tier": "Allowance"
   },
   {
    "id": "L-036",
@@ -13299,7 +13306,8 @@
    "endMonth": "2028-06",
    "model": "Rate card",
    "revenueAssumptionId": "R-036",
-   "marginAssumptionId": "M-SIG-PROD"
+   "marginAssumptionId": "M-SIG-PROD",
+   "tier": "Allowance"
   },
   {
    "id": "L-037",
@@ -13312,7 +13320,9 @@
    "endMonth": "2028-09",
    "model": "Fixed",
    "revenueAssumptionId": "R-037",
-   "marginAssumptionId": "M-PM"
+   "marginAssumptionId": "M-PM",
+   "tier": "Approved",
+   "amount": 1450000
   },
   {
    "id": "L-038",
@@ -13325,7 +13335,8 @@
    "endMonth": "2028-04",
    "model": "Rate card",
    "revenueAssumptionId": "R-038",
-   "marginAssumptionId": "M-LOOK-PROD"
+   "marginAssumptionId": "M-LOOK-PROD",
+   "tier": "Allowance"
   },
   {
    "id": "L-039",
@@ -13338,7 +13349,8 @@
    "endMonth": "2028-09",
    "model": "Rate card",
    "revenueAssumptionId": "R-039",
-   "marginAssumptionId": "M-LOG"
+   "marginAssumptionId": "M-LOG",
+   "tier": "Allowance"
   },
   {
    "id": "L-040",
@@ -13351,7 +13363,9 @@
    "endMonth": "2027-10",
    "model": "Fixed",
    "revenueAssumptionId": "R-040",
-   "marginAssumptionId": "M-SAMP"
+   "marginAssumptionId": "M-SAMP",
+   "tier": "Approved",
+   "amount": 85000
   },
   {
    "id": "L-041",
@@ -13364,57 +13378,16 @@
    "endMonth": "2028-07",
    "model": "Rate card",
    "revenueAssumptionId": "R-041",
-   "marginAssumptionId": "M-CONS"
+   "marginAssumptionId": "M-CONS",
+   "tier": "Allowance"
   }
  ],
  "commitments": [
-  {
-   "id": "CC-001",
-   "lineId": "L-001",
-   "type": "Budget Approved",
-   "amount": 1287000
-  },
   {
    "id": "CC-002",
    "lineId": "L-001",
    "type": "Invoice",
    "amount": 351000
-  },
-  {
-   "id": "CC-003",
-   "lineId": "L-002",
-   "type": "Budget Approved",
-   "amount": 458000
-  },
-  {
-   "id": "CC-004",
-   "lineId": "L-003",
-   "type": "Budget Approved",
-   "amount": 157000
-  },
-  {
-   "id": "CC-005",
-   "lineId": "L-004",
-   "type": "Budget Approved",
-   "amount": 601000
-  },
-  {
-   "id": "CC-006",
-   "lineId": "L-005",
-   "type": "Budget Approved",
-   "amount": 200000
-  },
-  {
-   "id": "CC-007",
-   "lineId": "L-006",
-   "type": "Budget Approved",
-   "amount": 372000
-  },
-  {
-   "id": "CC-008",
-   "lineId": "L-007",
-   "type": "Budget Approved",
-   "amount": 1188000
   },
   {
    "id": "CC-009",
@@ -13423,106 +13396,16 @@
    "amount": 324000
   },
   {
-   "id": "CC-010",
-   "lineId": "L-008",
-   "type": "Budget Approved",
-   "amount": 422000
-  },
-  {
-   "id": "CC-011",
-   "lineId": "L-009",
-   "type": "Budget Approved",
-   "amount": 145000
-  },
-  {
-   "id": "CC-012",
-   "lineId": "L-010",
-   "type": "Budget Approved",
-   "amount": 554000
-  },
-  {
-   "id": "CC-013",
-   "lineId": "L-011",
-   "type": "Budget Approved",
-   "amount": 185000
-  },
-  {
-   "id": "CC-014",
-   "lineId": "L-012",
-   "type": "Budget Approved",
-   "amount": 343000
-  },
-  {
-   "id": "CC-015",
-   "lineId": "L-013",
-   "type": "Budget Approved",
-   "amount": 698000
-  },
-  {
-   "id": "CC-016",
-   "lineId": "L-014",
-   "type": "Budget Approved",
-   "amount": 248000
-  },
-  {
-   "id": "CC-017",
-   "lineId": "L-015",
-   "type": "Budget Approved",
-   "amount": 85000
-  },
-  {
-   "id": "CC-018",
-   "lineId": "L-016",
-   "type": "Budget Approved",
-   "amount": 326000
-  },
-  {
-   "id": "CC-019",
-   "lineId": "L-017",
-   "type": "Budget Approved",
-   "amount": 109000
-  },
-  {
-   "id": "CC-020",
-   "lineId": "L-018",
-   "type": "Budget Approved",
-   "amount": 202000
-  },
-  {
-   "id": "CC-021",
-   "lineId": "L-037",
-   "type": "Fixed Contract",
-   "amount": 1450000
-  },
-  {
    "id": "CC-022",
    "lineId": "L-037",
    "type": "Invoice",
    "amount": 621400
   },
   {
-   "id": "CC-023",
-   "lineId": "L-038",
-   "type": "Budget Approved",
-   "amount": 700000
-  },
-  {
-   "id": "CC-024",
-   "lineId": "L-040",
-   "type": "Fixed Contract",
-   "amount": 85000
-  },
-  {
    "id": "CC-025",
    "lineId": "L-040",
    "type": "Invoice",
    "amount": 85000
-  },
-  {
-   "id": "CC-026",
-   "lineId": "L-001",
-   "type": "CO Pending",
-   "amount": 95000
   }
  ],
  "purchaseOrders": [

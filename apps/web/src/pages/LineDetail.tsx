@@ -1,7 +1,8 @@
-// One forecast line: its totals, a certainty grid (quantity tier × rate
-// status) that filters the rows, the rows grouped by the pricing model of
-// their items, and a trace showing where a row's number comes from. Venue
-// roles see client-side figures only.
+// One forecast line: where it is on its path (Allowance to Approved) with the
+// steps that move it, its totals, a Fixed line's amount, a certainty grid (the
+// line's tier × rate status) that filters the rows, the rows grouped by the
+// pricing model of their items, and a trace showing where a row's number
+// comes from. Venue roles see client-side figures only.
 
 import { Link, useNavigate } from '@tanstack/react-router';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
@@ -13,6 +14,7 @@ import { useProgram } from '../components/Shell';
 import { ErrorBox, Kpi, Skeletons } from '../components/ui';
 import { AddRowForm, DeleteWithReason, LineForm } from '../components/LineEditing';
 import { ExpenseLineBody } from '../components/ExpenseRows';
+import { AmountCard, MaturityCard, TierChip } from '../components/Maturity';
 import { ItemSelect, PhaseSelect, QtyInput, ShiftSelect, WindowSelect } from '../components/QtyInput';
 import { lineCategory, ownerText, rowGroups, SHAPE_FIELDS } from '../lines-view';
 import { NOT_PLACED, windowText } from '../row-windows';
@@ -73,8 +75,14 @@ export function LineDetailPage() {
   const title = [line.venue, line.workstream, category].filter(Boolean).join(' · ');
   const back = preview ? { preview: true } : {};
   const managesLine = can('lines.manage');
-  const locked = line.planStatus === 'signed_off';
-  const editsRows = can('quantities.edit') && !locked;
+  // The client's approval holds the line's figure: on a signed-off venue plan, or on a line approved on its own.
+  const locked = !!line.locked;
+  const fixed = line.model === 'Fixed';
+  // Only a rate-card line has quantity rows. Rows left on a Fixed line from before can only be removed.
+  const editsRows = can('quantities.edit') && !locked && !fixed;
+  const removesRows = editsRows || (fixed && can('quantities.edit'));
+  // Rows that are priced but not in the forecast: the estimate is not ready, or they are a revision not yet approved.
+  const notCounted = fixed ? 'Not counted: this is a fixed line' : line.revision ? 'Revision, not approved yet' : line.tier === 'Allowance' ? 'Not counted until the estimate is ready' : '';
   const rowsPath = `/programs/${programId}/lines/${line.id}/rows`;
   // A labor row is placed on one of its line's venue's windows.
   const venueWindows = venues.data?.find((v) => v.id === line.venueId)?.windows;
@@ -84,19 +92,23 @@ export function LineDetailPage() {
     return [r.phase, r.daily ? '' : NOT_PLACED.toLowerCase()].filter(Boolean).join(' · ');
   };
   const addRow = adding ? (
-    <AddRowForm programId={programId} lineId={line.id} windows={venueWindows} tiers={tiers.map((t) => t.tier)} currency={cur} onDone={() => setAdding(false)} />
+    <AddRowForm programId={programId} lineId={line.id} windows={venueWindows} currency={cur} onDone={() => setAdding(false)} />
   ) : null;
   const rowTools = (
     <>
-      {locked && (
-        <span className="hint">
-          The venue plan is signed off.{' '}
-          <Link to="/p/$programId/venues/$venueId" params={{ programId, venueId: line.venueId }}>
-            Start a new plan version
-          </Link>{' '}
-          to change quantities.
-        </span>
-      )}
+      {notCounted && <span className="chip amber">{notCounted}</span>}
+      {locked &&
+        (line.onPlan ? (
+          <span className="hint">
+            The venue plan is signed off.{' '}
+            <Link to="/p/$programId/venues/$venueId" params={{ programId, venueId: line.venueId }}>
+              Start a new plan version
+            </Link>{' '}
+            to change quantities.
+          </span>
+        ) : (
+          <span className="hint">Approved by the client. Start a revision to change quantities.</span>
+        ))}
       {editsRows && !adding && (
         <button type="button" className="btn small" onClick={() => setAdding(true)}>
           Add row
@@ -124,7 +136,14 @@ export function LineDetailPage() {
           <span>{[line.workstream, category].filter(Boolean).join(' · ')}</span>
         </nav>
         <div className="page-head">
-          <h1 style={{ fontSize: 26 }}>{title}</h1>
+          <h1 style={{ fontSize: 26 }}>
+            {title}
+            {line.model !== 'Expense' && (
+              <span style={{ marginLeft: 10, verticalAlign: 'middle' }}>
+                <TierChip line={line} />
+              </span>
+            )}
+          </h1>
           <span className="hint">
             Line {lineTitle(line)} · {line.model} model
             {line.model !== 'Expense' && line.expenseCategory ? ` · Expense category: ${line.expenseCategory}` : ''} · Owner: {ownerText(line) || 'nobody yet'} · {monthRange(line.startMonth, line.endMonth)}
@@ -159,8 +178,10 @@ export function LineDetailPage() {
         <ExpenseLineBody line={line} programId={programId} currency={cur} canEdit={managesLine} seesCosts={seesCosts} />
       ) : (
       <>
+      <MaturityCard line={line} programId={programId} currency={cur} />
+
       <section aria-label="Line totals" className="grid-4">
-        <Kpi label="Revenue EAC" value={money(line.revenueEac, cur)} note={`Basis: ${line.revenueBasis}`} />
+        <Kpi label="Revenue EAC" value={money(line.revenueEac, cur)} note={`Basis: ${line.revenueBasis}${line.clientInvoiced ? ` · ${money(line.clientInvoiced, cur)} invoiced` : ''}`} />
         {seesCosts ? (
           <>
             <Kpi label="Cost EAC" value={money(line.costEac ?? 0, cur)} note={`${money(line.committedCost ?? 0, cur)} committed · ${money(line.etc ?? 0, cur)} to complete`} />
@@ -172,23 +193,25 @@ export function LineDetailPage() {
             <Kpi label="At agreed rates" value={money(line.rateCardRevenueAgreed, cur)} note="Part the client has agreed" />
           </>
         )}
-        <Kpi label="Downside / upside revenue" value={`${money(line.downsideRevenue, cur)} – ${money(line.upsideRevenue, cur)}`} note="From quantity and rate bands" small />
+        <Kpi label="Downside / upside revenue" value={`${money(line.revenueLow ?? line.downsideRevenue, cur)} – ${money(line.revenueHigh ?? line.upsideRevenue, cur)}`} note={`From the ${line.tier} band${line.revenueBasis === 'Rate card' ? ' and the rate bands' : ''}`} small />
       </section>
 
-      {rows.length === 0 ? (
+      {fixed && <AmountCard key={`${line.id}:${line.amount}`} line={line} programId={programId} currency={cur} canEdit={managesLine} />}
+
+      {fixed && rows.length === 0 ? null : rows.length === 0 ? (
         <div className="card">
           <div className="card-head">
             <h2>Quantity rows</h2>
             {rowTools}
           </div>
-          {addRow ?? <div className="empty">This line has no quantity rows. Its revenue comes from {line.revenueBasis.toLowerCase()}.</div>}
+          {addRow ?? <div className="empty">This line has no quantity rows. Its revenue comes from its revenue assumption until rows are added and the estimate is marked ready.</div>}
         </div>
       ) : (
         <section className="grid-3" style={{ gridTemplateColumns: 'repeat(5, minmax(0, 1fr))' }}>
           <div className="stack" style={{ gridColumn: 'span 3' }}>
             <div className="card">
               <div className="card-head">
-                <h2>Certainty grid: how firm is the quantity, how firm is the rate?</h2>
+                <h2>Certainty grid: how firm is the line, how firm is the rate?</h2>
                 {cell && (
                   <button type="button" className="btn small" onClick={() => setCell(null)}>
                     Clear filter
@@ -217,7 +240,7 @@ export function LineDetailPage() {
                             type="button"
                             aria-pressed={on}
                             disabled={!v}
-                            aria-label={`Quantity ${t.tier}, rate ${s.tier}: ${money(v, cur)}`}
+                            aria-label={`Line at ${t.tier}, rate ${s.tier}: ${money(v, cur)}`}
                             onClick={() => setCell(on ? null : { tier: t.tier, status: s.tier })}
                             style={{ background: col.bg, color: col.ink }}
                           >
@@ -230,7 +253,14 @@ export function LineDetailPage() {
                 })}
               </div>
               <p className="small">
-                Darker = firmer. Bottom right is locked; top left is the softest money. Click a cell to filter the rows below.
+                Darker = firmer. Every row is at the line’s tier, {line.tier}; the columns show how firm each row’s rate is. Click a cell to filter the rows below.
+                {fixed
+                  ? ' This is a fixed line, so these rows are kept from before and are not counted. Remove them when they are no longer needed.'
+                  : line.revision
+                    ? ' These are the revised rows: the forecast counts what the client approved until they approve the revision.'
+                    : line.tier === 'Allowance'
+                      ? ' The rows are priced here but are not in the forecast until the estimate is marked ready.'
+                      : ''}
                 {unplaced.length > 0 && ` ${unplaced.length} rows have no rate status yet (missing client rate) and are not in the grid.`}
               </p>
             </div>
@@ -258,7 +288,7 @@ export function LineDetailPage() {
                       <th scope="col" className="r">
                         Client rate
                       </th>
-                      <th scope="col">Firmness</th>
+                      <th scope="col">Rate</th>
                       <th scope="col" className="r">
                         Revenue
                       </th>
@@ -267,7 +297,7 @@ export function LineDetailPage() {
                           Cost
                         </th>
                       )}
-                      {editsRows && (
+                      {removesRows && (
                         <th scope="col">
                           <span className="visually-hidden">Remove</span>
                         </th>
@@ -322,24 +352,29 @@ export function LineDetailPage() {
                               ))}
                             </div>
                             )}
-                            {r.shape === 'labor' && <ShiftSelect row={{ ...r, lineId: line.id }} programId={programId} disabled={line.planStatus === 'signed_off'} />}
+                            {r.shape === 'labor' && <ShiftSelect row={{ ...r, lineId: line.id }} programId={programId} disabled={locked} />}
                             {/* With no window the phase has its own picker just below, so the window picker does not repeat it. */}
-                            {r.shape === 'labor' && <WindowSelect row={{ ...r, lineId: line.id, phase: r.windowId ? r.phase : '' }} windows={venueWindows} programId={programId} disabled={line.planStatus === 'signed_off'} />}
-                            {r.shape === 'labor' && !r.windowId && <PhaseSelect row={{ ...r, lineId: line.id }} programId={programId} disabled={line.planStatus === 'signed_off'} />}
+                            {r.shape === 'labor' && <WindowSelect row={{ ...r, lineId: line.id, phase: r.windowId ? r.phase : '' }} windows={venueWindows} programId={programId} disabled={locked} />}
+                            {r.shape === 'labor' && !r.windowId && <PhaseSelect row={{ ...r, lineId: line.id }} programId={programId} disabled={locked} />}
                           </td>
                         )}
                         <td className="r">{number(r.billableQuantity, 2)}</td>
                         <td className="r">{money(r.clientRate, cur, { compact: false })}</td>
                         <td>
                           <span style={{ fontSize: 12, color: 'var(--ink-3)' }}>
-                            {r.tier} · {rateStatusLabel(r.clientStatus)}
+                {rateStatusLabel(r.clientStatus)}
                           </span>
                         </td>
                         <td className="r" style={{ fontWeight: 600 }}>
                           {money(r.revenue, cur)}
+                          {line.revision && r.approvedRevenue !== undefined && (
+                            <span className="sub" style={{ fontWeight: 400 }}>
+                              {r.approvedRevenue === null ? 'new in this revision' : Math.abs(r.approvedRevenue - r.revenue) < 0.005 ? 'as approved' : `approved ${money(r.approvedRevenue, cur)}`}
+                            </span>
+                          )}
                         </td>
                         {seesCosts && <td className="r">{money(r.cost ?? 0, cur)}</td>}
-                        {editsRows && (
+                        {removesRows && (
                           <td>
                             <button type="button" className="icon-btn" aria-label={`Remove ${r.description || r.code}`} title="Remove row" onClick={() => void removal.guard(() => setRemoving(r.id))}>
                               ×
@@ -408,7 +443,7 @@ function Trace({ r, currency, seesCosts, bands, programId, lineId, canEdit }: { 
             </strong>
             <br />
             <span className="muted">
-              Tier {r.tier} (band {band(qBand)}){r.shape === 'labor' && r.billable === false ? ' · not billable' : ''}
+              The line is at {r.tier} (band {band(qBand)}){r.shape === 'labor' && r.billable === false ? ' · not billable' : ''}
               {r.shape === 'labor' && r.uplift ? ` · uplift ${pct(r.uplift, 0)} typed on this row earlier` : ''}
             </span>
             {r.shape === 'labor' && !!r.uplift && canEdit && (

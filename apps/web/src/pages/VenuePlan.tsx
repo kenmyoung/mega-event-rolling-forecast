@@ -1,7 +1,9 @@
 // One venue's plan: where it stands with the client, its totals, a
 // venue's details and windows, the plan by day across the windows,
 // and the quantities,
-// editable while the plan is open. Everything here is at client rates.
+// editable while the plan is open. Submitting the plan and recording the
+// client's sign-off move its rate-card lines up the tiers. Everything here is
+// at client rates.
 
 import { lineTitle } from '@rolling-forecast/domain';
 import { rowGroups } from '../lines-view';
@@ -16,6 +18,7 @@ import { ErrorBox, Kpi, Skeletons } from '../components/ui';
 import { date, money, number, rateStatusLabel } from '../format';
 import { FORECAST_KEYS, useVenuePlan } from '../queries';
 import { QtyInput, WindowSelect } from '../components/QtyInput';
+import { TierChip } from '../components/Maturity';
 import { NOT_PLACED, windowText } from '../row-windows';
 import { venuePlanRoute } from '../router';
 import { planTotals, STATUS_STEPS, statusLabel } from '../venue-plan-view';
@@ -73,7 +76,11 @@ export function VenuePlanPage() {
       <VenueDetailsCard plan={plan} programId={programId} />
 
       <section aria-label="Plan totals" className="grid-4">
-        <Kpi label="Plan value at client rates" value={money(totals.value, cur)} note={`${plan.lines.length} forecast ${plan.lines.length === 1 ? 'line' : 'lines'}`} />
+        <Kpi
+          label="Plan value at client rates"
+          value={money(totals.value, cur)}
+          note={`${plan.lines.length} rate-card ${plan.lines.length === 1 ? 'line' : 'lines'}${plan.lines.some((l) => l.revision) ? ' · new version, not approved yet' : plan.lines.some((l) => l.notReady) ? ' · some not in the forecast yet' : ''}`}
+        />
         <Kpi label="Labor man-days" value={number(totals.manDays)} note="Crew × days, all labor rows" />
         <Kpi label="Peak crew on site" value={number(crewPeak.crew)} note={crewPeak.day ? `On ${date(crewPeak.day)}` : 'No labor planned by day'} />
         <Kpi label="Rows mapped to forecast" value={number(totals.rows)} note="Every row feeds a forecast line" />
@@ -99,21 +106,41 @@ function StatusCard({ plan, programId }: { plan: VenuePlan; programId: string })
 
   const step = status === 'draft' ? 'submit' : status === 'submitted' ? 'sign-off' : 'reopen';
   const target = status === 'draft' ? tiers?.submitted : status === 'submitted' ? tiers?.signedOff : null;
-  const moving = target ? plan.rows.filter((r) => r.tier !== target && r.tier !== tiers?.signedOff).length : 0;
+  // The lines the next step moves: ready estimates and open revisions on submit, what is with the client on sign-off.
+  const moving = plan.lines.filter((l) => (step === 'submit' ? l.tier === 'Estimate' || l.revision === 'draft' : step === 'sign-off' ? l.tier === 'Submitted' || l.revision === 'submitted' : l.tier === 'Approved')).length;
+  const revising = plan.lines.some((l) => l.revision);
+  // Quantities on a line still at Allowance are not in the forecast, so the plan waits for them.
+  const notReady = plan.lines.filter((l) => l.notReady);
   const action = { submit: 'Submit to client', 'sign-off': 'Record client sign-off', reopen: 'Start a new plan version' }[step];
   const note = {
-    draft: `Saved as you type. Submitting moves these quantities to ${tiers?.submitted ?? 'the next tier'} in the forecast.`,
-    submitted: `With the client. Recording their sign-off moves the quantities to ${tiers?.signedOff ?? 'the next tier'}.`,
-    signed_off: `Signed off. Quantities are ${tiers?.signedOff ?? 'firm'}; changes now need a new plan version.`,
+    draft: revising
+      ? `A new version of a plan the client signed off. The forecast still counts what they approved until this version is signed off.`
+      : `Saved as you type. Submitting moves the lines whose estimate is ready to ${tiers?.submitted ?? 'the next tier'} in the forecast.`,
+    submitted: `With the client. Recording their sign-off moves its lines to ${tiers?.signedOff ?? 'the next tier'}.`,
+    signed_off: `Signed off. Its lines are ${tiers?.signedOff ?? 'firm'}; changes now need a new plan version.`,
   }[status];
 
+  const invalidate = () => Promise.all(FORECAST_KEYS.map((k) => qc.invalidateQueries({ queryKey: [k] })));
   const change = useMutation({
-    mutationFn: () => api<{ rowsMoved: number }>(`/programs/${programId}/venues/${plan.venue.id}/plan/${step}`, { method: 'POST', body: { version: plan.venue.version } }),
+    mutationFn: () => api<{ linesMoved: number }>(`/programs/${programId}/venues/${plan.venue.id}/plan/${step}`, { method: 'POST', body: { version: plan.venue.version } }),
     onSuccess: async () => {
       setConfirming(false);
-      await Promise.all(FORECAST_KEYS.map((k) => qc.invalidateQueries({ queryKey: [k] })));
+      await invalidate();
     },
   });
+  const ready = useMutation({
+    mutationFn: (l: { id: string; version: number }) => api(`/programs/${programId}/lines/${l.id}/steps/ready`, { method: 'POST', body: { version: l.version } }),
+    onSuccess: invalidate,
+  });
+
+  if (plan.hasPlan === false)
+    return (
+      <section className="card" aria-label="Plan status">
+        <p className="small">
+          This venue holds the lines that belong to no one venue, so it has no plan to send to the client. Each of its lines is submitted and approved on its own page.
+        </p>
+      </section>
+    );
 
   return (
     <section className="card" aria-label="Plan status">
@@ -125,7 +152,7 @@ function StatusCard({ plan, programId }: { plan: VenuePlan; programId: string })
             </span>
             <span>
               <strong>{s.label}</strong>
-              {tiers && i > 0 && <span className="hint"> · rows become {i === 1 ? tiers.submitted : tiers.signedOff}</span>}
+              {tiers && i > 0 && <span className="hint"> · lines become {i === 1 ? tiers.submitted : tiers.signedOff}</span>}
             </span>
           </li>
         ))}
@@ -144,7 +171,11 @@ function StatusCard({ plan, programId }: { plan: VenuePlan; programId: string })
         {plan.canChangeStatus &&
           (confirming ? (
             <div className="actions" role="group" aria-label="Confirm">
-              <span className="small">{target ? `${moving} ${moving === 1 ? 'row moves' : 'rows move'} to ${target}.` : 'The plan reopens as a draft with its quantities as they are.'}</span>
+              <span className="small">
+                {target
+                  ? `${moving} ${moving === 1 ? 'line moves' : 'lines move'} to ${target}${revising ? ', as a revision of what the client approved' : ''}.`
+                  : 'The plan reopens as a draft. What the client approved stays in the forecast until the new version is signed off.'}
+              </span>
               <button type="button" className="btn primary small" disabled={change.isPending} onClick={() => change.mutate()}>
                 {change.isPending ? 'Saving…' : `Confirm: ${action.toLowerCase()}`}
               </button>
@@ -153,12 +184,38 @@ function StatusCard({ plan, programId }: { plan: VenuePlan; programId: string })
               </button>
             </div>
           ) : (
-            <button type="button" className={`btn${step === 'reopen' ? '' : ' primary'}`} onClick={() => setConfirming(true)}>
+            <button type="button" className={`btn${step === 'reopen' ? '' : ' primary'}`} onClick={() => setConfirming(true)} disabled={step === 'submit' && notReady.length > 0} title={step === 'submit' && notReady.length > 0 ? 'Some lines have quantities but their estimate is not marked ready' : undefined}>
               {action}
             </button>
           ))}
       </div>
+      {status === 'draft' && notReady.length > 0 && (
+        <div className="callout" role="note">
+          <strong style={{ fontWeight: 600 }}>
+            {notReady.length === 1 ? 'One line has' : `${notReady.length} lines have`} quantities that are not in the forecast yet.
+          </strong>{' '}
+          The forecast counts {notReady.length === 1 ? 'its' : 'their'} revenue assumption until the estimate is marked ready, and the plan goes to the client once every line with quantities is ready.
+          <ul className="plain-list" style={{ marginTop: 8, display: 'flex', flexDirection: 'column', gap: 6 }}>
+            {notReady.map((l) => (
+              <li key={l.id} style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
+                <Link to="/p/$programId/lines/$lineId" params={{ programId, lineId: l.id }}>
+                  {lineTitle(l)}
+                </Link>
+                <span className="hint">{[l.workstream, l.category].filter(Boolean).join(' · ')}</span>
+                {l.canMarkReady ? (
+                  <button type="button" className="btn small" disabled={ready.isPending} onClick={() => ready.mutate(l)}>
+                    Mark estimate ready
+                  </button>
+                ) : (
+                  <span className="hint">Someone who can change forecast lines marks it ready.</span>
+                )}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
       {change.error ? <ErrorBox error={change.error} /> : null}
+      {ready.error ? <ErrorBox error={ready.error} /> : null}
       {!tiers && <p className="small">This program has no quantity tiers set up for venue plans, so the status cannot change.</p>}
     </section>
   );
@@ -262,20 +319,26 @@ function QtyRow({ row, plan, programId, cur }: { row: PlanRow; plan: VenuePlan; 
           {fields.map((f, i) => (
             <span key={f.key} style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
               {i > 0 && <span aria-hidden="true">×</span>}
-              <QtyInput row={row} field={f.key} label={f.label} step={f.step} programId={programId} disabled={!plan.canEdit} />
+              <QtyInput row={row} field={f.key} label={f.label} step={f.step} programId={programId} disabled={!plan.canEdit || !!line?.locked} />
             </span>
           ))}
         </div>
         )}
       </td>
       <td>
-        <span className="chip">{row.tier}</span>
+        {line ? <TierChip line={line} /> : <span className="chip">{row.tier}</span>}
+        {line?.notReady && <div className="hint">Not counted until the estimate is ready</div>}
       </td>
       <td className="r num">
         {money(row.clientRate, cur)}
         <div className="hint">{rateStatusLabel(row.clientStatus, '')}</div>
       </td>
-      <td className="r num">{money(row.revenue, cur)}</td>
+      <td className="r num">
+        {money(row.revenue, cur)}
+        {line?.revision && row.approvedRevenue !== undefined && (
+          <div className="hint">{row.approvedRevenue === null ? 'new in this version' : Math.abs(row.approvedRevenue - row.revenue) < 0.005 ? 'as approved' : `approved ${money(row.approvedRevenue, cur)}`}</div>
+        )}
+      </td>
     </tr>
   );
 }

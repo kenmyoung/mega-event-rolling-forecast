@@ -2,12 +2,14 @@ import { describe, expect, it } from 'vitest';
 import { bandLists, bandsToEngine, bandsUpdateSchema, CLIENT_RATE_TIERS, COST_COMMITMENT_TIERS, mixCreateSchema, PLAN_TIERS, programCreateSchema, QUANTITY_TIERS, quantityRowSchema, STARTER_BANDS, SUPPLIER_RATE_TIERS, TIER_LIST_KEYS, TIER_LISTS } from '../src/index.js';
 
 describe('tiers', () => {
-  it('are four fixed lists, least firm first, plus the revenue commitment list the forecast still uses', () => {
+  it('are four fixed lists, least firm first', () => {
     expect(QUANTITY_TIERS).toEqual(['Allowance', 'Estimate', 'Submitted', 'Approved', 'Actual']);
     expect(CLIENT_RATE_TIERS).toEqual(['Draft', 'Submitted', 'Agreed']);
     expect(SUPPLIER_RATE_TIERS).toEqual(['Estimated', 'Quoted', 'Signed']);
     expect(COST_COMMITMENT_TIERS).toEqual(['Margin assumption', 'PO issued', 'Invoiced']);
-    expect(TIER_LIST_KEYS).toEqual(['quantity', 'clientRate', 'supplierRate', 'costCommitment', 'revenueCommitment']);
+    expect(TIER_LIST_KEYS).toEqual(['quantity', 'clientRate', 'supplierRate', 'costCommitment']);
+    expect(() => bandsUpdateSchema.parse({ revenueCommitment: [] })).not.toThrow();
+    expect(bandsUpdateSchema.parse({ revenueCommitment: [] })).toEqual({});
   });
   it('start with percentages for every tier, never with the low above the high', () => {
     for (const list of TIER_LIST_KEYS) {
@@ -15,7 +17,7 @@ describe('tiers', () => {
       for (const b of STARTER_BANDS[list]) expect(b.low, `${list} ${b.tier}`).toBeLessThanOrEqual(b.high);
     }
   });
-  it('move venue plan rows to fixed quantity tiers: Submitted, then Approved', () => {
+  it('move a venue plan\'s lines to fixed tiers: Submitted, then Approved', () => {
     expect(PLAN_TIERS).toEqual({ submitted: 'Submitted', signedOff: 'Approved' });
     expect(QUANTITY_TIERS.indexOf(PLAN_TIERS.submitted)).toBeLessThan(QUANTITY_TIERS.indexOf(PLAN_TIERS.signedOff));
   });
@@ -35,15 +37,14 @@ describe('tiers', () => {
     expect(lists.quantity[0]).toEqual(STARTER_BANDS.quantity[0]);
     expect(lists.supplierRate).toEqual(STARTER_BANDS.supplierRate);
   });
-  it('reach the engine as lookups, with lump-sum amounts ranged by the two commitment lists', () => {
+  it('reach the engine as lookups, with the cost commitment tiers as its lump-sum bands', () => {
     const e = bandsToEngine(STARTER_BANDS);
     expect(Object.keys(e.quantity)).toEqual([...QUANTITY_TIERS]);
     expect(e.clientRate.Draft).toEqual({ low: -0.1, high: 0 });
-    expect(Object.keys(e.lumpSum).sort()).toEqual(['Assumption', 'Budget approved', 'Fixed contract', 'Invoiced', 'Margin assumption', 'PO issued']);
+    expect(Object.keys(e.lumpSum).sort()).toEqual(['Invoiced', 'Margin assumption', 'PO issued']);
   });
-  it('are the only values a quantity row can carry', () => {
-    expect(quantityRowSchema.parse({ itemId: '00000000-0000-4000-8000-000000000001', quantity: 1, tier: 'Submitted' }).tier).toBe('Submitted');
-    expect(() => quantityRowSchema.parse({ itemId: '00000000-0000-4000-8000-000000000001', quantity: 1, tier: 'Roughly' })).toThrow();
+  it('are not carried by a quantity row, which is at its line\'s tier', () => {
+    expect(quantityRowSchema.parse({ itemId: '00000000-0000-4000-8000-000000000001', quantity: 1, tier: 'Submitted' })).not.toHaveProperty('tier');
   });
 });
 

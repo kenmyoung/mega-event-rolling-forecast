@@ -20,8 +20,8 @@ describe('chart helpers', () => {
     expect(p.expected).toBeLessThan(p.up);
   });
   it('turns firmness into shares that sum to one', () => {
-    const s = firmnessShares({ locked: 30, priced: 50, budget: 20, assumption: 0 });
-    expect(s).toEqual({ locked: 0.3, priced: 0.5, budget: 0.2, assumption: 0 });
+    const s = firmnessShares({ actual: 10, approved: 20, submitted: 50, estimate: 20, allowance: 0 });
+    expect(s).toEqual({ actual: 0.1, approved: 0.2, submitted: 0.5, estimate: 0.2, allowance: 0 });
     expect(shares({ a: 0, b: 0 }, ['a', 'b'])).toEqual({ a: 0, b: 0 });
   });
 });

@@ -164,7 +164,7 @@ export function rateRoutes(app: FastifyInstance, db: Db) {
       const moved = await repricedRows(t, programId, tidy);
       if (moved.signedOff) {
         throw conflict(
-          `This would reprice ${moved.signedOff} labor ${moved.signedOff === 1 ? 'row' : 'rows'} on venue plans the client has signed off. Reopen those plans first, or leave their days as they are.`,
+          `This would reprice ${moved.signedOff} labor ${moved.signedOff === 1 ? 'row' : 'rows'} the client has approved. Reopen their venue plans, or start a revision of their lines, first, or leave their days as they are.`,
         );
       }
       await saveDaySettings(t, programId, who.userId, tidy);

@@ -193,7 +193,7 @@ describe('venue windows and the rows placed on them', () => {
     const line = (await send('POST', url('/lines'), { ...(await ctx.lineBody({ venueId: hst.id, workstream: 'Look', category: 'Installation' })), description: 'HST labor' })).json();
     const windows = await windowsOf('HST');
     const byName = (label: string) => windows.find((w) => w.label === label)!;
-    const row = { ...(await ctx.pick('LAB-INST')), crew: 4, days: 2, tier: 'Estimate' };
+    const row = { ...(await ctx.pick('LAB-INST')), crew: 4, days: 2 };
     const [install, derig] = [await ctx.listId('phase', 'Install'), await ctx.listId('phase', 'Derig')];
 
     // No window: the row holds a phase from the list and its days are not set.
@@ -287,7 +287,14 @@ describe('venue windows and the rows placed on them', () => {
     expect((await (await ctx.as('install@example.com'))('POST', url(`/venues/${hst.id}/windows/preview`), { windows })).statusCode).toBe(404);
 
     // Signed off: the client agreed the charge, so the change waits until the plan is reopened.
+    // The plan goes to the client once every line that has quantities is marked ready.
     let v = hst.version;
+    const held = await send('POST', url(`/venues/${hst.id}/plan/submit`), { version: v });
+    expect(held.statusCode).toBe(409);
+    expect(held.json().error).toMatch(/quantities but .* not marked ready/);
+    for (const l of ((await send('GET', url(`/venues/${hst.id}/plan`))).json().lines as { id: string; version: number; notReady: boolean }[]).filter((l) => l.notReady)) {
+      expect((await send('POST', url(`/lines/${l.id}/steps/ready`), { version: l.version })).statusCode).toBe(200);
+    }
     v = (await send('POST', url(`/venues/${hst.id}/plan/submit`), { version: v })).json().version;
     v = (await send('POST', url(`/venues/${hst.id}/plan/sign-off`), { version: v })).json().version;
     expect((await preview(earlier)).json()).toEqual({ rows: 1, signedOff: 1 });

@@ -4,10 +4,11 @@
 import type { Firmness, FirmnessKey } from './api';
 
 export const FIRMNESS: { key: FirmnessKey; name: string; fill: string; detail: string }[] = [
-  { key: 'locked', name: 'Locked', fill: '#1D3A8A', detail: 'invoiced revenue, fixed contracts including approved change orders, and rate-card scope at Agreed rates. Bands are 0%, so this cannot move.' },
-  { key: 'priced', name: 'Priced, not agreed', fill: '#2F5BD3', detail: 'rate-card scope at rates the client has not agreed yet (Submitted, or not submitted yet). The rate band applies.' },
-  { key: 'budget', name: 'Budget approved', fill: '#6F93E8', detail: 'lines where the client approved a budget but no contract or agreed rates exist yet.' },
-  { key: 'assumption', name: 'Assumption', fill: '#B7C9F2', detail: 'revenue estimates with no client approval. The widest band, and usually the biggest driver of the downside.' },
+  { key: 'actual', name: 'Actual', fill: '#1D3A8A', detail: 'what the client has been invoiced, from finance. It has no band, so it cannot move.' },
+  { key: 'approved', name: 'Approved', fill: '#2F5BD3', detail: 'lines the client has approved: a signed-off venue plan, or an approval recorded on the line. A change now is a revision, and this figure stays until the client approves it.' },
+  { key: 'submitted', name: 'Submitted', fill: '#5B82E0', detail: 'lines that are with the client: their venue plan is submitted, or the line itself is.' },
+  { key: 'estimate', name: 'Estimate', fill: '#8FAAEC', detail: 'lines whose estimate is marked ready: quantities at client rates, or a fixed amount, not yet sent to the client.' },
+  { key: 'allowance', name: 'Allowance', fill: '#C9D6F5', detail: 'lines still on their revenue assumption. The widest band, and usually the biggest driver of the downside.' },
 ];
 
 export const COST_FIRMNESS: { key: 'actual' | 'openPO' | 'signed' | 'quoted' | 'fallback'; name: string; fill: string }[] = [

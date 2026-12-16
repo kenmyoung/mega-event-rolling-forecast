@@ -346,7 +346,7 @@ function DayTypesForm({ view, saved, setSaved }: { view: DayRatesView; saved: bo
         <div className="card day-warn" role="alert">
           <p>
             Saving this reprices {plural(effect.rows, 'labor row', 'labor rows')} already in the forecast.
-            {effect.signedOff > 0 ? ` ${effect.signedOff === 1 ? 'One of them is' : `${effect.signedOff} of them are`} on a venue plan the client has signed off, so the change waits until that plan is reopened.` : ''}
+            {effect.signedOff > 0 ? ` ${effect.signedOff === 1 ? 'One of them is' : `${effect.signedOff} of them are`} approved by the client, so the change waits until the venue plan is reopened or the line is revised.` : ''}
           </p>
           <div className="day-name" style={{ marginTop: 8 }}>
             {effect.signedOff === 0 && (

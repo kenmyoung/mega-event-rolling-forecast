@@ -140,18 +140,22 @@ async function checkWindows(db: Db, programId: string, venue: VenueRow, incoming
  * Labor rows a new set of windows would price differently. A row with no days
  * entered starts on its window's first day, and with day types the days decide
  * its price, so moving a window's start can move a row between day types.
- * Rows on a plan the client has signed off are counted apart.
+ * Rows of a line the client has approved are counted apart.
  */
 async function windowsEffect(db: Db, programId: string, venue: VenueRow, incoming: WindowInput[]): Promise<{ rows: number; signedOff: number }> {
   const [current, dayRates, rows] = await Promise.all([
     readWindows(db, programId, venue.id),
     readDayRates(db, programId),
     db
-      .select({ row: quantityRows })
+      .select({ row: quantityRows, tier: forecastLines.tier, revision: forecastLines.revision })
       .from(quantityRows)
       .innerJoin(forecastLines, eq(forecastLines.id, quantityRows.lineId))
       .where(
-        and(eq(quantityRows.programId, programId), isNull(quantityRows.deletedAt), isNull(forecastLines.deletedAt), eq(forecastLines.venueId, venue.id), sql`${quantityRows.windowId} is not null`),
+        and(
+          eq(quantityRows.programId, programId), isNull(quantityRows.deletedAt), isNull(forecastLines.deletedAt), eq(forecastLines.venueId, venue.id),
+          // The copies kept while a line is revised are not rows of their own.
+          sql`${quantityRows.windowId} is not null`, eq(quantityRows.held, false),
+        ),
       ),
   ]);
   const was = timelineWindows(current.get(venue.id) ?? []);
@@ -164,12 +168,12 @@ async function windowsEffect(db: Db, programId: string, venue: VenueRow, incomin
   };
   let moved = 0;
   let signedOff = 0;
-  for (const { row: r } of rows) {
+  for (const { row: r, tier, revision } of rows) {
     if (r.daily) continue; // Days entered by hand do not follow the window.
     const size = { shape: 'labor' as const, count: Number(r.count ?? 0), days: Number(r.days ?? 0), windowId: r.windowId };
     if (split(assumedDaily(size, was)) === split(assumedDaily(size, now))) continue;
     moved += 1;
-    if (venue.planStatus === 'signed_off' && r.billable) signedOff += 1;
+    if (tier === 'Approved' && !revision && r.billable) signedOff += 1;
   }
   return { rows: moved, signedOff };
 }
@@ -290,6 +294,16 @@ export function venueRoutes(app: FastifyInstance, db: Db) {
       const [before] = await tx.select().from(venues).where(and(eq(venues.id, venueId), eq(venues.programId, programId), isNull(venues.deletedAt)));
       if (!before) throw notFound('Venue not found');
       await checkVenueFree(tx as Db, programId, { code: changes.code, name: changes.name }, venueId);
+      if (changes.isShared !== undefined && changes.isShared !== before.isShared) {
+        // The kind decides how the venue's rate-card lines reach the client: with its plan, or one by one.
+        const [withClient] = await tx
+          .select({ n: sql<number>`count(*)::int` })
+          .from(forecastLines)
+          .where(and(eq(forecastLines.venueId, venueId), eq(forecastLines.model, 'Rate card'), isNull(forecastLines.deletedAt), inArray(forecastLines.tier, ['Submitted', 'Approved'])));
+        if (before.planStatus !== 'draft' || (withClient?.n ?? 0) > 0) {
+          throw conflict('This venue has lines the client has been sent or has approved, so its kind stays as it is.');
+        }
+      }
       if (changes.isShared && !before.isShared) {
         await checkOneProgramWide(tx as Db, programId, venueId);
         if (before.retiredAt) throw conflict('A retired venue cannot be the program-wide venue. Restore it first.');
@@ -386,7 +400,9 @@ export function venueRoutes(app: FastifyInstance, db: Db) {
       const moved = await windowsEffect(t, programId, venue, windows);
       if (moved.signedOff) {
         throw conflict(
-          `This would reprice ${plural(moved.signedOff, 'labor row', 'labor rows')} on this venue's plan, which the client has signed off. Reopen the plan first, or leave the start of ${moved.signedOff === 1 ? "that row's window" : "those rows' windows"} as it is.`,
+          venue.isShared
+            ? `This would reprice ${plural(moved.signedOff, 'labor row', 'labor rows')} on lines the client has approved. Start a revision of ${moved.signedOff === 1 ? 'that line' : 'those lines'} first, or leave the start of ${moved.signedOff === 1 ? "that row's window" : "those rows' windows"} as it is.`
+            : `This would reprice ${plural(moved.signedOff, 'labor row', 'labor rows')} on this venue's plan, which the client has signed off. Reopen the plan first, or leave the start of ${moved.signedOff === 1 ? "that row's window" : "those rows' windows"} as it is.`,
         );
       }
       await saveWindows(t, programId, venue, who.userId, windows, checked);

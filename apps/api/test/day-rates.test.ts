@@ -167,7 +167,7 @@ describe('day-type rates', () => {
     expect(preview.json().rows).toBeGreaterThanOrEqual(preview.json().signedOff);
     const blocked = await save(withSaturday, cur.version);
     expect(blocked.statusCode).toBe(409);
-    expect(blocked.json().error).toMatch(/reprice \d+ labor rows? on venue plans the client has signed off/);
+    expect(blocked.json().error).toMatch(/reprice \d+ labor rows? the client has approved/);
     // A rename reprices nothing and goes through.
     const renamed = { ...cur.dayRates, dayTypes: cur.dayRates.dayTypes.map((d: any) => (d.id === hol ? { ...d, name: 'Holiday' } : d)) };
     expect((await director('POST', url('/day-rates/preview'), { dayRates: renamed })).json()).toEqual({ rows: 0, signedOff: 0 });

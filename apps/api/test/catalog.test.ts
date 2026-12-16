@@ -157,14 +157,14 @@ describe('removing an item', () => {
 
     // Not for a new row, a new mix or a new recipe line.
     const line = lines.find((l) => l.model === 'Rate card');
-    const row = await send('POST', url(`/lines/${line.id}/rows`), { ...(await ctx.pick('PRN-002')), tier: 'Estimate', quantity: 5 });
+    const row = await send('POST', url(`/lines/${line.id}/rows`), { ...(await ctx.pick('PRN-002')), quantity: 5 });
     expect(row.statusCode).toBe(400);
     expect(row.json().error).toMatch(/retired item/);
     const panel = await item(send, 'PRN-001');
     expect((await send('POST', url('/mixes'), { code: 'MIX-RET', components: [{ itemId: panel.id, share: 0.5 }, { itemId: now.id, share: 0.5 }] })).statusCode).toBe(400);
 
     expect((await send('POST', url(`/catalog/${now.id}/retire`), { retired: false, version: now.version })).json()).toMatchObject({ retired: false });
-    expect((await send('POST', url(`/lines/${line.id}/rows`), { ...(await ctx.pick('PRN-002')), tier: 'Estimate', quantity: 5 })).statusCode).toBe(201);
+    expect((await send('POST', url(`/lines/${line.id}/rows`), { ...(await ctx.pick('PRN-002')), quantity: 5 })).statusCode).toBe(201);
   });
 
   it('changes the pricing model only while no quantity row or team position uses the item', async () => {
@@ -302,7 +302,7 @@ describe('recipes and mixes', () => {
     expect(retired.json()).toMatchObject({ retired: true });
     const lines = (await send('GET', url('/lines'))).json() as any[];
     const line = lines.find((l) => l.model === 'Rate card');
-    const row = await send('POST', url(`/lines/${line.id}/rows`), { ...(await ctx.pick('MIX-STANDARD')), tier: 'Estimate', quantity: 5 });
+    const row = await send('POST', url(`/lines/${line.id}/rows`), { ...(await ctx.pick('MIX-STANDARD')), quantity: 5 });
     expect(row.statusCode).toBe(400);
     expect(row.json().error).toMatch(/retired mix/);
 

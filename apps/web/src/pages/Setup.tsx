@@ -536,11 +536,10 @@ function AddMember({ members }: { members: Member[] }) {
 
 type BandKey = TierList;
 const BAND_LISTS: { key: BandKey; name: string; hint: string }[] = [
-  { key: 'quantity', name: 'Quantity tiers', hint: 'How firm a quantity is' },
+  { key: 'quantity', name: 'Quantity tiers', hint: 'How firm a line’s revenue is: its quantities, or a fixed amount' },
   { key: 'clientRate', name: 'Client rate tiers', hint: 'How firm a client rate is' },
   { key: 'supplierRate', name: 'Supplier rate tiers', hint: 'How firm a supplier cost is' },
   { key: 'costCommitment', name: 'Cost commitment tiers', hint: 'How firm a cost outside the rate cards is' },
-  { key: 'revenueCommitment', name: 'Revenue commitment tiers', hint: 'Lump-sum revenue, until every line uses the quantity tiers' },
 ];
 
 function TiersTab() {
@@ -607,10 +606,10 @@ function TiersForm({ program, saved, setSaved }: { program: Program; saved: bool
       <section className="card" aria-label="Venue plans">
         <div className="card-head">
           <h2>Venue plans</h2>
-          <span className="hint">How a venue plan firms up its quantities</span>
+          <span className="hint">How a line moves up the quantity tiers</span>
         </div>
         <p className="hint">
-          Submitting a venue plan to the client moves its rows up to {PLAN_TIERS.submitted}. Recording the client's sign-off moves them up to {PLAN_TIERS.signedOff}. These moves are the same in every program.
+          A line starts at Allowance, on its revenue assumption, and moves to Estimate when its estimate is marked ready. Submitting a venue plan to the client moves its lines up to {PLAN_TIERS.submitted}. Recording the client's sign-off moves them up to {PLAN_TIERS.signedOff}. A line with no venue plan takes the same two steps on its own page. What the client has been invoiced is Actual. These moves are the same in every program.
         </p>
       </section>
 

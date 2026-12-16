@@ -64,11 +64,11 @@ describe('items on a fallback margin', () => {
         { mixCode: 'MIX', itemCode: 'PRN-2', share: 0.5 },
         { mixCode: 'MIX', itemCode: 'PRN-SIGNED', share: 0.5 },
       ],
-      lines: [{ id: 'L1', venue: 'V', workstream: 'W', category: 'C', subcategory: 'S', startMonth: '2030-01', endMonth: '2030-02', model: 'Rate card', revenueAssumptionId: '', marginAssumptionId: '' }],
+      lines: [{ id: 'L1', venue: 'V', workstream: 'W', category: 'C', subcategory: 'S', startMonth: '2030-01', endMonth: '2030-02', model: 'Rate card', revenueAssumptionId: '', marginAssumptionId: '', tier: 'Approved' }],
       printRows: [
-        { lineId: 'L1', code: 'PRN-1', quantity: 10, tier: 'Approved' },
-        { lineId: 'L1', code: 'PRN-SIGNED', quantity: 10, tier: 'Approved' },
-        { lineId: 'L1', code: 'MIX', quantity: 10, tier: 'Approved' },
+        { lineId: 'L1', code: 'PRN-1', quantity: 10 },
+        { lineId: 'L1', code: 'PRN-SIGNED', quantity: 10 },
+        { lineId: 'L1', code: 'MIX', quantity: 10 },
       ],
     } as ProgramInput);
     // PRN-3 sits on the card unused; ROLE-A/B are team roles.

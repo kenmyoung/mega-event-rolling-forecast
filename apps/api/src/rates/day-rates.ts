@@ -237,33 +237,35 @@ export async function replaceDayPrices(tx: Db, programId: string, kinds: PriceKi
 
 /**
  * Labor rows a new set of day types and holidays would price differently:
- * rows with a day that moves from one day type to another. Rows on a venue plan
- * the client has signed off are counted apart, since their charge is agreed.
+ * rows with a day that moves from one day type to another. Rows of a line the
+ * client has approved (with its venue plan, or on its own) are counted apart,
+ * since their charge is agreed. A line being revised is open to the change.
  */
 export async function repricedRows(db: Db, programId: string, next: DayRatesInput): Promise<{ rows: number; signedOff: number }> {
   const [current, lineRows, rows, venueRows, timelines] = await Promise.all([
     readDaySettings(db, programId),
-    db.select({ id: forecastLines.id, venueId: forecastLines.venueId }).from(forecastLines).where(and(eq(forecastLines.programId, programId), isNull(forecastLines.deletedAt))),
-    // Labor rows are the rows with a shift.
-    db.select().from(quantityRows).where(and(eq(quantityRows.programId, programId), isNull(quantityRows.deletedAt), isNotNull(quantityRows.shiftId))),
-    db.select({ id: venues.id, planStatus: venues.planStatus }).from(venues).where(eq(venues.programId, programId)),
+    db.select({ id: forecastLines.id, venueId: forecastLines.venueId, tier: forecastLines.tier, revision: forecastLines.revision }).from(forecastLines).where(and(eq(forecastLines.programId, programId), isNull(forecastLines.deletedAt))),
+    // Labor rows are the rows with a shift. The copies kept while a line is revised are not rows of their own.
+    db.select().from(quantityRows).where(and(eq(quantityRows.programId, programId), isNull(quantityRows.deletedAt), isNotNull(quantityRows.shiftId), eq(quantityRows.held, false))),
+    db.select({ id: venues.id }).from(venues).where(eq(venues.programId, programId)),
     readTimelines(db, programId),
   ]);
   const was = dayTypeResolver(engineDayRates(current));
   // New day types have no id yet; any stand-in that differs from the ids will do.
   const now = dayTypeResolver(engineDayRates({ dayTypes: next.dayTypes.map((t, i) => ({ ...t, id: t.id ?? `new-${i}` })), holidays: next.holidays, shifts: [] }));
-  const venueOf = new Map(lineRows.map((l) => [l.id, l.venueId]));
+  const lineOf = new Map(lineRows.map((l) => [l.id, l]));
   const venue = new Map(venueRows.map((v) => [v.id, v]));
   let moved = 0;
   let signedOff = 0;
   for (const r of rows) {
-    if (!venueOf.has(r.lineId)) continue;
-    const v = venue.get(venueOf.get(r.lineId) ?? '');
+    const line = lineOf.get(r.lineId);
+    if (!line) continue;
+    const v = venue.get(line.venueId);
     const daily = (r.daily as Daily | null) ?? assumedDaily({ shape: 'labor', count: Number(r.count ?? 0), days: Number(r.days ?? 0), windowId: r.windowId }, timelines.get(v?.id ?? '') ?? []);
     if (!daily) continue;
     if (!Object.entries(daily).some(([day, qty]) => qty > 0 && was(day) !== now(day))) continue;
     moved += 1;
-    if (v?.planStatus === 'signed_off' && r.billable) signedOff += 1;
+    if (line.tier === 'Approved' && !line.revision && r.billable) signedOff += 1;
   }
   return { rows: moved, signedOff };
 }

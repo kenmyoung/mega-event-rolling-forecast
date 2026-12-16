@@ -586,7 +586,8 @@
         "endMonth": "2030-05",
         "model": "Rate card",
         "revenueAssumptionId": "R-NAR-LOOK",
-        "marginAssumptionId": "M-PRINT"
+        "marginAssumptionId": "M-PRINT",
+        "tier": "Estimate"
       },
       {
         "id": "L-002",
@@ -599,7 +600,8 @@
         "endMonth": "2030-07",
         "model": "Rate card",
         "revenueAssumptionId": "R-NAR-INST",
-        "marginAssumptionId": "M-LABOR"
+        "marginAssumptionId": "M-LABOR",
+        "tier": "Estimate"
       },
       {
         "id": "L-003",
@@ -612,7 +614,8 @@
         "endMonth": "2030-06",
         "model": "Rate card",
         "revenueAssumptionId": "R-HST-LOOK",
-        "marginAssumptionId": "M-PRINT"
+        "marginAssumptionId": "M-PRINT",
+        "tier": "Estimate"
       },
       {
         "id": "L-004",
@@ -632,20 +635,17 @@
       {
         "lineId": "L-001",
         "code": "PRN-001",
-        "quantity": 800,
-        "tier": "Estimate"
+        "quantity": 800
       },
       {
         "lineId": "L-001",
         "code": "PRN-002",
-        "quantity": 1200,
-        "tier": "Allowance"
+        "quantity": 1200
       },
       {
         "lineId": "L-003",
         "code": "MIX-STD",
-        "quantity": 2500,
-        "tier": "Allowance"
+        "quantity": 2500
       }
     ],
     "laborRows": [
@@ -656,8 +656,7 @@
         "crew": 6,
         "days": 12,
         "billable": true,
-        "uplift": 0,
-        "tier": "Estimate"
+        "uplift": 0
       },
       {
         "lineId": "L-002",
@@ -666,8 +665,7 @@
         "crew": 1,
         "days": 12,
         "billable": true,
-        "uplift": 0,
-        "tier": "Estimate"
+        "uplift": 0
       },
       {
         "lineId": "L-002",
@@ -676,8 +674,7 @@
         "crew": 6,
         "days": 1,
         "billable": false,
-        "uplift": 0,
-        "tier": "Estimate"
+        "uplift": 0
       }
     ],
     "equipmentRows": [
@@ -685,8 +682,7 @@
         "lineId": "L-002",
         "code": "EQP-LIFT",
         "units": 2,
-        "days": 3,
-        "tier": "Estimate"
+        "days": 3
       }
     ],
     "risks": [

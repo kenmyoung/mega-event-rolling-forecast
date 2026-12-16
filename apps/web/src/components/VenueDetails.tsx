@@ -409,7 +409,7 @@ function WindowsEditor({ plan, programId, onDone }: { plan: VenuePlan; programId
             Saving this reprices {effect.rows === 1 ? '1 labor row' : `${effect.rows} labor rows`} at this venue: {effect.rows === 1 ? 'its' : 'their'} days start on {effect.rows === 1 ? 'its' : 'their'} window’s first day, and
             the new start puts them on different day types.
             {effect.signedOff > 0
-              ? ` ${effect.signedOff === 1 ? 'One of them is' : `${effect.signedOff} of them are`} on the plan the client has signed off, so the change waits until the plan is reopened.`
+              ? ` ${effect.signedOff === 1 ? 'One of them is' : `${effect.signedOff} of them are`} approved by the client, so the change waits until the plan is reopened or the line is revised.`
               : ''}
           </p>
           <div className="actions" style={{ marginTop: 8 }}>

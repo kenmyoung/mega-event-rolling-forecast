@@ -1,7 +1,15 @@
 // Sections 5.3–5.6 at line level: revenue EAC, margin, cost EAC, confidence
 // splits and ranges for each forecast line.
+//
+// A line takes one path, set by its commercial model, along the tiers
+// Allowance, Estimate, Submitted, Approved:
+//   - At Allowance its revenue is its revenue assumption. Quantity rows entered
+//     so far are priced and reported, but not counted.
+//   - From Estimate on, a rate-card line's revenue is its quantity rows and a
+//     Fixed line's is its amount.
+// What the client has been invoiced is Actual; the rest is at the line's tier.
 
-import type { PricedRow } from './quantities.js';
+import { lineTier, type PricedRow } from './quantities.js';
 import type { Band, Bands, ClientCommitment, ExpenseRow, ForecastLine, PurchaseOrder, RevenueBasis } from './types.js';
 
 export interface LineResult {
@@ -25,10 +33,14 @@ export interface LineResult {
   rcCostSigned: number;
   rcCostQuoted: number;
 
-  budgetApproved: number;
-  fixedContract: number;
+  /** The line's tier: Allowance, Estimate, Submitted or Approved. '' on team lines and totals, whose revenue is split by their rows' tiers. */
+  tier: string;
+  /** A Fixed line's amount; 0 on other lines. */
+  amount: number;
   invoiced: number;
-  pendingCOs: number;
+  /** Quantity rows priced but not counted: rows on a line still at Allowance, and rows of a revision the client has not approved. */
+  uncountedRevenue: number;
+  uncountedCost: number;
 
   revenueEac: number;
   revenueBasis: RevenueBasis;
@@ -44,12 +56,14 @@ export interface LineResult {
   grossProfit: number;
   gpPct: number;
 
-  revInvoiced: number;
-  revFixedContract: number;
-  revRateCardAgreed: number;
-  revRateCardNotAgreed: number;
-  revBudgetApproved: number;
-  revAssumption: number;
+  /** Revenue by tier, firmest first; sums to revenue EAC. Actual is what the client has been invoiced. */
+  revActual: number;
+  revApproved: number;
+  revSubmitted: number;
+  revEstimate: number;
+  revAllowance: number;
+  /** The part of the revenue not yet invoiced that comes from quantity rows at rate-card prices. */
+  revRateCard: number;
 
   costActual: number;
   costOpenPO: number;
@@ -92,6 +106,7 @@ export function monthSpan(start: string | null, end: string | null): number {
 export function computeLine(
   line: ForecastLine,
   ctx: {
+    /** Every priced row on the line, counted or not. */
     rows: PricedRow[];
     commitments: ClientCommitment[];
     pos: PurchaseOrder[];
@@ -99,12 +114,18 @@ export function computeLine(
     bands: Bands;
   },
 ): LineResult {
-  const { rows, commitments, pos, bands } = ctx;
+  const { commitments, pos, bands } = ctx;
   const sum = <T>(xs: T[], f: (x: T) => number) => xs.reduce((s, x) => s + f(x), 0);
   const lump = (k: string) => bands.lumpSum[k] ?? ZERO;
 
+  const tier = lineTier(line);
+  const ready = tier !== 'Allowance';
+  const rows = ctx.rows.filter((r) => r.counted);
+  const uncounted = ctx.rows.filter((r) => !r.counted);
+
   const assumedRevenue = ctx.assumption(line.revenueAssumptionId);
   const assumedMargin = ctx.assumption(line.marginAssumptionId);
+  const amount = line.model === 'Fixed' ? (line.amount ?? 0) : 0;
 
   const rcRevenue = sum(rows, (r) => r.revenue);
   const rcCost = sum(rows, (r) => r.cost);
@@ -116,28 +137,23 @@ export function computeLine(
   const rcCostSigned = sum(rows.filter((r) => r.supplierBasis === 'Signed'), (r) => r.cost);
   const rcCostQuoted = sum(rows.filter((r) => r.supplierBasis === 'Quoted'), (r) => r.cost);
 
-  const byType = (...types: string[]) => sum(commitments.filter((c) => types.includes(c.type)), (c) => c.amount);
-  const budgetApproved = byType('Budget Approved');
-  const fixedContract = byType('Fixed Contract', 'CO Approved');
-  const invoiced = byType('Invoice');
-  const pendingCOs = byType('CO Pending');
+  // The only client record is an invoice.
+  const invoiced = sum(commitments.filter((c) => c.type === 'Invoice'), (c) => c.amount);
 
-  // Revenue EAC: fixed contract on Fixed lines, else rate cards, else budget, else assumption.
+  // Revenue EAC: the assumption until the estimate is ready, then the line's own figure.
   let revenueEac: number;
   let revenueBasis: RevenueBasis;
-  if (line.model === 'Fixed' && fixedContract > 0) {
-    revenueEac = fixedContract;
-    revenueBasis = 'Fixed contract';
-  } else if (rcRevenue > 0) {
-    revenueEac = rcRevenue;
-    revenueBasis = 'Rate card';
-  } else if (budgetApproved > 0) {
-    revenueEac = budgetApproved;
-    revenueBasis = 'Budget approved';
-  } else {
+  if (!ready) {
     revenueEac = assumedRevenue;
     revenueBasis = 'Assumption';
+  } else if (line.model === 'Fixed') {
+    revenueEac = amount;
+    revenueBasis = 'Amount';
+  } else {
+    revenueEac = rcRevenue;
+    revenueBasis = 'Rate card';
   }
+  // Only counted rows carry a margin of their own; otherwise the margin assumption costs the revenue.
   const marginUncommitted = rcRevenue > 0 ? 1 - rcCost / rcRevenue : assumedMargin;
 
   const committedCost = sum(pos, poCommittedCost);
@@ -149,14 +165,11 @@ export function computeLine(
   const costEac = committedCost + etc;
   const grossProfit = revenueEac - costEac;
 
-  // Revenue by confidence (sums to revenue EAC).
-  const revInvoiced = Math.min(invoiced, revenueEac);
-  const rest = revenueEac - revInvoiced;
-  const revFixedContract = revenueBasis === 'Fixed contract' ? rest : 0;
-  const revRateCardAgreed = revenueBasis === 'Rate card' ? (rest * rcRevenueAgreed) / rcRevenue : 0;
-  const revRateCardNotAgreed = revenueBasis === 'Rate card' ? rest - revRateCardAgreed : 0;
-  const revBudgetApproved = revenueBasis === 'Budget approved' ? rest : 0;
-  const revAssumption = revenueBasis === 'Assumption' ? rest : 0;
+  // Revenue by tier (sums to revenue EAC): invoiced is Actual, the rest is at the line's tier.
+  const revActual = Math.min(invoiced, revenueEac);
+  const rest = revenueEac - revActual;
+  const at = (t: string) => (tier === t ? rest : 0);
+  const revRateCard = revenueBasis === 'Rate card' ? rest : 0;
 
   // Cost by confidence (sums to cost EAC).
   const costActual = supplierInvoiced;
@@ -165,20 +178,13 @@ export function computeLine(
   const costQuoted = rcCost > 0 ? (etc * rcCostQuoted) / rcCost : 0;
   const costFallback = etc - costSigned - costQuoted;
 
-  // Ranges: rate-card scope scales by its rows' downside/upside ratio; lump sums use their bands.
-  const rcScope = revRateCardAgreed + revRateCardNotAgreed;
-  const downsideRevenue =
-    revInvoiced +
-    revFixedContract * (1 + lump('Fixed contract').low) +
-    revBudgetApproved * (1 + lump('Budget approved').low) +
-    revAssumption * (1 + lump('Assumption').low) +
-    (rcRevenue > 0 ? (rcScope * rcDownsideRevenue) / rcRevenue : 0);
-  const upsideRevenue =
-    revInvoiced +
-    revFixedContract * (1 + lump('Fixed contract').high) +
-    revBudgetApproved * (1 + lump('Budget approved').high) +
-    revAssumption * (1 + lump('Assumption').high) +
-    (rcRevenue > 0 ? (rcScope * rcUpsideRevenue) / rcRevenue : 0);
+  // Ranges. Rate-card revenue scales by its rows' downside/upside ratio (the line's quantity
+  // band times each row's client-rate band). An amount or an assumption takes the quantity
+  // band of the line's tier. Invoiced revenue does not move.
+  const q = bands.quantity[tier] ?? ZERO;
+  const ranged = (rc: number, pct: number) => (revenueBasis === 'Rate card' ? (rcRevenue > 0 ? (rest * rc) / rcRevenue : 0) : rest * (1 + pct));
+  const downsideRevenue = revActual + ranged(rcDownsideRevenue, q.low);
+  const upsideRevenue = revActual + ranged(rcUpsideRevenue, q.high);
   const downsideCost =
     costActual +
     costOpenPO * (1 + lump('PO issued').high) +
@@ -191,11 +197,11 @@ export function computeLine(
   const monthsPhased = monthSpan(line.startMonth, line.endMonth);
 
   let check = 'OK';
-  if (rcRevenue === 0 && assumedRevenue === 0 && budgetApproved === 0 && fixedContract === 0)
-    check = 'No quantities or revenue assumption';
+  if (!ready && assumedRevenue === 0) check = 'No revenue assumption';
+  else if (ready && line.model === 'Fixed' && amount === 0) check = 'No amount';
+  else if (ready && line.model !== 'Fixed' && rcRevenue === 0) check = 'Estimate has no priced quantities';
   else if (rcRevenue === 0 && assumedMargin === 0) check = 'Missing margin assumption';
   else if (sellValueCovered > revenueEac + 0.5) check = 'PO cover exceeds revenue EAC';
-  else if (budgetApproved > 0 && revenueEac > budgetApproved + 0.5) check = 'EAC exceeds client budget';
   else if (monthsPhased <= 0) check = 'Missing / invalid phasing dates';
 
   return {
@@ -217,10 +223,11 @@ export function computeLine(
     rcRevenueAgreed,
     rcCostSigned,
     rcCostQuoted,
-    budgetApproved,
-    fixedContract,
+    tier,
+    amount,
     invoiced,
-    pendingCOs,
+    uncountedRevenue: sum(uncounted, (r) => r.revenue),
+    uncountedCost: sum(uncounted, (r) => r.cost),
     revenueEac,
     revenueBasis,
     marginUncommitted,
@@ -233,12 +240,12 @@ export function computeLine(
     costEac,
     grossProfit,
     gpPct: revenueEac === 0 ? 0 : grossProfit / revenueEac,
-    revInvoiced,
-    revFixedContract,
-    revRateCardAgreed,
-    revRateCardNotAgreed,
-    revBudgetApproved,
-    revAssumption,
+    revActual,
+    revApproved: at('Approved'),
+    revSubmitted: at('Submitted'),
+    revEstimate: at('Estimate'),
+    revAllowance: at('Allowance'),
+    revRateCard,
     costActual,
     costOpenPO,
     costSigned,
@@ -332,10 +339,10 @@ export function computeExpenseLine(line: ForecastLine, ctx: { rows: PricedExpens
     assumedRevenue: 0, assumedMargin: 0, rcRevenue: 0, rcCost: planned, rcDownsideRevenue: 0, rcDownsideCost: sum(rows, (r) => r.downsideCost),
     rcUpsideRevenue: 0, rcUpsideCost: sum(rows, (r) => r.upsideCost), rcRevenueAgreed: 0,
     rcCostSigned: sum(rows.filter((r) => r.basis === 'Signed'), (r) => r.cost), rcCostQuoted: sum(rows.filter((r) => r.basis === 'Quoted'), (r) => r.cost),
-    budgetApproved: 0, fixedContract: 0, invoiced: 0, pendingCOs: 0,
+    tier: '', amount: 0, invoiced: 0, uncountedRevenue: 0, uncountedCost: 0,
     revenueEac: 0, revenueBasis: 'Assumption', marginUncommitted: 0, marginSource: 'Rate cards',
     committedCost, supplierInvoiced, sellValueCovered: 0, uncommittedRevenue: 0, etc, costEac, grossProfit: -costEac, gpPct: 0,
-    revInvoiced: 0, revFixedContract: 0, revRateCardAgreed: 0, revRateCardNotAgreed: 0, revBudgetApproved: 0, revAssumption: 0,
+    revActual: 0, revApproved: 0, revSubmitted: 0, revEstimate: 0, revAllowance: 0, revRateCard: 0,
     costActual, costOpenPO, costSigned, costQuoted, costFallback: etc - costSigned - costQuoted,
     downsideRevenue: 0, downsideCost, upsideRevenue: 0, upsideCost,
     monthsPhased: unphased > 0 ? 0 : Math.max(months.length, 1), check, profile, expense: true,
