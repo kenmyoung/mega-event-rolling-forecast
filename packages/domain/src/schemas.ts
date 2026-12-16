@@ -84,13 +84,6 @@ export const venueWindowsSchema = z.object({
   version: z.number().int(),
 });
 
-export const REFERENCE_LISTS = ['workstream', 'category', 'subcategory', 'unit', 'labor_phase'] as const;
-export const referenceCreateSchema = z.object({
-  list: z.enum(REFERENCE_LISTS),
-  value: z.string().trim().min(1).max(100),
-  sortOrder: z.number().int().default(0),
-});
-
 /** Soft delete always needs a reason (NFR-04). */
 export const deleteSchema = z.object({ reason: z.string().trim().min(3).max(500), version: z.number().int() });
 

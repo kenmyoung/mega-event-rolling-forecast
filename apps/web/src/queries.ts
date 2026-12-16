@@ -27,6 +27,8 @@ export const useRoles = (programId: string) => useQuery({ queryKey: ['roles', pr
 export const useMembers = (programId: string) => useQuery({ queryKey: ['members', programId], queryFn: () => api<Member[]>(`/programs/${programId}/members`) });
 
 export const useReference = (programId: string) => useQuery({ queryKey: ['reference', programId], queryFn: () => api<ReferenceItem[]>(`/programs/${programId}/reference`), staleTime: 60_000 });
+/** The lists with where each value is used, for the setup screen. */
+export const useReferenceUsage = (programId: string) => useQuery({ queryKey: ['reference', programId, 'usage'], queryFn: () => api<ReferenceItem[]>(`/programs/${programId}/reference?usage=1`) });
 
 export const useCatalog = (programId: string, enabled = true) =>
   useQuery({ enabled, queryKey: ['catalog', programId], queryFn: () => api<CatalogItem[]>(`/programs/${programId}/catalog`), staleTime: 60_000 });

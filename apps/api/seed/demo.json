@@ -265,17 +265,17 @@
       "Kit of Parts",
       "Shared"
     ],
-    "category": [
+    "revenue_category": [
       "Production",
       "Installation",
       "Logistics",
       "Programme Mgmt"
     ],
-    "subcategory": [
-      "General",
-      "Crewing",
-      "Machinery",
-      "Consumables"
+    "expense_category": [
+      "Materials",
+      "Labor",
+      "Equipment hire",
+      "Freight"
     ],
     "unit": [
       "m²",
@@ -284,11 +284,21 @@
       "man-day",
       "machine-day"
     ],
-    "labor_phase": [
+    "phase": [
       "Install",
       "Maintenance",
       "Derig",
       "Travel / standby"
+    ],
+    "discipline": [
+      "Print",
+      "Labor",
+      "Equipment"
+    ],
+    "cluster": [
+      "Central",
+      "Coast",
+      "North"
     ]
   },
   "rates": {
@@ -568,7 +578,7 @@
         "venue": "North Arena",
         "workstream": "Look",
         "category": "Production",
-        "subcategory": "General",
+        "subcategory": "",
         "owner": "Pat Production",
         "startMonth": "2030-03",
         "endMonth": "2030-05",
@@ -581,7 +591,7 @@
         "venue": "North Arena",
         "workstream": "Look",
         "category": "Installation",
-        "subcategory": "Crewing",
+        "subcategory": "",
         "owner": "Ira Install",
         "startMonth": "2030-05",
         "endMonth": "2030-07",
@@ -594,7 +604,7 @@
         "venue": "Harbour Stadium",
         "workstream": "Look",
         "category": "Production",
-        "subcategory": "General",
+        "subcategory": "",
         "owner": "Pat Production",
         "startMonth": "2030-03",
         "endMonth": "2030-06",
@@ -607,7 +617,7 @@
         "venue": "Riverside Park",
         "workstream": "Signage",
         "category": "Production",
-        "subcategory": "General",
+        "subcategory": "",
         "owner": "Pat Production",
         "startMonth": "2030-04",
         "endMonth": "2030-06",

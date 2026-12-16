@@ -258,7 +258,12 @@ export interface ReferenceItem {
   list: string;
   value: string;
   sortOrder: number;
+  /** Retired values leave the pickers and stay on the records that have them. */
+  retired: boolean;
   version: number;
+  /** Only when usage is asked for: how many records hold the value, and in words. */
+  uses?: number;
+  usedBy?: string;
 }
 
 export interface Member {
@@ -710,6 +715,8 @@ export interface ImportDetail extends ImportSummary {
   clientRates?: { code: string; rate: number; mode: 'active' | 'proposed'; from: number | null; dayPrices?: Record<string, number>; rental?: RentalTerms }[];
   supplierRates?: { supplier: string; code: string; rate: number; status: string; replaces: number; dayPrices?: Record<string, number>; rental?: RentalTerms }[];
   newSuppliers?: string[];
+  /** Units and disciplines the file names that the program's lists do not have yet. Committing adds them. */
+  newListValues?: { unit: string[]; discipline: string[] };
   /** The program's day types, for rate-card price columns. */
   dayTypes?: { code: string; name: string }[];
 }

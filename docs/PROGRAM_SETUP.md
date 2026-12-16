@@ -4,18 +4,19 @@ A program is configured entirely through data (CLAUDE.md). Setting one up:
 
 1. **New program** (system admin, from the program list or the menu): name, short code, client, currency, as-of date and phasing window. Currency and the phasing window must be given; the as-of date starts as today; stage starts as Pursuit; contingency budget, management reserve and the drawdown approval limit start at 0. Every new program has its tiers and roles in place from the first moment:
    - the tier lists with the starter percentages (see [Tiers](#tiers));
-   - the starter roles with their rights (see [Roles & Rights](#roles--rights)).
+   - the starter roles with their rights (see [Roles & Rights](#roles--rights));
+   - the starter units in its Units list (see [Lists](#lists)).
 
    It can instead copy parts of another program's setup:
    - roles and their rights (never the people);
    - tier percentages;
-   - lists (workstreams, categories, subcategories, units, labor phases);
+   - lists: the names in each list and their order, without retired values (instead of the starter units);
    - assumptions (margins and other drivers) at their current Active values.
 
    Venues, team, rate cards, lines, commitments and risks are never copied. The creator is put in charge: they get the first role that can manage both roles and members.
 2. **Program setup** screen, tab by tab. Each tab shows only to people with the right to change it:
    - **Venues** (`venues.manage`): code, name, shared flag and the Venue Owner (anyone on the program team, or Nobody yet). The Venue Owner keeps the rest of the venue on its Venue plan page (see [VENUE_PLANS.md](VENUE_PLANS.md)). A venue that still has forecast lines can't be removed.
-   - **Lists** (`reference.manage`): add and remove entries. A removal is a soft delete with an audit entry.
+   - **Lists** (`reference.manage`): the program's values for each of the seven lists. See [Lists](#lists).
    - **Team** (`members.manage`): add people by name and work email, and give them one or more of the program's roles. People are matched by email when Microsoft sign-in arrives. Until then, the developer sign-in lists them in development.
    - **Roles & Rights** (`roles.manage`): the program's roles and what each may do. See below.
    - **Tiers and phasing** (`program.manage`): the low and high percentages of every tier, the phasing window and currency. Tier names and order cannot be changed.
@@ -23,7 +24,7 @@ A program is configured entirely through data (CLAUDE.md). Setting one up:
 3. **Program settings**: name, short code (can be changed; everything the program holds is linked by a hidden id, not the code), client, stage, as-of date, contingency budget, management reserve and drawdown approval limit.
 4. **Imports**: rate cards, then POs, invoices and commitments as they arrive.
 
-API: `POST /programs` (with optional `copyFrom: { programId, parts }`), `GET/POST /users`, the venue and reference routes, `PATCH /programs/:id` (settings, code, and `bands` for tier percentages), `GET/POST /programs/:id/roles`, `PATCH/DELETE /programs/:id/roles/:roleId`, `GET/POST /programs/:id/members`, `DELETE /programs/:id/members/:userId/:roleId`, and `GET/PUT /programs/:id/day-rates`.
+API: `POST /programs` (with optional `copyFrom: { programId, parts }`), `GET/POST /users`, the venue routes, the list routes (below), `PATCH /programs/:id` (settings, code, and `bands` for tier percentages), `GET/POST /programs/:id/roles`, `PATCH/DELETE /programs/:id/roles/:roleId`, `GET/POST /programs/:id/members`, `DELETE /programs/:id/members/:userId/:roleId`, and `GET/PUT /programs/:id/day-rates`.
 
 ## Roles & Rights
 
@@ -57,6 +58,39 @@ Tiers say how firm a figure is. They are system lists: the names and their order
 | Revenue commitment | Assumption, Budget approved, Fixed contract | −30/+25, −15/+15, −5/+5 | Lump-sum revenue, until every line uses the quantity tiers (see [CALCULATIONS.md](CALCULATIONS.md#tier-names)) |
 
 Percentages are stored one row per tier in `tier_bands`. The database refuses a tier that is not in its list, and every field that holds a tier (`quantity_rows.tier`, `team_positions.tier`, `client_rates.agreement`, `expense_rows.basis`) refuses any other value, as does `programs.stage` (Pursuit, Awarded, Contracted). A supplier quote's own state (Quoted, Signed, Expired) is not a tier list: Expired quotes are simply ignored when the cost basis is worked out.
+
+## Lists
+
+A program list is a fixed list whose values are the program's own. The application has seven (`REFERENCE_LISTS` in `packages/domain/src/lists.ts`); a program cannot add a list, only values.
+
+| List | What it holds | Used by |
+|---|---|---|
+| Workstreams | The major bodies of work | Forecast lines, team positions (Area) |
+| Revenue categories | The kind of revenue a line earns | Forecast lines (Category) |
+| Expense categories | The kind of cost a line carries | Nothing yet: lines gain the field when they are reworked |
+| Units | Units of measure | Catalog items, mix profiles, assumptions, expense rows |
+| Phases | Periods of work at a venue | Labor quantity rows, venue windows |
+| Disciplines | The trade a catalog item belongs to | Catalog items |
+| Clusters | Groupings of venues | Venues |
+
+Rules, all enforced by the API and the database:
+
+- **The name is the only visible key.** A value also has a hidden generated id. Names are trimmed, and must be different within a list ignoring capitals and end spaces ("Each" and "each " are the same name). The same name may be in two lists.
+- **Starter values.** Every new program starts with the Units in `STARTER_LIST_VALUES`. The other lists start empty. Copying lists from another program takes that program's names and order instead.
+- **Add** one value, or paste several, one per line. Names already in the list are skipped and reported.
+- **Rename** changes the name everywhere it is used, in the same step.
+- **Order** is the program's: move a value up or down. Pickers show the list in that order.
+- **Retire** takes a value out of the pickers. Records that have it keep it, and it can be restored. A retired value cannot be put on a record that does not already have it.
+- **Delete** only works while nothing uses the value. The screen shows where each value is used and offers Delete only when that is nowhere; the API refuses otherwise and says what uses it.
+- Every change is recorded in the audit log.
+
+There is no Subcategories list, and the forecast line form no longer has a Subcategory field. Lines that had one keep it in the database until lines are reworked.
+
+Records hold a list value by name for now; the rename and the in-use check work on that name. Each field becomes a true link to the list (a stored id with a database foreign key) when its own record type is reworked. Until then only forecast lines check their Workstream and Category against the lists when saved.
+
+A rate-card import that names a unit or discipline the lists do not have shows it in the preview and adds it on commit (see [RATE_CARD_IMPORT.md](RATE_CARD_IMPORT.md)).
+
+API: `GET /programs/:id/reference` (`?list=` for one list, `?usage=1` to include where each value is used), `POST /programs/:id/reference`, `POST /programs/:id/reference/bulk`, `PUT /programs/:id/reference/order`, `PATCH /programs/:id/reference/:itemId` (`value`, `retired`) and `DELETE /programs/:id/reference/:itemId`.
 
 ## Starting from a blank database
 

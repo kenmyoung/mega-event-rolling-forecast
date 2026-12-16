@@ -10,6 +10,7 @@ import type { FastifyInstance } from 'fastify';
 import {
   can,
   importCommitSchema,
+  listKey,
   PRICING_TEMPLATES,
   rateCardMappingSchema,
   readTemplateSheet,
@@ -23,11 +24,13 @@ import {
   type Principal,
   type RateCardMapping,
   type RecordImportMapping,
+  type ReferenceList,
 } from '@rolling-forecast/domain';
 import { audit } from '../audit.js';
 import { principalFor } from '../auth.js';
 import type { Db } from '../db/client.js';
 import { catalogItems, imports, programs } from '../db/schema.js';
+import { readLists } from '../lists.js';
 import { readDayRates } from '../rates/day-rates.js';
 import { rateCardTemplate, templateFileName } from '../imports/rate-card-template.js';
 import { conflict, forbidden, HttpError, notFound } from '../http.js';
@@ -85,6 +88,7 @@ const previewOf = (r: ImportRow) => {
     clientRates: plan.clientRates,
     supplierRates: plan.supplierRates.map(({ replaces, ...rest }) => ({ ...rest, replaces: replaces.length })),
     newSuppliers: plan.newSuppliers,
+    newListValues: plan.newListValues ?? { unit: [], discipline: [] },
   };
 };
 
@@ -99,7 +103,8 @@ function canonical(v: unknown): string {
 /** What a commit must match. Record versions are left out: an edit to a field the file does not carry does not make a preview stale. */
 const fingerprint = (plan: RateCardPlan | RecordPlan) =>
   createHash('sha256')
-    .update(canonical({ ...plan, log: undefined, ...('records' in plan ? { records: plan.records.map((r) => ({ ...r, version: undefined })) } : {}) }))
+    // New list values are left out too: adding a unit to the list by hand does not make a preview stale.
+    .update(canonical({ ...plan, log: undefined, newListValues: undefined, ...('records' in plan ? { records: plan.records.map((r) => ({ ...r, version: undefined })) } : {}) }))
     .digest('hex');
 
 export function importRoutes(app: FastifyInstance, db: Db) {
@@ -194,12 +199,20 @@ export function importRoutes(app: FastifyInstance, db: Db) {
     if (!(PRICING_TEMPLATES as readonly string[]).includes(model)) throw new HttpError(400, `Give model as one of ${PRICING_TEMPLATES.join(', ')}`);
     const [program] = await db.select({ name: programs.name }).from(programs).where(eq(programs.id, programId));
     const items = await db.select({ unit: catalogItems.unit, discipline: catalogItems.discipline }).from(catalogItems).where(and(eq(catalogItems.programId, programId), isNull(catalogItems.deletedAt)));
-    const distinct = (xs: string[]) => [...new Set(xs.map((x) => x.trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+    // The dropdowns offer the program's Units and Disciplines lists in their own order, then anything
+    // else its items already use (items hold the name as text until they link to the lists).
+    const lists = await readLists(db, programId);
+    const offered = (list: ReferenceList, used: string[]) => {
+      const names = lists.filter((r) => r.list === list && !r.retiredAt).map((r) => r.value);
+      const known = new Set(lists.filter((r) => r.list === list).map((r) => listKey(r.value)));
+      const extra = [...new Set(used.map((x) => x.trim()).filter((x) => x && !known.has(listKey(x))))].sort((a, b) => a.localeCompare(b));
+      return [...names, ...extra];
+    };
     const file = await rateCardTemplate(model as PricingTemplate, {
       programName: program?.name ?? '',
       dayTypes: await dayTypesOf(programId),
-      units: distinct(items.map((i) => i.unit)),
-      disciplines: distinct(items.map((i) => i.discipline)),
+      units: offered('unit', items.map((i) => i.unit)),
+      disciplines: offered('discipline', items.map((i) => i.discipline)),
     });
     reply.header('Content-Type', XLSX).header('Content-Disposition', `attachment; filename="${templateFileName(model as PricingTemplate)}"`);
     return reply.send(file);

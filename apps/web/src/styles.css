@@ -396,10 +396,29 @@ tr.detail-row > td { background: #fafaf7; padding: 16px 20px; }
 
 /* Program setup */
 .inline-form { padding: 12px 0; }
-.lists-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 20px; align-items: start; }
+.lists-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(420px, 1fr)); gap: 20px; align-items: start; }
 .chip-list { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; }
 .chip-x { border: 0; background: none; color: inherit; opacity: 0.6; font-size: 14px; line-height: 1; padding: 0 0 0 2px; cursor: pointer; }
 .chip-x:hover { opacity: 1; color: var(--risk-ink); }
+.lists-intro { margin: 0 0 16px; max-width: 760px; }
+.list-values { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.list-value { display: flex; align-items: center; justify-content: space-between; gap: 8px 12px; flex-wrap: wrap; padding: 8px 0; border-top: 1px solid var(--line-soft); }
+.list-value:first-child { border-top: 0; }
+.list-value-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1 1 140px; }
+.list-value-name { font-size: 14px; font-weight: 500; overflow-wrap: anywhere; }
+.list-value.retired .list-value-name { color: var(--muted); }
+.list-value-main .chip { align-self: flex-start; }
+.list-value-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.list-value-actions .btn.small { min-height: 30px; padding: 0 10px; }
+.icon-btn.plain:hover { color: var(--ink); background: #f3f3ef; }
+.icon-btn:disabled { opacity: 0.35; cursor: not-allowed; }
+.list-value.editing { flex-direction: column; align-items: stretch; }
+.list-value-form { display: flex; gap: 8px; align-items: center; }
+.list-value-form .field { flex: 1; min-width: 0; }
+.list-add { display: flex; flex-direction: column; gap: 8px; border-top: 1px solid var(--line); padding-top: 14px; }
+.list-add form:not(.action-bar) { display: flex; flex-direction: column; gap: 8px; }
+.list-paste { width: 100%; padding: 8px 10px; resize: vertical; line-height: 1.5; }
+.new-list-values { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
 .band-table { width: 100%; }
 .band-table .field { width: 100%; min-width: 120px; }
 .band-table .field.num { width: 64px; min-width: 0; text-align: right; }

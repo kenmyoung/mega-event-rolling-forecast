@@ -3,7 +3,7 @@
 // columns with a reason (NFR-04). Every write is recorded in audit_events (NFR-03).
 
 import { sql } from 'drizzle-orm';
-import { CLIENT_RATE_TIERS, PROGRAM_STAGES, QUANTITY_TIERS, RIGHTS, SUPPLIER_RATE_TIERS, TIER_LISTS, VENUE_ACCESS } from '@rolling-forecast/domain';
+import { CLIENT_RATE_TIERS, PROGRAM_STAGES, QUANTITY_TIERS, REFERENCE_LISTS, RIGHTS, SUPPLIER_RATE_TIERS, TIER_LISTS, VENUE_ACCESS } from '@rolling-forecast/domain';
 import {
   bigserial,
   boolean,
@@ -191,6 +191,11 @@ export const venues = pgTable(
   ],
 );
 
+/**
+ * Program lists: workstreams, revenue and expense categories, units, phases,
+ * disciplines and clusters. One row per value. A retired value is no longer
+ * offered for new records but stays on the records that have it.
+ */
 export const referenceItems = pgTable(
   'reference_items',
   {
@@ -199,9 +204,15 @@ export const referenceItems = pgTable(
     list: text('list').notNull(),
     value: text('value').notNull(),
     sortOrder: integer('sort_order').notNull().default(0),
+    retiredAt: timestamp('retired_at', { withTimezone: true }),
     ...audited(),
   },
-  (t) => [uniqueIndex('reference_live').on(t.programId, t.list, t.value).where(sql`${t.deletedAt} is null`)],
+  (t) => [
+    // Names are unique within a list, ignoring capitals and spaces at the ends.
+    uniqueIndex('reference_live').on(t.programId, t.list, sql`lower(btrim(${t.value}))`).where(sql`${t.deletedAt} is null`),
+    // The Subcategories list was removed; its old rows are kept, deleted, for the record.
+    check('reference_items_list_known', sql`${t.list} in (${oneOf(REFERENCE_LISTS)}) or (${t.list} = 'subcategory' and ${t.deletedAt} is not null)`),
+  ],
 );
 
 export const auditEvents = pgTable(

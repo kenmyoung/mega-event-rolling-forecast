@@ -181,6 +181,13 @@ describe('planning an import', () => {
     expect(plan.log.filter((l) => l.level === 'error').map((l) => l.type).sort()).toEqual(['cost_item', 'missing_sheet']);
     expect(plan.summary.errors).toBe(2);
   });
+
+  it('names the units and disciplines the program\'s lists do not have yet', async () => {
+    const plan = planRateCard(await allSheets(), mapping(), { ...empty(), units: new Set(['m²', 'MAN-DAY'.toLowerCase()]), disciplines: new Set(['print']) });
+    expect(plan.newListValues).toEqual({ unit: ['each'], discipline: ['Labor'] });
+    // With no lists to compare against, every value on a new item is new, each named once.
+    expect(planRateCard(await allSheets(), mapping(), empty()).newListValues).toEqual({ unit: ['m²', 'each', 'man-day'], discipline: ['Print', 'Labor'] });
+  });
 });
 
 describe('import API', () => {
@@ -264,6 +271,28 @@ describe('import API', () => {
     expect((await finance('POST', url(`/imports/${again.id}/commit`), { version: p3.version })).statusCode).toBe(200);
     const history = (await finance('GET', url(`/catalog/${(items2.get('PNL-001') as any).id}/client-rates`))).json();
     expect(history.map((h: any) => [h.lifecycle, h.rate])).toEqual([['Proposed', 52], ['Superseded', 51], ['Active', 50]]);
+  });
+
+  it('shows new units and disciplines in the preview and adds them to the lists on commit', async () => {
+    const finance = await ctx.as('finance@example.com');
+    const lists = async (list: string) => (await finance('GET', url(`/reference?list=${list}`))).json().map((r: any) => r.value);
+    const card = { rows: [['Code', 'Item', 'Unit', 'Price'], ['RIG-001', 'Truss section', 'Linear metre', 40], ['RIG-002', 'Chain hoist', 'EACH', 90], ['RIG-003', 'Shackle', 'linear metre', 5]] as Row[] };
+    const imp = (await upload('finance@example.com', await workbook({ Rigging: card }), 'rigging.xlsx')).json();
+    const m = rateCardMappingSchema.parse({
+      agreement: 'Submitted',
+      sheets: [{ file: 'rigging.xlsx', sheet: 'Rigging', headerRow: 1, columns: { code: 'A', description: 'B', unit: 'C' }, defaults: { discipline: 'Rigging' }, rates: [{ column: 'D' }] }],
+    });
+    const p = (await finance('POST', url(`/imports/${imp.id}/preview`), m)).json();
+    // "EACH" is the list's "each"; the two spellings of linear metre are one new value.
+    expect(p.newListValues).toEqual({ unit: ['Linear metre'], discipline: ['Rigging'] });
+    expect(await lists('unit')).not.toContain('Linear metre');
+
+    // Adding one of them by hand in the meantime does not make the preview stale.
+    const director = await ctx.as('director@example.com');
+    expect((await director('POST', url('/reference'), { list: 'discipline', value: 'rigging' })).statusCode).toBe(201);
+    expect((await finance('POST', url(`/imports/${imp.id}/commit`), { version: p.version })).statusCode).toBe(200);
+    expect((await lists('unit')).at(-1)).toBe('Linear metre');
+    expect((await lists('discipline')).filter((v: string) => v.toLowerCase() === 'rigging')).toEqual(['rigging']);
   });
 
   it('will not commit a preview whose load log has errors', async () => {
@@ -457,6 +486,14 @@ describe('upload templates', () => {
     const sheets = await readWorkbook(res.rawPayload, 'labor.xlsx');
     expect(sheets.map((s) => s.name)).toEqual(['Labor rates', 'Instructions', 'Lists']);
     expect(sheets[0]!.rows[4]).toEqual(['Code', 'Description', 'Unit', 'Discipline', 'Price', 'Sunday', 'Overnight']);
+    // The dropdowns offer the program's Units and Disciplines lists, in the lists' own order.
+    const list = async (name: string) => (await director('GET', url(`/reference?list=${name}`))).json().filter((r: any) => !r.retired).map((r: any) => r.value);
+    const offered = (col: number) => sheets[2]!.rows.map((r) => r[col]).filter(Boolean);
+    const units = await list('unit');
+    expect(units.length).toBeGreaterThan(0);
+    expect(offered(0).slice(1, units.length + 1)).toEqual(units);
+    const disciplines = await list('discipline');
+    expect(offered(1).slice(1, disciplines.length + 1)).toEqual(disciplines);
     expect((await download('finance@example.com', 'banana')).statusCode).toBe(400);
     expect((await download('cluster@example.com', 'unit')).statusCode).toBe(403);
   });
