@@ -14,16 +14,16 @@ const words = (field: string) => field.replace(/([a-z0-9])([A-Z])/g, '$1 $2').to
 const SYNONYMS: Record<string, string[]> = {
   poNumber: ['po', 'po number', 'po no', 'po num', 'purchase order', 'purchase order number', 'order number'],
   invoiceNumber: ['invoice', 'invoice number', 'invoice no', 'invoice num', 'inv no'],
-  reference: ['reference', 'ref', 'commitment', 'commitment reference', 'contract reference'],
+  reference: ['reference', 'ref', 'invoice', 'invoice number', 'invoice no', 'invoice reference', 'commitment reference'],
   line: ['line', 'line code', 'forecast line', 'forecast line code'],
   amount: ['amount', 'value', 'total', 'net amount', 'net value', 'po value', 'invoice amount'],
   supplier: ['supplier', 'vendor', 'supplier name', 'vendor name'],
   status: ['status', 'po status'],
-  sellValueCovered: ['sell value covered', 'sell value', 'covered sell value'],
+  sellValueCovered: ['revenue covered', 'sell value covered', 'sell value', 'covered sell value', 'covered revenue'],
+  description: ['description', 'po description', 'order description', 'item description'],
   issuedOn: ['issued on', 'issued', 'issue date', 'po date', 'order date'],
   invoicedOn: ['invoiced on', 'invoice date', 'invoiced'],
-  type: ['type', 'commitment type'],
-  date: ['date', 'commitment date'],
+  date: ['date', 'invoice date'],
   note: ['note', 'notes', 'comment', 'comments', 'memo'],
 };
 

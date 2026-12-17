@@ -2,8 +2,11 @@
 // invoices, and client invoices, which show on a line as Actual. A client's
 // approval is not entered here: it is a venue plan's sign-off, or the approval
 // recorded on a line. Files go through Imports. Editing needs commitments.manage.
+//
+// A purchase order picks its supplier from the supplier records and sits on
+// any line. A client invoice sits on a line that earns revenue.
 
-import { lineTitle, PO_STATUSES } from '@rolling-forecast/domain';
+import { lineTitle, PO_DESCRIPTION_MAX, PO_STATUSES, suggestedRevenueCovered } from '@rolling-forecast/domain';
 import { lineCategory } from '../lines-view';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate } from '@tanstack/react-router';
@@ -13,13 +16,15 @@ import { DeleteWithReason } from '../components/LineEditing';
 import { useProgram } from '../components/Shell';
 import { UnsavedNote, UnsavedScope, useDiscardGuard, useUnsavedChanges } from '../components/Unsaved';
 import { ErrorBox, Kpi, Skeletons } from '../components/ui';
-import { date, money, number } from '../format';
+import { date, money, number, pct } from '../format';
 import { commitmentTotals, filterCommitments, filterPos, poTotals } from '../commitments-view';
-import { FORECAST_KEYS, useLines } from '../queries';
+import { FORECAST_KEYS, useLines, useSuppliers } from '../queries';
 import { commitmentsRoute, type CommitmentsTab } from '../router';
 
 const PO_CHIP: Record<string, string> = { Open: 'blue', Closed: 'good', Cancelled: '' };
-const KEYS = ['purchase-orders', 'purchase-order', 'commitments', ...FORECAST_KEYS];
+const KEYS = ['purchase-orders', 'purchase-order', 'commitments', 'suppliers', ...FORECAST_KEYS];
+/** The check a line shows when its client invoices add up to more than its revenue. */
+const INVOICED_ABOVE = 'Client invoiced above revenue';
 
 function useRefresh() {
   const qc = useQueryClient();
@@ -74,7 +79,7 @@ export function CommitmentsPage() {
           </p>
         </div>
       </header>
-      <div className="tabs" role="tablist" aria-label="Commitments" style={{ maxWidth: 480 }}>
+      <div className="tabs" role="tablist" aria-label="Purchase orders and invoices" style={{ maxWidth: 480 }}>
         {(
           [
             ['pos', 'Purchase orders'],
@@ -123,7 +128,7 @@ function PurchaseOrders({ lines }: { lines: Line[] }) {
         <div className="toolbar">
           <div className="form-field" style={{ flex: '1 1 200px' }}>
             <label htmlFor={ids.q}>Search</label>
-            <input id={ids.q} value={q} onChange={(e) => setQ(e.target.value)} placeholder="PO number, supplier or line" />
+            <input id={ids.q} value={q} onChange={(e) => setQ(e.target.value)} placeholder="PO number, description, supplier or line" />
           </div>
           <div className="form-field" style={{ flex: '1 1 260px' }}>
             <label htmlFor={ids.l}>Line</label>
@@ -168,12 +173,16 @@ function PurchaseOrders({ lines }: { lines: Line[] }) {
                   return (
                     <Fragment key={p.id}>
                       <tr className={`clickable${isOpen ? ' open' : ''}`} onClick={() => void openRow.guard(() => setOpen(isOpen ? null : p.id))}>
-                        <td className="mono nowrap">
-                          <button type="button" className="link-button mono" aria-expanded={isOpen} onClick={(e) => (e.stopPropagation(), void openRow.guard(() => setOpen(isOpen ? null : p.id)))}>
+                        <td>
+                          <button type="button" className="link-button mono nowrap" aria-expanded={isOpen} onClick={(e) => (e.stopPropagation(), void openRow.guard(() => setOpen(isOpen ? null : p.id)))}>
                             {p.poNumber}
                           </button>
+                          {p.description && <span className="po-description">{p.description}</span>}
                         </td>
-                        <td>{p.supplier}</td>
+                        <td>
+                          {p.supplier || <span className="chip risk">No supplier yet</span>}
+                          {p.supplierRetired && <span className="chip"> Retired</span>}
+                        </td>
                         <td className="mono">{p.lineCode}</td>
                         <td>
                           <span className={`chip ${PO_CHIP[p.status]}`}>{p.status}</span>
@@ -206,24 +215,35 @@ function PurchaseOrders({ lines }: { lines: Line[] }) {
 
 function PoForm({ po, lines, onDone }: { po?: PurchaseOrder; lines: Line[]; onDone: () => void }) {
   const { programId, program } = useProgram();
+  const cur = program?.currency ?? 'USD';
   const refresh = useRefresh();
+  const suppliers = useSuppliers(programId);
   const [f, setF] = useState({
     poNumber: po?.poNumber ?? '',
-    supplier: po?.supplier ?? '',
+    supplierId: po?.supplierId ?? '',
+    description: po?.description ?? '',
     lineId: po?.lineId ?? '',
     status: po?.status ?? 'Open',
     amount: po ? String(po.amount) : '',
-    sellValueCovered: po ? String(po.sellValueCovered) : '0',
+    sellValueCovered: po ? String(po.sellValueCovered) : '',
     issuedOn: po?.issuedOn ?? '',
     note: po?.note ?? '',
   });
+  // A new order shows the suggested revenue covered until the person types their own figure.
+  const [coveredTyped, setCoveredTyped] = useState(!!po);
   const { dirty } = useUnsavedChanges(f);
   const amount = parseAmount(f.amount);
-  const sell = parseAmount(f.sellValueCovered || '0');
+  const line = lines.find((l) => l.id === f.lineId);
+  // An Expense line earns no revenue, so an order on one covers none and is not asked.
+  const expense = line?.model === 'Expense';
+  const margin = line?.marginUncommitted ?? 0;
+  const suggestion = line && !expense && amount !== null && amount > 0 ? suggestedRevenueCovered(amount, margin, line.revenueEac) : null;
+  const coveredText = coveredTyped ? f.sellValueCovered : suggestion === null ? '' : String(suggestion);
+  const sell = expense ? 0 : parseAmount(coveredText || '0');
   const save = useMutation({
     mutationFn: () => {
-      const body = { supplier: f.supplier.trim(), lineId: f.lineId, status: f.status, amount, sellValueCovered: sell, issuedOn: f.issuedOn || null, note: f.note.trim() };
-      return po ? api(`/programs/${programId}/purchase-orders/${po.id}`, { method: 'PATCH', body: { ...body, version: po.version } }) : api(`/programs/${programId}/purchase-orders`, { method: 'POST', body: { ...body, poNumber: f.poNumber.trim() } });
+      const body = { poNumber: f.poNumber.trim(), supplierId: f.supplierId, description: f.description.trim(), lineId: f.lineId, status: f.status, amount, sellValueCovered: sell, issuedOn: f.issuedOn || null, note: f.note.trim() };
+      return po ? api(`/programs/${programId}/purchase-orders/${po.id}`, { method: 'PATCH', body: { ...body, version: po.version } }) : api(`/programs/${programId}/purchase-orders`, { method: 'POST', body });
     },
     onSuccess: async () => {
       await refresh();
@@ -231,7 +251,9 @@ function PoForm({ po, lines, onDone }: { po?: PurchaseOrder; lines: Line[]; onDo
     },
   });
   const set = (k: keyof typeof f) => (e: { target: { value: string } }) => setF({ ...f, [k]: e.target.value });
-  const valid = (po || f.poNumber.trim()) && f.lineId && amount !== null && sell !== null;
+  const valid = f.poNumber.trim() && f.supplierId && f.lineId && amount !== null && sell !== null;
+  // Suppliers that can be picked: the ones not retired, and the one this order already has.
+  const offered = (suppliers.data ?? []).filter((x) => !x.retired || x.id === po?.supplierId);
   return (
     <form
       className="inline-form"
@@ -242,13 +264,54 @@ function PoForm({ po, lines, onDone }: { po?: PurchaseOrder; lines: Line[]; onDo
       }}
     >
       <div className="form-grid">
-        {!po && <F label="PO number">{(id) => <input id={id} value={f.poNumber} onChange={set('poNumber')} required maxLength={64} />}</F>}
-        <F label="Supplier">{(id) => <input id={id} value={f.supplier} onChange={set('supplier')} maxLength={200} />}</F>
+        <F label="PO number">{(id) => <input id={id} value={f.poNumber} onChange={set('poNumber')} required maxLength={64} />}</F>
+        <F label="Supplier">
+          {(id) => (
+            <>
+              <select id={id} value={f.supplierId} onChange={set('supplierId')} required>
+                <option value="">Choose…</option>
+                {offered.map((x) => (
+                  <option key={x.id} value={x.id}>
+                    {x.name}
+                    {x.retired ? ' (retired)' : ''}
+                  </option>
+                ))}
+              </select>
+              {suppliers.data && !offered.length && (
+                <span className="hint">
+                  No suppliers yet. Add one on{' '}
+                  <Link to="/p/$programId/rates" params={{ programId }} search={{ tab: 'supplier-list' }}>
+                    Rate cards, Suppliers
+                  </Link>
+                  .
+                </span>
+              )}
+            </>
+          )}
+        </F>
+        <F label="Description (optional)" wide>
+          {(id) => <input id={id} value={f.description} onChange={set('description')} maxLength={PO_DESCRIPTION_MAX} placeholder="What the order buys, in a few words" />}
+        </F>
         <F label="Forecast line" wide>
           {(id) => <LineSelect id={id} lines={lines} value={f.lineId} onChange={(v) => setF({ ...f, lineId: v })} />}
         </F>
         <F label={`Value (${program?.currency ?? ''})`}>{(id) => <input id={id} inputMode="decimal" value={f.amount} onChange={set('amount')} aria-invalid={f.amount !== '' && amount === null} />}</F>
-        <F label="Sell value covered">{(id) => <input id={id} inputMode="decimal" value={f.sellValueCovered} onChange={set('sellValueCovered')} />}</F>
+        {!expense && (
+          <F label={`Revenue covered (${program?.currency ?? ''})`}>
+            {(id) => (
+              <input
+                id={id}
+                inputMode="decimal"
+                value={coveredText}
+                onChange={(e) => {
+                  setCoveredTyped(true);
+                  setF({ ...f, sellValueCovered: e.target.value });
+                }}
+                aria-invalid={coveredText !== '' && sell === null}
+              />
+            )}
+          </F>
+        )}
         <F label="Status">
           {(id) => (
             <select id={id} value={f.status} onChange={set('status')}>
@@ -263,6 +326,28 @@ function PoForm({ po, lines, onDone }: { po?: PurchaseOrder; lines: Line[]; onDo
           {(id) => <input id={id} value={f.note} onChange={set('note')} maxLength={1000} />}
         </F>
       </div>
+      {expense ? (
+        <p className="hint">{line?.code} is an Expense line, which earns no revenue, so this order covers none.</p>
+      ) : (
+        <p className="hint" aria-label="Revenue covered, explained">
+          Revenue covered is the part of the line’s revenue this order’s cost pays for. The forecast stops estimating cost for that part and counts the order instead.{' '}
+          {suggestion === null ? (
+            'Pick the line and enter the value to see a suggested figure.'
+          ) : (
+            <>
+              Suggested: <strong>{money(suggestion, cur)}</strong>, the order’s value divided by one minus the line’s {pct(margin)} margin, and never more than the line’s revenue of {money(line?.revenueEac ?? 0, cur)}.{' '}
+              {coveredTyped && sell !== suggestion ? (
+                <button type="button" className="link-button" onClick={() => (setCoveredTyped(true), setF({ ...f, sellValueCovered: String(suggestion) }))}>
+                  Use the suggested figure
+                </button>
+              ) : coveredTyped ? null : (
+                'Overtype it if the order covers a different part.'
+              )}
+            </>
+          )}
+          {coveredTyped && sell === 0 && ' At zero, the order’s cost is added on top of the line’s forecast cost.'}
+        </p>
+      )}
       {save.error && <ErrorBox error={save.error} />}
       <div className="action-bar" style={{ marginTop: 12 }}>
         <button type="submit" className="btn primary small" disabled={!valid || save.isPending}>
@@ -354,6 +439,7 @@ function PoDetail({ po, lines, onClose }: { po: PurchaseOrder; lines: Line[]; on
           <p className="hint">{detail.isLoading ? 'Loading…' : 'No invoices yet.'}</p>
         )}
         {manage && po.status !== 'Cancelled' && <InvoiceForm po={po} />}
+        {manage && po.status === 'Cancelled' && <p className="hint">A cancelled order takes no more invoices.</p>}
       </div>
       <div>
         <h3 className="mini-head">Details</h3>
@@ -364,8 +450,15 @@ function PoDetail({ po, lines, onClose }: { po: PurchaseOrder; lines: Line[]; on
               {po.lineCode}
             </Link>
           </dd>
-          <dt>Sell value covered</dt>
-          <dd>{money(po.sellValueCovered, cur)}</dd>
+          <dt>Supplier</dt>
+          <dd>
+            {po.supplier || 'None yet: pick one when you edit the order'}
+            {po.supplierRetired ? ' (retired)' : ''}
+          </dd>
+          <dt>Description</dt>
+          <dd>{po.description || '–'}</dd>
+          <dt>Revenue covered</dt>
+          <dd>{lines.find((l) => l.id === po.lineId)?.model === 'Expense' ? 'None: an Expense line earns no revenue' : money(po.sellValueCovered, cur)}</dd>
           <dt>Note</dt>
           <dd>{po.note || '–'}</dd>
         </dl>
@@ -374,11 +467,12 @@ function PoDetail({ po, lines, onClose }: { po: PurchaseOrder; lines: Line[]; on
             <button type="button" className="btn small" onClick={() => setMode('edit')}>
               Edit PO
             </button>
-            <button type="button" className="btn small" onClick={() => setMode('remove')}>
+            <button type="button" className="btn small" onClick={() => setMode('remove')} disabled={invoices.length > 0 || detail.isLoading}>
               Remove PO
             </button>
           </div>
         )}
+        {manage && invoices.length > 0 && <p className="hint">An order with invoices is not removed. Cancel or close it instead, or remove its invoices first.</p>}
       </div>
     </div>
   );
@@ -444,13 +538,22 @@ function Commitments({ lines }: { lines: Line[] }) {
   if (!rows.data) return <Skeletons count={1} />;
   const totals = commitmentTotals(rows.data);
   const shown = filterCommitments(rows.data, q, lineId);
+  // A client invoice sits on a line that earns revenue.
+  const revenueLines = lines.filter((l) => l.model !== 'Expense');
+  const above = lines.filter((l) => l.check === INVOICED_ABOVE);
   return (
     <>
       <section className="grid-4" aria-label="Client invoice totals">
         <Kpi label="Invoiced to the client" value={money(totals.total, cur)} note={`${number(totals.count)} ${totals.count === 1 ? 'invoice' : 'invoices'} on ${number(totals.lines)} ${totals.lines === 1 ? 'line' : 'lines'}`} small />
+        <Kpi
+          label="Lines invoiced above their revenue"
+          value={number(above.length)}
+          note={above.length ? above.map((l) => l.code).slice(0, 6).join(', ') + (above.length > 6 ? '…' : '') : 'None'}
+          small
+        />
       </section>
       <p className="small" style={{ margin: 0 }}>
-        What the client has been invoiced shows on its line as Actual; the rest of the line stays at its tier. An invoice never changes what a line is worth.
+        What the client has been invoiced shows on its line as Actual; the rest of the line stays at its tier. An invoice never changes what a line is worth: when invoices add up to more than a line’s revenue, the line is flagged and the extra is not counted.
       </p>
       <UnsavedScope scope={edit.scope}>
       <section className="card" aria-label="Client invoices">
@@ -464,12 +567,12 @@ function Commitments({ lines }: { lines: Line[] }) {
             <LineSelect id={ids.l} lines={lines} value={lineId} onChange={setLineId} allowAll />
           </div>
           {manage && (
-            <button type="button" className="btn primary small" style={{ alignSelf: 'end' }} onClick={() => void edit.guard(() => setEditing(editing === 'new' ? null : 'new'))} disabled={!lines.length} title={lines.length ? undefined : 'Add a forecast line first'}>
+            <button type="button" className="btn primary small" style={{ alignSelf: 'end' }} onClick={() => void edit.guard(() => setEditing(editing === 'new' ? null : 'new'))} disabled={!revenueLines.length} title={revenueLines.length ? undefined : 'Add a forecast line first'}>
               {editing === 'new' ? 'Close' : 'New client invoice'}
             </button>
           )}
         </div>
-        {editing === 'new' && <CommitmentForm lines={lines} onDone={() => setEditing(null)} />}
+        {editing === 'new' && <CommitmentForm lines={revenueLines} onDone={() => setEditing(null)} />}
         {!shown.length ? (
           <p className="empty">{rows.data.length ? 'Nothing matches.' : 'No client invoices yet.'}</p>
         ) : (
@@ -490,7 +593,8 @@ function Commitments({ lines }: { lines: Line[] }) {
                   editing === c.id ? (
                     <tr key={c.id}>
                       <td colSpan={6}>
-                        <CommitmentForm commitment={c} lines={lines} onDone={() => setEditing(null)} />
+                        {/* An invoice from before the rule may sit on an Expense line: it keeps that line until it is moved. */}
+                        <CommitmentForm commitment={c} lines={lines.filter((l) => l.model !== 'Expense' || l.id === c.lineId)} onDone={() => setEditing(null)} />
                       </td>
                     </tr>
                   ) : removing?.id === c.id ? (
@@ -515,6 +619,7 @@ function Commitments({ lines }: { lines: Line[] }) {
                         <Link to="/p/$programId/lines/$lineId" params={{ programId, lineId: c.lineId }}>
                           {c.lineCode}
                         </Link>
+                        {above.some((l) => l.id === c.lineId) && <span className="chip risk"> Above the line’s revenue</span>}
                       </td>
                       <td className="num">{money(c.amount, cur)}</td>
                       <td>{c.date ? date(c.date) : ''}</td>

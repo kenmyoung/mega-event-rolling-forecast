@@ -182,6 +182,13 @@ export function LineDetailPage() {
       <>
       <MaturityCard line={line} programId={programId} currency={cur} />
 
+      {(line.clientInvoiced ?? 0) > line.revenueEac + 0.005 && (
+        <div className="callout" role="note" aria-label="Client invoiced above revenue">
+          <strong>Client invoiced above revenue.</strong> The client has been invoiced {money(line.clientInvoiced ?? 0, cur)} on this line and the line is worth {money(line.revenueEac, cur)}. The forecast counts the line’s
+          revenue, not the extra {money((line.clientInvoiced ?? 0) - line.revenueEac, cur)}. Raise the line if the client owes the difference, or check its invoices.
+        </div>
+      )}
+
       <section aria-label="Line totals" className="grid-4">
         <Kpi label="Revenue EAC" value={money(line.revenueEac, cur)} note={`Basis: ${line.revenueBasis}${line.clientInvoiced ? ` · ${money(line.clientInvoiced, cur)} invoiced` : ''}`} />
         {seesCosts ? (

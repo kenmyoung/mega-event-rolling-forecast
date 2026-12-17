@@ -2,7 +2,7 @@
 // are keyed by program and by Active / preview.
 
 import { useQuery } from '@tanstack/react-query';
-import { api, type Cockpit, type Line, type LineDetail, type Me, type Member, type RolesView, type CatalogItem, type Contingency, type Drawdown, type RiskRow, type CompareLevel, type CompareResult, type Snapshot, type MixProfile, type DayRatesView, type Program, type ReferenceItem, type Venue, type VenuePlan } from './api';
+import { api, type Supplier, type Cockpit, type Line, type LineDetail, type Me, type Member, type RolesView, type CatalogItem, type Contingency, type Drawdown, type RiskRow, type CompareLevel, type CompareResult, type Snapshot, type MixProfile, type DayRatesView, type Program, type ReferenceItem, type Venue, type VenuePlan } from './api';
 
 export const useMe = () => useQuery({ queryKey: ['me'], queryFn: () => api<Me>('/me'), retry: false });
 export const usePrograms = (enabled = true) => useQuery({ queryKey: ['programs'], queryFn: () => api<Program[]>('/programs'), enabled });
@@ -24,6 +24,8 @@ export const useVenuePlan = (programId: string, venueId: string, preview: boolea
   useQuery({ queryKey: ['venue-plan', programId, venueId, preview], queryFn: () => api<VenuePlan>(`/programs/${programId}/venues/${venueId}/plan${setParam(preview)}`), placeholderData: (prev) => prev });
 
 export const useRoles = (programId: string) => useQuery({ queryKey: ['roles', programId], queryFn: () => api<RolesView>(`/programs/${programId}/roles`) });
+/** The program's suppliers, retired ones included. Needs the right to see costs. */
+export const useSuppliers = (programId: string) => useQuery({ queryKey: ['suppliers', programId], queryFn: () => api<Supplier[]>(`/programs/${programId}/suppliers`) });
 export const useMembers = (programId: string) => useQuery({ queryKey: ['members', programId], queryFn: () => api<Member[]>(`/programs/${programId}/members`) });
 
 export const useReference = (programId: string) => useQuery({ queryKey: ['reference', programId], queryFn: () => api<ReferenceItem[]>(`/programs/${programId}/reference`), staleTime: 60_000 });

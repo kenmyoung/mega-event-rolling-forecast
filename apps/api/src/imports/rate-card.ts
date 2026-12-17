@@ -51,6 +51,7 @@ export type LogType =
   | 'excluded'
   | 'mapping'
   | 'changed'
+  | 'new_supplier'
   | 'over_invoiced';
 
 export interface LogEntry {

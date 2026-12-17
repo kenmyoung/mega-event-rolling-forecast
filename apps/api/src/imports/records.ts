@@ -1,21 +1,29 @@
 // Plans a tabular import of purchase orders, supplier invoices or client
-// commitments from a finance-system export (CMT-03, INT-02), of cost rows on
+// invoices from a finance-system export (CMT-03, INT-02), of cost rows on
 // expense lines, or of people's one-time team costs (overrides and amounts
 // paid). The column
 // layout comes from a mapping, so a new export format needs a new mapping,
 // not new code.
 //
 // Rows are matched to existing records by their number (PO number, invoice
-// number within its PO, commitment reference; a cost row by its line and
-// description; a one-time cost by its person and rule): new numbers are created,
-// changed ones are updated, identical ones are left alone. Records missing
-// from the file are not touched; an export does not have to be complete.
+// number within its PO, client invoice reference, each compared ignoring
+// capitals and end spaces; a cost row by its line and description; a one-time
+// cost by its person and rule): new numbers are created, changed ones are
+// updated, identical ones are left alone. Records missing from the file are
+// not touched; an export does not have to be complete.
+//
+// A purchase order names its supplier as Suppliers spells it. A name Suppliers
+// lack is listed in the preview and added with the load when the person may
+// maintain the catalog; otherwise its rows are held back. The import kind for
+// client invoices keeps the key it had (client_commitments), so layouts saved
+// under it keep working, and a saved "type" column is ignored.
 
 import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
-import { COMMITMENT_TYPES, EXPENSE_BASES, PO_STATUSES, type RecordImportMapping } from '@rolling-forecast/domain';
+import { EXPENSE_BASES, numberKey, PO_DESCRIPTION_MAX, PO_STATUSES, type RecordImportMapping } from '@rolling-forecast/domain';
 import type { Db } from '../db/client.js';
 import { clientCommitments, expenseRows, forecastLines, purchaseOrders, referenceItems, supplierInvoices, teamOneTimeEntries, teamOneTimeRules, teamPeople } from '../db/schema.js';
 import { readCostRows } from '../forecast/line-records.js';
+import { supplierRefs, suppliersByName, type SupplierRef } from '../forecast/order-records.js';
 import type { LogEntry } from './rate-card.js';
 import { columnIndex, type Cell, type Sheet } from './workbook.js';
 
@@ -23,8 +31,10 @@ type Kind = RecordImportMapping['kind'];
 type Value = string | number | null;
 
 interface FieldSpec {
-  type: 'text' | 'amount' | 'date' | 'month' | 'line' | 'expenseLine' | 'po' | 'person' | 'rule' | 'choice' | 'unit';
+  type: 'text' | 'amount' | 'date' | 'month' | 'line' | 'expenseLine' | 'po' | 'person' | 'rule' | 'choice' | 'unit' | 'supplier';
   required?: boolean;
+  /** The longest a text may be. */
+  max?: number;
   choices?: readonly string[];
   /** Becomes this field's default when the mapping gives no column or default. */
   fallback?: Value;
@@ -36,7 +46,9 @@ export const RECORD_FIELDS: Record<Kind, Record<string, FieldSpec>> = {
     poNumber: { type: 'text', required: true },
     line: { type: 'line', required: true },
     amount: { type: 'amount', required: true },
-    supplier: { type: 'text', fallback: '' },
+    /** A new order needs one; a row for an order the program has can leave it empty. */
+    supplier: { type: 'supplier', fallback: '' },
+    description: { type: 'text', fallback: '', max: PO_DESCRIPTION_MAX },
     status: { type: 'choice', choices: PO_STATUSES, fallback: 'Open' },
     sellValueCovered: { type: 'amount', fallback: 0 },
     issuedOn: { type: 'date', fallback: null },
@@ -52,8 +64,6 @@ export const RECORD_FIELDS: Record<Kind, Record<string, FieldSpec>> = {
   client_commitments: {
     reference: { type: 'text', required: true },
     line: { type: 'line', required: true },
-    // The only client record is an invoice, so a file need not say so.
-    type: { type: 'choice', choices: COMMITMENT_TYPES, fallback: 'Invoice' },
     amount: { type: 'amount', required: true },
     date: { type: 'date', fallback: null },
     note: { type: 'text', fallback: '' },
@@ -87,10 +97,16 @@ export interface CurrentRecords {
   lines: Map<string, string>;
   /** Existing records by key, with their comparable fields. */
   existing: Map<string, { id: string; version: number; fields: Record<string, Value> }>;
-  /** PO number → { id, amount, status, invoiced } (invoices only). */
-  pos: Map<string, { id: string; amount: number; status: string; invoiced: number }>;
-  /** Expense line codes (cost rows only). */
+  /** PO number key → the order as stored (invoices only). */
+  pos: Map<string, { id: string; poNumber: string; amount: number; status: string; invoiced: number; supplierId: string | null }>;
+  /** Supplier id and invoice number key → the PO number that invoice is on (invoices only). */
+  invoiceOwners?: Map<string, string>;
+  /** Expense line codes (cost rows and client invoices). */
   expenseLines?: Set<string>;
+  /** Supplier name key → the supplier (purchase orders only). */
+  suppliers?: Map<string, SupplierRef>;
+  /** Whether the person loading may add suppliers (purchase orders only). */
+  maySuppliers?: boolean;
   /** Unit name (lower case) → the Units list value (cost rows only). */
   units?: Map<string, { id: string; value: string }>;
   /** Person name (lower case) → { id, name }, or null when two people share the name (one-time costs only). */
@@ -115,6 +131,8 @@ export interface PlannedRecord {
 export interface RecordPlan {
   kind: Kind;
   records: PlannedRecord[];
+  /** Suppliers the file names that Suppliers lack, as first spelled: the load adds them. */
+  newSuppliers?: string[];
   log: LogEntry[];
   summary: { rowsRead: number; created: number; updated: number; unchanged: number; skipped: number; warnings: number; errors: number; total: number };
 }
@@ -128,6 +146,13 @@ const recordKey = (kind: Kind, f: Record<string, Value>) =>
       : kind === 'one_time_costs'
         ? `${f.person}|${f.rule}`
         : String(f[keyField(kind)]);
+/** The key a row is matched by: the numbers people type are compared ignoring capitals and end spaces. */
+const matchKey = (kind: Kind, f: Record<string, Value>) =>
+  kind === 'supplier_invoices'
+    ? `${numberKey(String(f.poNumber))}|${numberKey(String(f.invoiceNumber))}`
+    : kind === 'purchase_orders' || kind === 'client_commitments'
+      ? numberKey(String(f[keyField(kind)]))
+      : recordKey(kind, f);
 const recordLabel = (kind: Kind, f: Record<string, Value>, key: string) =>
   kind === 'supplier_invoices' ? `${f.invoiceNumber} on ${f.poNumber}` : kind === 'expense_rows' ? `${f.line}: ${f.description}` : kind === 'one_time_costs' ? `${f.person}: ${f.rule}` : key;
 /** What a record is worth, for the import's total. */
@@ -158,9 +183,13 @@ export function parseDate(v: Cell): string | null | undefined {
   return undefined;
 }
 
-export function planRecords(sheets: Sheet[], mapping: RecordImportMapping, current: CurrentRecords): RecordPlan {
-  const { kind } = mapping;
+export function planRecords(sheets: Sheet[], given: RecordImportMapping, current: CurrentRecords): RecordPlan {
+  const { kind } = given;
+  // A client invoice has no type any more. A layout saved when it had one still loads: the column is ignored.
+  const without = <T>(o: Record<string, T>) => Object.fromEntries(Object.entries(o).filter(([f]) => f !== 'type'));
+  const mapping = kind === 'client_commitments' ? { ...given, columns: without(given.columns), defaults: without(given.defaults) } : given;
   const specs = RECORD_FIELDS[kind];
+  const newSuppliers = new Map<string, string>();
   const log: LogEntry[] = [];
   const records: PlannedRecord[] = [];
   let rowsRead = 0;
@@ -178,6 +207,7 @@ export function planRecords(sheets: Sheet[], mapping: RecordImportMapping, curre
   if (!sheet || log.some((l) => l.level === 'error')) return finish();
 
   const seen = new Map<string, number>();
+  const fileInvoiceOwners = new Map<string, string>();
   const invoicedInFile = new Map<string, number>();
   const firstRow = new Map<string, number>();
   for (let i = mapping.headerRow; i < sheet.rows.length; i++) {
@@ -207,7 +237,12 @@ export function planRecords(sheets: Sheet[], mapping: RecordImportMapping, curre
       const text = String(v).trim();
       switch (spec.type) {
         case 'text':
-          fields[field] = text;
+          if (spec.max && text.length > spec.max) { err(rowNo, key0, `${key0}: '${field}' is longer than ${spec.max} characters`); bad = true; }
+          else fields[field] = text;
+          break;
+        case 'supplier':
+          // As Suppliers spells it; a name they lack is kept as typed and settled below.
+          fields[field] = current.suppliers?.get(numberKey(text))?.name ?? text;
           break;
         case 'amount': {
           const n = parseAmount(v);
@@ -264,30 +299,77 @@ export function planRecords(sheets: Sheet[], mapping: RecordImportMapping, curre
           if (!current.lines.has(text)) { err(rowNo, key0, `${key0}: forecast line ${text} does not exist`, 'unknown_item'); bad = true; }
           else fields[field] = text;
           break;
-        case 'po':
-          if (!current.pos.has(text)) { err(rowNo, key0, `${key0}: purchase order ${text} does not exist`, 'unknown_item'); bad = true; }
-          else fields[field] = text;
+        case 'po': {
+          const po = current.pos.get(numberKey(text));
+          if (!po) { err(rowNo, key0, `${key0}: purchase order ${text} does not exist`, 'unknown_item'); bad = true; }
+          else fields[field] = po.poNumber;
           break;
+        }
       }
     }
     if (bad) { skipped++; continue; }
+    const match = matchKey(kind, fields);
+    const existing = current.existing.get(match);
+    // A number the program has keeps the spelling it is stored with.
+    if (existing && (kind === 'purchase_orders' || kind === 'supplier_invoices' || kind === 'client_commitments')) fields[keyField(kind)] = existing.fields[keyField(kind)] ?? null;
     const key = recordKey(kind, fields);
     const label = recordLabel(kind, fields, key);
-    if (seen.has(key)) {
-      err(rowNo, key, `${label} appears twice in the file (rows ${seen.get(key)} and ${rowNo})`, 'duplicate_code');
+    if (seen.has(match)) {
+      err(rowNo, key, `${label} appears twice in the file (rows ${seen.get(match)} and ${rowNo})`, 'duplicate_code');
       skipped++;
       continue;
     }
-    seen.set(key, rowNo);
+    seen.set(match, rowNo);
+
+    if (kind === 'client_commitments' && current.expenseLines?.has(String(fields.line)) && existing?.fields.line !== fields.line) {
+      // A client invoice sits on a line that earns revenue. One already on an Expense line stays until it is moved.
+      err(rowNo, key, `${label}: ${fields.line} is an Expense line, which earns no revenue. Use a Rate card or Fixed line.`);
+      skipped++;
+      continue;
+    }
+
+    if (kind === 'purchase_orders') {
+      const name = String(fields.supplier ?? '');
+      const known = current.suppliers?.get(numberKey(name));
+      if (!name) {
+        // An empty supplier never clears the one an order has.
+        if (!existing) { err(rowNo, key, `${label}: a new purchase order needs a supplier`); skipped++; continue; }
+        fields.supplier = existing.fields.supplier ?? '';
+      } else if (known?.retired && existing?.fields.supplier !== known.name) {
+        err(rowNo, key, `${label}: ${known.name} is retired. Restore it on Suppliers to use it on a purchase order.`);
+        skipped++;
+        continue;
+      } else if (!known) {
+        if (!current.maySuppliers) {
+          warn(rowNo, key, `${label}: ${name} is not in Suppliers, and adding a supplier needs the right to maintain the catalog. This row is held back.`, 'unknown_item');
+          skipped++;
+          continue;
+        }
+        // The first spelling in the file is the one added.
+        const first = newSuppliers.get(numberKey(name)) ?? name;
+        newSuppliers.set(numberKey(name), first);
+        fields.supplier = first;
+      }
+    }
 
     if (kind === 'supplier_invoices') {
-      const po = current.pos.get(String(fields.poNumber))!;
+      const po = current.pos.get(numberKey(String(fields.poNumber)))!;
+      // One supplier's invoice number is entered once, whichever of its orders it is on.
+      if (po.supplierId) {
+        const owner = `${po.supplierId}|${numberKey(String(fields.invoiceNumber))}`;
+        const other = [current.invoiceOwners?.get(owner), fileInvoiceOwners.get(owner)].find((n) => n !== undefined && numberKey(n) !== numberKey(po.poNumber));
+        if (other) {
+          err(rowNo, key, `${label}: this invoice number is already on ${other}, another order for the same supplier`, 'duplicate_code');
+          skipped++;
+          continue;
+        }
+        fileInvoiceOwners.set(owner, po.poNumber);
+      }
       if (po.status === 'Cancelled') warn(rowNo, key, `${label}: the purchase order is cancelled`);
       invoicedInFile.set(String(fields.poNumber), (invoicedInFile.get(String(fields.poNumber)) ?? 0) + Number(fields.amount));
       if (!firstRow.has(String(fields.poNumber))) firstRow.set(String(fields.poNumber), rowNo);
     }
 
-    const existing = current.existing.get(key);
     if (!existing) {
       records.push({ key, action: 'create', id: null, version: null, fields, changed: [], before: {}, row: rowNo });
       continue;
@@ -307,14 +389,15 @@ export function planRecords(sheets: Sheet[], mapping: RecordImportMapping, curre
   // Invoiced beyond the PO's value, counting invoices already stored but not in this file.
   if (kind === 'supplier_invoices') {
     for (const [poNumber, inFile] of invoicedInFile) {
-      const po = current.pos.get(poNumber)!;
+      const po = current.pos.get(numberKey(poNumber))!;
       const storedNotInFile = [...current.existing.entries()]
-        .filter(([k]) => k.startsWith(`${poNumber}|`) && !seen.has(k))
+        .filter(([k]) => k.startsWith(`${numberKey(poNumber)}|`) && !seen.has(k))
         .reduce((s, [, e]) => s + Number(e.fields.amount), 0);
       const total = inFile + storedNotInFile;
       if (total > po.amount) warn(firstRow.get(poNumber)!, poNumber, `${poNumber} is invoiced ${fmt(total)} against a PO value of ${fmt(po.amount)}`, 'over_invoiced');
     }
   }
+  for (const name of newSuppliers.values()) log.push({ level: 'info', type: 'new_supplier', sheet: mapping.sheet, row: null, code: name, message: `${name} is not in Suppliers. Loading adds it as a supplier.` });
   return finish();
 
   function finish(): RecordPlan {
@@ -323,6 +406,7 @@ export function planRecords(sheets: Sheet[], mapping: RecordImportMapping, curre
     return {
       kind,
       records,
+      ...(kind === 'purchase_orders' ? { newSuppliers: [...newSuppliers.values()] } : {}),
       log,
       summary: {
         rowsRead, created, updated, unchanged, skipped,
@@ -338,7 +422,7 @@ export function planRecords(sheets: Sheet[], mapping: RecordImportMapping, curre
 
 const num = (v: string | null) => Number(v ?? 0);
 
-export async function currentRecords(db: Db, programId: string, kind: Kind): Promise<CurrentRecords> {
+export async function currentRecords(db: Db, programId: string, kind: Kind, o: { maySuppliers?: boolean } = {}): Promise<CurrentRecords> {
   const lineRows = await db.select({ id: forecastLines.id, code: forecastLines.code }).from(forecastLines).where(and(eq(forecastLines.programId, programId), isNull(forecastLines.deletedAt)));
   const lines = new Map(lineRows.map((l) => [l.code, l.id]));
   const codeOf = new Map(lineRows.map((l) => [l.id, l.code]));
@@ -381,31 +465,44 @@ export async function currentRecords(db: Db, programId: string, kind: Kind): Pro
     return { lines, existing, pos, people, rules };
   }
   if (kind === 'client_commitments') {
-    const rows = await db.select().from(clientCommitments).where(and(eq(clientCommitments.programId, programId), isNull(clientCommitments.deletedAt)));
+    const [rows, expense] = await Promise.all([
+      db.select().from(clientCommitments).where(and(eq(clientCommitments.programId, programId), isNull(clientCommitments.deletedAt))),
+      db.select({ code: forecastLines.code }).from(forecastLines).where(and(eq(forecastLines.programId, programId), eq(forecastLines.model, 'Expense'), isNull(forecastLines.deletedAt))),
+    ]);
     for (const c of rows) {
-      existing.set(c.reference, { id: c.id, version: c.version, fields: { reference: c.reference, line: codeOf.get(c.lineId) ?? '', type: c.type, amount: num(c.amount), date: c.date, note: c.note } });
+      existing.set(numberKey(c.reference), { id: c.id, version: c.version, fields: { reference: c.reference, line: codeOf.get(c.lineId) ?? '', amount: num(c.amount), date: c.date, note: c.note } });
     }
+    return { lines, existing, pos, expenseLines: new Set(expense.map((l) => l.code)) };
   } else {
     const poRows = await db.select().from(purchaseOrders).where(and(eq(purchaseOrders.programId, programId), isNull(purchaseOrders.deletedAt)));
     if (kind === 'purchase_orders') {
+      const supplierOf = await supplierRefs(db, programId);
       for (const p of poRows) {
-        existing.set(p.poNumber, {
+        existing.set(numberKey(p.poNumber), {
           id: p.id, version: p.version,
-          fields: { poNumber: p.poNumber, line: codeOf.get(p.lineId) ?? '', amount: num(p.amount), supplier: p.supplier, status: p.status, sellValueCovered: num(p.sellValueCovered), issuedOn: p.issuedOn, note: p.note },
+          fields: {
+            poNumber: p.poNumber, line: codeOf.get(p.lineId) ?? '', amount: num(p.amount), supplier: (p.supplierId && supplierOf.get(p.supplierId)?.name) || '', description: p.description,
+            status: p.status, sellValueCovered: num(p.sellValueCovered), issuedOn: p.issuedOn, note: p.note,
+          },
         });
       }
+      return { lines, existing, pos, suppliers: new Map([...supplierOf.values()].map((x) => [numberKey(x.name), x])), maySuppliers: !!o.maySuppliers };
     } else {
       const invoices = poRows.length
         ? await db.select().from(supplierInvoices).where(and(inArray(supplierInvoices.purchaseOrderId, poRows.map((p) => p.id)), isNull(supplierInvoices.deletedAt)))
         : [];
-      const numberOf = new Map(poRows.map((p) => [p.id, p.poNumber]));
+      const orderOf = new Map(poRows.map((p) => [p.id, p]));
       const invoiced = new Map<string, number>();
+      const invoiceOwners = new Map<string, string>();
       for (const i of invoices) {
-        const poNumber = numberOf.get(i.purchaseOrderId)!;
+        const order = orderOf.get(i.purchaseOrderId)!;
+        const poNumber = order.poNumber;
         invoiced.set(poNumber, (invoiced.get(poNumber) ?? 0) + num(i.amount));
-        existing.set(`${poNumber}|${i.invoiceNumber}`, { id: i.id, version: i.version, fields: { invoiceNumber: i.invoiceNumber, poNumber, amount: num(i.amount), invoicedOn: i.invoicedOn, note: i.note } });
+        if (order.supplierId) invoiceOwners.set(`${order.supplierId}|${numberKey(i.invoiceNumber)}`, poNumber);
+        existing.set(`${numberKey(poNumber)}|${numberKey(i.invoiceNumber)}`, { id: i.id, version: i.version, fields: { invoiceNumber: i.invoiceNumber, poNumber, amount: num(i.amount), invoicedOn: i.invoicedOn, note: i.note } });
       }
-      for (const p of poRows) pos.set(p.poNumber, { id: p.id, amount: num(p.amount), status: p.status, invoiced: invoiced.get(p.poNumber) ?? 0 });
+      for (const p of poRows) pos.set(numberKey(p.poNumber), { id: p.id, poNumber: p.poNumber, amount: num(p.amount), status: p.status, invoiced: invoiced.get(p.poNumber) ?? 0, supplierId: p.supplierId });
+      return { lines, existing, pos, invoiceOwners };
     }
   }
   return { lines, existing, pos };
@@ -419,11 +516,11 @@ function columnsFor(kind: Kind, f: Record<string, Value>, current: CurrentRecord
   const s = (v: Value | undefined) => (v === null || v === undefined ? '' : String(v));
   const map: Record<string, [string, (v: Value) => unknown]> =
     kind === 'purchase_orders'
-      ? { poNumber: ['poNumber', s], line: ['lineId', (v) => current.lines.get(s(v))], amount: ['amount', s], supplier: ['supplier', s], status: ['status', s], sellValueCovered: ['sellValueCovered', s], issuedOn: ['issuedOn', (v) => v], note: ['note', s] }
+      ? { poNumber: ['poNumber', s], line: ['lineId', (v) => current.lines.get(s(v))], amount: ['amount', s], supplier: ['supplierId', (v) => current.suppliers?.get(numberKey(s(v)))?.id ?? null], description: ['description', s], status: ['status', s], sellValueCovered: ['sellValueCovered', s], issuedOn: ['issuedOn', (v) => v], note: ['note', s] }
       : kind === 'supplier_invoices'
-        ? { poNumber: ['purchaseOrderId', (v) => current.pos.get(s(v))!.id], invoiceNumber: ['invoiceNumber', s], amount: ['amount', s], invoicedOn: ['invoicedOn', (v) => v], note: ['note', s] }
+        ? { poNumber: ['purchaseOrderId', (v) => current.pos.get(numberKey(s(v)))!.id], invoiceNumber: ['invoiceNumber', s], amount: ['amount', s], invoicedOn: ['invoicedOn', (v) => v], note: ['note', s] }
         : kind === 'client_commitments'
-          ? { reference: ['reference', s], line: ['lineId', (v) => current.lines.get(s(v))], type: ['type', s], amount: ['amount', s], date: ['date', (v) => v], note: ['note', s] }
+          ? { reference: ['reference', s], line: ['lineId', (v) => current.lines.get(s(v))], amount: ['amount', s], date: ['date', (v) => v], note: ['note', s] }
           : kind === 'expense_rows'
             ? { line: ['lineId', (v) => current.lines.get(s(v))], description: ['description', s], quantity: ['quantity', s], unit: ['unitId', (v) => current.units?.get(s(v).trim().toLowerCase())?.id ?? null], unitCost: ['unitCost', s], basis: ['basis', s], month: ['month', (v) => v], note: ['note', s] }
             : {
@@ -450,6 +547,13 @@ export async function applyRecordPlan(tx: Db, o: { programId: string; actorId: s
   const table = TABLES[plan.kind];
   const created: string[] = [];
   const updated: string[] = [];
+  // Suppliers the file names that the program lacked join Suppliers first, each with its own entry in the audit trail.
+  if (plan.kind === 'purchase_orders' && plan.newSuppliers?.length) {
+    if (!current.maySuppliers) throw new Error('Adding suppliers needs the right to maintain the catalog');
+    const ids = await suppliersByName(tx, programId, actorId, plan.newSuppliers);
+    const all = await supplierRefs(tx, programId);
+    current.suppliers = new Map([...ids].flatMap(([k, id]) => (all.has(id) ? [[k, all.get(id)!] as const] : [])));
+  }
   for (const r of plan.records) {
     const values = columnsFor(plan.kind, r.fields, current);
     if (r.action === 'create') {
@@ -466,5 +570,5 @@ export async function applyRecordPlan(tx: Db, o: { programId: string; actorId: s
       updated.push(row.id);
     }
   }
-  return { entity: ENTITY[plan.kind], created, updated };
+  return { entity: ENTITY[plan.kind], created, updated, ...(plan.newSuppliers?.length ? { suppliersAdded: plan.newSuppliers } : {}) };
 }

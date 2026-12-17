@@ -363,6 +363,8 @@ tr.decide-row td { background: #fff8ef; }
 .tabs .count { font-size: 12px; color: var(--muted); margin-left: 4px; font-variant-numeric: tabular-nums; }
 .tabs .count.risk { color: var(--risk-ink); font-weight: 600; }
 .risk-text { color: var(--risk-ink); }
+/* A purchase order's short description, under its number. */
+.po-description { display: block; font-size: 12px; color: var(--muted); max-width: 320px; }
 .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
 .col-letter { display: inline-block; min-width: 20px; padding: 0 4px; border-radius: 4px; background: #ececE7; color: var(--ink-3); font-size: 11px; font-weight: 600; text-align: center; }
 .map-table th[scope='row'] { font-weight: 500; white-space: nowrap; }

@@ -923,7 +923,7 @@ function Suppliers() {
     <section className="card" aria-label="Suppliers">
       <div className="card-head">
         <h2>Suppliers</h2>
-        <span className="hint">Who the program buys from. Quotes on the Supplier rates tab pick from this list.</span>
+        <span className="hint">Who the program buys from. Supplier quotes and purchase orders pick from this list.</span>
       </div>
       <div className="toolbar">
         <div className="form-field" style={{ flex: '1 1 220px' }}>
@@ -954,6 +954,7 @@ function Suppliers() {
                 <th>Description</th>
                 <th>Address</th>
                 <th className="num">Quotes</th>
+                <th className="num">Purchase orders</th>
                 <th>Status</th>
                 {manage && <th />}
               </tr>
@@ -966,6 +967,7 @@ function Suppliers() {
                     <td>{s.description}</td>
                     <td style={{ whiteSpace: 'pre-line' }}>{s.address}</td>
                     <td className="num">{number(s.quotes)}</td>
+                    <td className="num">{number(s.orders)}</td>
                     <td>
                       <span className={`chip ${s.retired ? '' : 'good'}`}>{s.retired ? 'Retired' : 'Active'}</span>
                     </td>
@@ -977,7 +979,7 @@ function Suppliers() {
                         <button type="button" className="link-button" aria-label={`${s.retired ? 'Restore' : 'Retire'} ${s.name}`} disabled={retire.isPending} onClick={() => retire.mutate(s)}>
                           {s.retired ? 'Restore' : 'Retire'}
                         </button>{' '}
-                        {s.quotes === 0 && (
+                        {s.quotes === 0 && s.orders === 0 && (
                           <button type="button" className="link-button" aria-label={`Delete ${s.name}`} onClick={() => void form.guard(() => (setOpen(null), setRemoving(removing === s.id ? null : s.id)))}>
                             Delete
                           </button>
@@ -987,7 +989,7 @@ function Suppliers() {
                   </tr>
                   {open === s.id && (
                     <tr className="detail-row">
-                      <td colSpan={6}>
+                      <td colSpan={7}>
                         <UnsavedScope scope={form.scope}>
                           <SupplierForm supplier={s} all={suppliers.data} onDone={() => setOpen(null)} />
                         </UnsavedScope>
@@ -996,7 +998,7 @@ function Suppliers() {
                   )}
                   {removing === s.id && (
                     <tr className="detail-row">
-                      <td colSpan={6}>
+                      <td colSpan={7}>
                         <DeleteWithReason
                           what={`supplier ${s.name}`}
                           path={`/programs/${programId}/suppliers/${s.id}`}
@@ -1017,7 +1019,7 @@ function Suppliers() {
         </div>
       )}
       <p className="hint" style={{ marginTop: 12 }}>
-        A supplier with quotes cannot be deleted. Retiring it stops it being offered for new quotes and keeps the quotes it has.
+        A supplier with quotes or purchase orders cannot be deleted. Retiring it stops it being offered for new quotes and new orders, and keeps the ones it has.
       </p>
     </section>
   );

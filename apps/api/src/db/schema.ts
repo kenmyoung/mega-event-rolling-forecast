@@ -3,7 +3,7 @@
 // columns with a reason (NFR-04). Every write is recorded in audit_events (NFR-03).
 
 import { sql } from 'drizzle-orm';
-import { ASSUMPTION_PURPOSES, ASSUMPTION_STATUSES, CLIENT_RATE_TIERS, COMMERCIAL_MODELS, ITEM_SIDES, PRICING_MODELS, PLAN_STATUSES, PROGRAM_STAGES, PURPOSE_VALUE_TYPE, LINE_TIERS, QUANTITY_TIERS, RATE_LIFECYCLES, REFERENCE_LISTS, RETIRED_TIER_LISTS, REVISION_STATES, RIGHTS, SUPPLIER_RATE_STATUSES, SUPPLIER_RATE_TIERS, TIER_LISTS, VALUE_TYPES, VENUE_ACCESS } from '@rolling-forecast/domain';
+import { ASSUMPTION_PURPOSES, ASSUMPTION_STATUSES, CLIENT_RATE_TIERS, COMMERCIAL_MODELS, DRAWDOWN_STATUSES, PO_STATUSES, RISK_STATUSES, ITEM_SIDES, PRICING_MODELS, PLAN_STATUSES, PROGRAM_STAGES, PURPOSE_VALUE_TYPE, LINE_TIERS, QUANTITY_TIERS, RATE_LIFECYCLES, REFERENCE_LISTS, RETIRED_TIER_LISTS, REVISION_STATES, RIGHTS, SUPPLIER_RATE_STATUSES, SUPPLIER_RATE_TIERS, TIER_LISTS, VALUE_TYPES, VENUE_ACCESS } from '@rolling-forecast/domain';
 import {
   type AnyPgColumn,
   bigserial,
@@ -773,7 +773,7 @@ export const expenseRows = pgTable(
 
 // ---- Commitments, purchase orders and invoices (CMT-01 to CMT-04) ----
 
-/** Client-side commitments against a line: budgets, fixed contracts, change orders, invoices. */
+/** Client invoices against a line that earns revenue. The table keeps the name it had when it also held budgets, contracts and change orders. */
 export const clientCommitments = pgTable(
   'client_commitments',
   {
@@ -788,7 +788,8 @@ export const clientCommitments = pgTable(
     ...audited(),
   },
   (t) => [
-    uniqueIndex('client_commitments_ref_live').on(t.programId, t.reference).where(sql`${t.deletedAt} is null`),
+    // References are unique ignoring capitals and spaces at the ends.
+    uniqueIndex('client_commitments_ref_live').on(t.programId, sql`lower(btrim(${t.reference}))`).where(sql`${t.deletedAt} is null`),
     index('client_commitments_line').on(t.lineId),
     // The only client record is an invoice. Budgets, contracts and change orders from before are kept as removed rows.
     check('client_commitments_invoice_only', sql`${t.type} = 'Invoice' or ${t.deletedAt} is not null`),
@@ -800,24 +801,38 @@ export const purchaseOrders = pgTable(
   {
     id: uuid('id').primaryKey().defaultRandom(),
     programId: uuid('program_id').notNull().references(() => programs.id),
+    /** The finance system's number, typed. It can be corrected. */
     poNumber: text('po_number').notNull(),
+    /** What was typed before orders linked to a supplier record. Read by nothing. */
     supplier: text('supplier').notNull().default(''),
+    /** The supplier record. Every order entered or edited has one; only an order from before the link that named no supplier has none. */
+    supplierId: uuid('supplier_id').references(() => suppliers.id),
+    /** What the order buys, in a few words. */
+    description: text('description').notNull().default(''),
     lineId: uuid('line_id').notNull().references(() => forecastLines.id),
-    status: text('status').notNull(), // Open | Closed | Cancelled
+    /** Open, Closed or Cancelled: a system list. */
+    status: text('status').notNull(),
     amount: numeric('amount').notNull(),
-    /** Client sell value this PO's cost covers on the line. */
+    /** Revenue covered: the part of the line's revenue this order's cost pays for. */
     sellValueCovered: numeric('sell_value_covered').notNull().default('0'),
     issuedOn: date('issued_on'),
     note: text('note').notNull().default(''),
     ...audited(),
   },
   (t) => [
-    uniqueIndex('purchase_orders_number_live').on(t.programId, t.poNumber).where(sql`${t.deletedAt} is null`),
+    // PO numbers are unique ignoring capitals and spaces at the ends.
+    uniqueIndex('purchase_orders_number_live').on(t.programId, sql`lower(btrim(${t.poNumber}))`).where(sql`${t.deletedAt} is null`),
     index('purchase_orders_line').on(t.lineId),
+    index('purchase_orders_supplier').on(t.supplierId),
+    check('purchase_orders_status_listed', sql`${t.status} in (${oneOf(PO_STATUSES)})`),
   ],
 );
 
-/** Supplier invoices against a PO; a PO's invoiced total is their sum. */
+/**
+ * Supplier invoices against a PO; a PO's invoiced total is their sum. A
+ * number is unique within its supplier, across that supplier's orders: the
+ * routes and the import check that, and the index below holds it within one order.
+ */
 export const supplierInvoices = pgTable(
   'supplier_invoices',
   {
@@ -831,7 +846,7 @@ export const supplierInvoices = pgTable(
     ...audited(),
   },
   (t) => [
-    uniqueIndex('supplier_invoices_number_live').on(t.purchaseOrderId, t.invoiceNumber).where(sql`${t.deletedAt} is null`),
+    uniqueIndex('supplier_invoices_number_live').on(t.purchaseOrderId, sql`lower(btrim(${t.invoiceNumber}))`).where(sql`${t.deletedAt} is null`),
     index('supplier_invoices_po').on(t.purchaseOrderId),
   ],
 );
@@ -870,21 +885,29 @@ export const risks = pgTable(
   {
     id: uuid('id').primaryKey().defaultRandom(),
     programId: uuid('program_id').notNull().references(() => programs.id),
+    /** Given by the app (R-001 and up) and never changed; risks from before keep the codes they were typed with. */
     code: text('code').notNull(),
     title: text('title').notNull(),
-    /** Open | Occurred | Closed. Only Open risks count towards exposure. */
+    /** Open, Occurred or Closed: a system list. Only Open risks count towards exposure. */
     status: text('status').notNull().default('Open'),
     probability: numeric('probability', { precision: 9, scale: 6 }).notNull(),
     minImpact: numeric('min_impact', { precision: 18, scale: 2 }).notNull(),
     likelyImpact: numeric('likely_impact', { precision: 18, scale: 2 }).notNull(),
     maxImpact: numeric('max_impact', { precision: 18, scale: 2 }).notNull(),
+    /** What was typed before the owner was a link. Read by nothing. */
     owner: text('owner').notNull().default(''),
+    /** A person on the program's team; null = nobody. */
+    ownerId: uuid('owner_id').references(() => users.id),
     lineId: uuid('line_id').references(() => forecastLines.id),
     trigger: text('trigger').notNull().default(''),
     response: text('response').notNull().default(''),
     ...audited(),
   },
-  (t) => [uniqueIndex('risks_code_live').on(t.programId, t.code).where(sql`${t.deletedAt} is null`), index('risks_program').on(t.programId)],
+  (t) => [
+    uniqueIndex('risks_code_live').on(t.programId, t.code).where(sql`${t.deletedAt} is null`),
+    index('risks_program').on(t.programId),
+    check('risks_status_listed', sql`${t.status} in (${oneOf(RISK_STATUSES)})`),
+  ],
 );
 
 /**
@@ -896,19 +919,26 @@ export const contingencyDrawdowns = pgTable(
   {
     id: uuid('id').primaryKey().defaultRandom(),
     programId: uuid('program_id').notNull().references(() => programs.id),
+    /** Given by the app (D-001 and up) and never changed, so an approval can be referred to by number. */
+    number: text('number').notNull(),
     riskId: uuid('risk_id').notNull().references(() => risks.id),
     lineId: uuid('line_id').notNull().references(() => forecastLines.id),
     amount: numeric('amount', { precision: 18, scale: 2 }).notNull(),
     date: date('date').notNull(),
     note: text('note').notNull().default(''),
-    /** Pending | Approved | Rejected */
+    /** Pending, Approved or Rejected: a system list. */
     status: text('status').notNull(),
     decidedBy: uuid('decided_by').references(() => users.id),
     decidedAt: timestamp('decided_at', { withTimezone: true }),
     decisionNote: text('decision_note').notNull().default(''),
     ...audited(),
   },
-  (t) => [index('drawdowns_program').on(t.programId), index('drawdowns_risk').on(t.riskId)],
+  (t) => [
+    index('drawdowns_program').on(t.programId),
+    index('drawdowns_risk').on(t.riskId),
+    uniqueIndex('drawdowns_number').on(t.programId, t.number),
+    check('drawdowns_status_listed', sql`${t.status} in (${oneOf(DRAWDOWN_STATUSES)})`),
+  ],
 );
 
 /**

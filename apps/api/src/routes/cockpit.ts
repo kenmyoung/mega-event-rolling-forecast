@@ -12,6 +12,7 @@ import { principalFor } from '../auth.js';
 import type { Db } from '../db/client.js';
 import { assumptions, clientRates, programs, referenceItems } from '../db/schema.js';
 import { readCommitmentData } from '../forecast/commitments-data.js';
+import { invoicedAboveRevenue, lineCheck } from '../forecast/order-records.js';
 import { loadProgramInput } from '../forecast/input.js';
 import { readForecastData } from '../forecast/lines-data.js';
 import { forbidden } from '../http.js';
@@ -94,7 +95,9 @@ export function cockpitRoutes(app: FastifyInstance, db: Db) {
 
     const prior = await latestSnapshot(db, programId);
     const overInvoiced = committed.pos.filter((p) => p.status !== 'Cancelled' && (committed.invoiced.get(p.id) ?? 0) > Number(p.amount)).length;
-    const flaggedLines = r.lines.filter((l) => l.check !== 'OK').map((l) => ({ code: l.id, check: l.check }));
+    // Lines the client has been invoiced more on than they are worth. The forecast counts the line's revenue, not the extra.
+    const invoicedAbove = r.lines.filter(invoicedAboveRevenue);
+    const flaggedLines = r.lines.filter((l) => lineCheck(l) !== 'OK').map((l) => ({ code: l.id, check: lineCheck(l) }));
 
     return {
       set,
@@ -134,6 +137,7 @@ export function cockpitRoutes(app: FastifyInstance, db: Db) {
         expenseNoRows: r.health.expenseNoRows,
         expenseOverPlan: r.health.expenseOverPlan,
         overInvoicedPOs: overInvoiced,
+        linesInvoicedAboveRevenue: invoicedAbove.length,
         venuesWithoutOwner: stored.venues.filter((v) => !v.deletedAt && !v.isShared && !v.ownerId).length,
         flaggedLines: flaggedLines.slice(0, 20),
       },

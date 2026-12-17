@@ -53,7 +53,7 @@ describe('expense lines', () => {
 
   it('counts POs against it and keeps it away from venue roles', async () => {
     const finance = await ctx.as('finance@example.com');
-    const po = await finance('POST', url('/purchase-orders'), { poNumber: 'PO-X1', supplier: 'Travel agent', lineId, amount: 15_000 });
+    const po = await finance('POST', url('/purchase-orders'), { poNumber: 'PO-X1', supplierId: await ctx.supplierId('Travel agent'), lineId, amount: 15_000 });
     expect(po.statusCode, po.body).toBe(201);
     const line = (await finance('GET', url(`/lines/${lineId}`))).json();
     expect(line.committedCost).toBe(15_000);

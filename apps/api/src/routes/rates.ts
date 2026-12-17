@@ -452,7 +452,7 @@ export function rateRoutes(app: FastifyInstance, db: Db) {
 
   // ------------------------------------------------- suppliers and their rates
 
-  /** Suppliers, retired ones included, with how many quotes each has. */
+  /** Suppliers, retired ones included, with how many quotes and purchase orders each has. */
   app.get('/programs/:programId/suppliers', async (req) => {
     const { programId } = req.params as { programId: string };
     requireCap(await principalFor(db, req, programId), 'costs.view');
@@ -495,7 +495,7 @@ export function rateRoutes(app: FastifyInstance, db: Db) {
     });
   });
 
-  /** Retires a supplier, or restores it. A retired supplier is not offered for new quotes and keeps the ones it has. */
+  /** Retires a supplier, or restores it. A retired supplier is not offered for new quotes or purchase orders and keeps the ones it has. */
   app.post('/programs/:programId/suppliers/:supplierId/retire', async (req) => {
     const { programId, supplierId } = req.params as { programId: string; supplierId: string };
     const who = await principalFor(db, req, programId);
@@ -504,7 +504,7 @@ export function rateRoutes(app: FastifyInstance, db: Db) {
     return setRetired(db, who, { table: suppliers, entity: 'supplier', programId, id: supplierId, version, retired });
   });
 
-  /** Deletes a supplier with no quotes. One with quotes is retired instead. */
+  /** Deletes a supplier with no quotes and no purchase orders. One that has either is retired instead. */
   app.delete('/programs/:programId/suppliers/:supplierId', async (req) => {
     const { programId, supplierId } = req.params as { programId: string; supplierId: string };
     const who = await principalFor(db, req, programId);
@@ -792,7 +792,7 @@ async function checkParent(db: Db, programId: string, itemId: string | null, par
   }
 }
 
-const supplierView = (s: typeof suppliers.$inferSelect, u: Usage | undefined) => ({ id: s.id, name: s.name, description: s.description, address: s.address, retired: !!s.retiredAt, quotes: u?.total ?? 0, version: s.version });
+const supplierView = (s: typeof suppliers.$inferSelect, u: Usage | undefined) => ({ id: s.id, name: s.name, description: s.description, address: s.address, retired: !!s.retiredAt, quotes: usesOf(u, 'quotes'), orders: usesOf(u, 'orders'), version: s.version });
 
 /** Supplier names are unique in a program, ignoring capitals and spaces at the ends. */
 async function checkSupplierName(db: Db, programId: string, name: string, selfId?: string) {

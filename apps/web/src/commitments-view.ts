@@ -1,4 +1,4 @@
-// Totals and filters for the commitments and purchase orders screen.
+// Totals and filters for the purchase orders and invoices screen.
 
 import type { Commitment, PurchaseOrder } from './api';
 
@@ -23,7 +23,7 @@ const has = (needle: string, ...fields: string[]) => !needle || fields.some((f) 
 
 export function filterPos(pos: PurchaseOrder[], q: string, lineId: string, status: string) {
   const n = q.trim().toLowerCase();
-  return pos.filter((p) => has(n, p.poNumber, p.supplier, p.lineCode, p.note) && (!lineId || p.lineId === lineId) && (!status || p.status === status));
+  return pos.filter((p) => has(n, p.poNumber, p.description, p.supplier, p.lineCode, p.note) && (!lineId || p.lineId === lineId) && (!status || p.status === status));
 }
 
 export function filterCommitments(rows: Commitment[], q: string, lineId: string) {
