@@ -54,7 +54,8 @@ export function LineDetailPage() {
   }, [rows]);
   const unplaced = rows.filter((r) => !tiers.some((t) => t.tier === r.tier) || !statuses.some((s) => s.tier === r.clientStatus));
   const shown = cell ? rows.filter((r) => r.tier === cell.tier && r.clientStatus === cell.status) : rows;
-  const selected = rows.find((r) => r.id === picked) ?? shown[0];
+  // The row whose trace is open. It opens under the row itself, so the rows keep the full width of the page.
+  const selected = shown.find((r) => r.id === picked);
   const navigate = useNavigate();
   const [mode, setMode] = useState<'view' | 'edit' | 'delete'>('view');
   const [adding, setAdding] = useState(false);
@@ -208,8 +209,7 @@ export function LineDetailPage() {
           {addRow ?? <div className="empty">This line has no quantity rows. Its revenue comes from its revenue assumption until rows are added and the estimate is marked ready.</div>}
         </div>
       ) : (
-        <section className="grid-3" style={{ gridTemplateColumns: 'repeat(5, minmax(0, 1fr))' }}>
-          <div className="stack" style={{ gridColumn: 'span 3' }}>
+        <>
             <div className="card">
               <div className="card-head">
                 <h2>Certainty grid: how firm is the line, how firm is the rate?</h2>
@@ -270,16 +270,16 @@ export function LineDetailPage() {
               <div className="card-head">
                 <h2>Quantity rows</h2>
                 <span className="hint" style={{ marginRight: 'auto', marginLeft: 12 }}>
-                  {shown.length} row{shown.length === 1 ? '' : 's'} · click a row to trace it
+                  {shown.length} row{shown.length === 1 ? '' : 's'} · click a row’s name to see where its numbers come from
                 </span>
                 {rowTools}
               </div>
               {addRow && <div style={{ padding: '0 20px 16px' }}>{addRow}</div>}
               <div className="table-wrap">
-                <table className="data" style={{ minWidth: 720 }}>
+                <table className="data rows-table">
                   <thead>
                     <tr>
-                      <th scope="col" style={{ minWidth: 200 }}>
+                      <th scope="col" style={{ minWidth: 170 }}>
                         Item
                       </th>
                       {editsRows && <th scope="col">Quantity</th>}
@@ -316,7 +316,7 @@ export function LineDetailPage() {
                       <Fragment key={r.id}>
                       <tr className={selected?.id === r.id ? 'selected' : undefined}>
                         <td>
-                          <button type="button" onClick={() => setPicked(r.id)} aria-pressed={selected?.id === r.id} style={{ background: 'none', border: 0, padding: 0, textAlign: 'left', color: 'var(--ink)', fontSize: 13, minHeight: 32 }}>
+                          <button type="button" onClick={() => setPicked(selected?.id === r.id ? null : r.id)} aria-expanded={selected?.id === r.id} title="Where this row’s numbers come from" style={{ background: 'none', border: 0, padding: 0, textAlign: 'left', color: 'var(--ink)', fontSize: 13, minHeight: 32 }}>
                             <strong style={{ fontWeight: 600 }}>{r.description || r.code}</strong>
                             <span className="sub">
                               {[r.code, r.itemDiscipline, r.shape === 'labor' ? rowPlace(r) : '', shiftNote(dayRates, r.shiftId) ? `${shiftNote(dayRates, r.shiftId)} shift` : ''].filter(Boolean).join(' · ')}
@@ -338,6 +338,7 @@ export function LineDetailPage() {
                         </td>
                         {editsRows && (
                           <td>
+                            <div className="row-entry">
                             {r.daily && r.shape !== 'quantity' ? (
                               <span style={{ fontSize: 12, color: 'var(--ink-3)' }} title="This row is planned day by day. Change its days on the venue plan.">
                                 {quantityText(r)}
@@ -357,6 +358,7 @@ export function LineDetailPage() {
                             {/* With no window the phase has its own picker just below, so the window picker does not repeat it. */}
                             {r.shape === 'labor' && <WindowSelect row={{ ...r, lineId: line.id, phase: r.windowId ? r.phase : '' }} windows={venueWindows} programId={programId} disabled={locked} />}
                             {r.shape === 'labor' && !r.windowId && <PhaseSelect row={{ ...r, lineId: line.id }} programId={programId} disabled={locked} />}
+                            </div>
                           </td>
                         )}
                         <td className="r">{number(r.billableQuantity, 2)}</td>
@@ -383,6 +385,13 @@ export function LineDetailPage() {
                           </td>
                         )}
                       </tr>
+                      {selected?.id === r.id && (
+                        <tr className="detail-row">
+                          <td colSpan={8}>
+                            <Trace r={r} currency={cur} seesCosts={seesCosts} bands={program!.bands} programId={programId} lineId={line.id} canEdit={editsRows} />
+                          </td>
+                        </tr>
+                      )}
                       {removing === r.id && (
                         <tr>
                           <td colSpan={8}>
@@ -399,10 +408,7 @@ export function LineDetailPage() {
                 </table>
               </div>
             </div>
-          </div>
-
-          {selected && <Trace r={selected} currency={cur} seesCosts={seesCosts} bands={program!.bands} programId={programId} lineId={line.id} canEdit={editsRows} />}
-        </section>
+        </>
       )}
       </>
       )}
@@ -427,13 +433,9 @@ function Trace({ r, currency, seesCosts, bands, programId, lineId, canEdit }: { 
   const band = (b?: { low: number; high: number }) => (b ? `${pct(b.low, 0, { sign: true })} / ${pct(b.high, 0, { sign: true })}` : 'no band');
   const m = (v: number) => money(v, currency, { compact: false });
   return (
-    <aside aria-label="Trace" className="card" style={{ gridColumn: 'span 2', position: 'sticky', top: 16 }}>
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-        <span className="small">Where this number comes from</span>
-        <h2 style={{ fontSize: 18 }}>{r.description || r.code}</h2>
-        <span className="kpi-value">{m(r.revenue)}</span>
-      </div>
-      <ol className="trace">
+    <section aria-label={`Where the numbers for ${r.description || r.code} come from`} className="row-trace">
+      <span className="small">Where this number comes from</span>
+      <ol className="trace across">
         <li>
           <span className="step" aria-hidden="true">
             1
@@ -533,6 +535,6 @@ function Trace({ r, currency, seesCosts, bands, programId, lineId, canEdit }: { 
         )}
       </ol>
       {r.note && <div className="callout">{r.note}</div>}
-    </aside>
+    </section>
   );
 }
