@@ -226,7 +226,7 @@ describe('lines', () => {
     const l4 = (await all()).get('L-004');
     const base = await ctx.lineBody({ venueId: l4.venueId, workstream: 'Signage', category: 'Production' });
     const line = (await director('POST', url('/lines'), base)).json();
-    const po = await director('POST', url('/purchase-orders'), { poNumber: 'PO-HOLD', lineId: line.id, amount: 100 });
+    const po = await director('POST', url('/purchase-orders'), { poNumber: 'PO-HOLD', supplierId: await ctx.supplierId('Hold supplier'), lineId: line.id, amount: 100 });
     expect(po.statusCode).toBe(201);
     expect((await director('DELETE', url(`/lines/${line.id}`), { reason: 'Try', version: line.version })).json().error).toMatch(/has 1 purchase order, so it cannot be deleted/);
     expect((await director('DELETE', url(`/purchase-orders/${po.json().id}`), { reason: 'Raised in error', version: po.json().version })).statusCode).toBe(200);

@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { RIGHTS, VENUE_ACCESS } from './roles.js';
 import { VENUE_PASTE_MAX } from './venues.js';
 import { LINE_PASTE_MAX } from './line-limits.js';
+import { PO_DESCRIPTION_MAX, RISK_PASTE_MAX, RISK_TITLE_MAX } from './orders-risks.js';
 import { CLIENT_RATE_TIERS, QUANTITY_TIERS, SUPPLIER_RATE_TIERS } from './tiers.js';
 
 const month = z.string().regex(/^\d{4}-\d{2}$/, 'Use YYYY-MM');
@@ -621,33 +622,40 @@ export const quantityRowUpdateSchema = z
 
 /**
  * What the client has committed to is the line's tier, so the only client
- * record entered is an invoice, which is an actual.
+ * record is an invoice, which is an actual. It has no type to choose.
  */
-export const COMMITMENT_TYPES = ['Invoice'] as const;
 export const PO_STATUSES = ['Open', 'Closed', 'Cancelled'] as const;
 const amount = z.number().finite().min(-1e12).max(1e12);
 
+/** A client invoice. Its reference is the finance system's number. */
 export const commitmentCreateSchema = z.object({
   reference: code,
+  /** A line that earns revenue: Rate card or Fixed. */
   lineId: z.string().uuid(),
-  type: z.enum(COMMITMENT_TYPES).default('Invoice'),
+  /** No longer chosen: accepted only as what it always is, so an older caller keeps working. */
+  type: z.literal('Invoice').optional(),
   amount,
   date: isoDate.nullable().default(null),
   note: z.string().trim().max(1000).default(''),
 });
 export const commitmentUpdateSchema = commitmentCreateSchema.omit({ reference: true }).partial().extend({ version: z.number().int() });
 
+/** A purchase order. Its number is the finance system's; it can be corrected. */
 export const purchaseOrderCreateSchema = z.object({
   poNumber: code,
-  supplier: z.string().trim().max(200).default(''),
+  /** One of the program's suppliers that is not retired. */
+  supplierId: z.string().uuid(),
+  /** What the order buys, in a few words. */
+  description: z.string().trim().max(PO_DESCRIPTION_MAX).default(''),
   lineId: z.string().uuid(),
   status: z.enum(PO_STATUSES).default('Open'),
   amount,
+  /** Revenue covered: the part of the line's revenue this order's cost pays for. An Expense line has none. */
   sellValueCovered: amount.default(0),
   issuedOn: isoDate.nullable().default(null),
   note: z.string().trim().max(1000).default(''),
 });
-export const purchaseOrderUpdateSchema = purchaseOrderCreateSchema.omit({ poNumber: true }).partial().extend({ version: z.number().int() });
+export const purchaseOrderUpdateSchema = purchaseOrderCreateSchema.partial().extend({ version: z.number().int() });
 
 export const invoiceCreateSchema = z.object({
   invoiceNumber: code,
@@ -677,16 +685,16 @@ export type RecordImportMapping = z.infer<typeof recordImportMappingSchema>;
 // ---- Risk and contingency (RSK-01 to RSK-04) ----
 
 export const RISK_STATUSES = ['Open', 'Occurred', 'Closed'] as const;
+export const DRAWDOWN_STATUSES = ['Pending', 'Approved', 'Rejected'] as const;
 const impact = z.number().finite().min(0).max(1e12);
 
 const riskFields = z.object({
-  title: z.string().trim().min(1).max(200),
+  title: z.string().trim().min(1).max(RISK_TITLE_MAX),
   status: z.enum(RISK_STATUSES).default('Open'),
   probability: z.number().min(0).max(1),
   min: impact,
   mostLikely: impact,
   max: impact,
-  owner: z.string().trim().max(100).default(''),
   lineId: z.string().uuid().nullable().default(null),
   trigger: z.string().trim().max(1000).default(''),
   response: z.string().trim().max(1000).default(''),
@@ -695,8 +703,29 @@ const ordered = (r: { min?: number; mostLikely?: number; max?: number }) =>
   r.min === undefined || r.mostLikely === undefined || r.max === undefined || (r.min <= r.mostLikely && r.mostLikely <= r.max);
 const orderMsg = { message: 'Impacts must run minimum ≤ most likely ≤ maximum', path: ['mostLikely'] };
 
-export const riskCreateSchema = riskFields.extend({ code }).refine(ordered, orderMsg);
-export const riskUpdateSchema = riskFields.partial().extend({ version: z.number().int() });
+/** A person on the program's team, or null for nobody. */
+const riskOwner = z.string().uuid().nullable();
+/** A new risk gets its code from the app. Left out, its owner is whoever adds it. */
+export const riskCreateSchema = riskFields.extend({ ownerId: riskOwner.optional() }).refine(ordered, orderMsg);
+export const riskUpdateSchema = riskFields.partial().extend({ ownerId: riskOwner.optional(), version: z.number().int() });
+
+/** Several risks added at once, as the paste on the risk register sends them: the line by its code and the owner by name. */
+export const riskPasteSchema = z.object({
+  risks: z
+    .array(
+      z.object({
+        title: z.string().trim().min(1).max(RISK_TITLE_MAX),
+        probability: z.number().min(0).max(1),
+        min: impact,
+        mostLikely: impact,
+        max: impact,
+        lineCode: z.string().trim().max(64).default(''),
+        owner: z.string().trim().max(200).default(''),
+      }),
+    )
+    .min(1)
+    .max(RISK_PASTE_MAX),
+});
 export { ordered as impactsOrdered };
 
 export const drawdownCreateSchema = z.object({

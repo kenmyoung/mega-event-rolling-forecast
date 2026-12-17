@@ -41,6 +41,7 @@ import { principalFor } from '../auth.js';
 import type { Db } from '../db/client.js';
 import { clientCommitments, contingencyDrawdowns, expenseRows, forecastLines, purchaseOrders, quantityRows, referenceItems, risks, supplierInvoices, venueWindows, venues } from '../db/schema.js';
 import { loadProgramInput } from '../forecast/input.js';
+import { lineCheck } from '../forecast/order-records.js';
 import { readForecastData } from '../forecast/lines-data.js';
 import { assertFigureOpen, holdRows, lineState, releaseHeldRows } from '../forecast/maturity.js';
 import { expenseRowFields, lineRecord, nextLineCodes, pickRowTarget, readCostRows, readLines, readRow, readRows, rowFields, rowRecord, type LineView } from '../forecast/line-records.js';
@@ -106,6 +107,8 @@ function costFigures(l: LineView, r: LineResult | undefined) {
     downsideCost: r?.rcDownsideCost ?? 0,
     upsideCost: r?.rcUpsideCost ?? 0,
     marginSource: r?.marginSource ?? 'Margin assumption',
+    // The margin the forecast applies to revenue no purchase order covers yet.
+    marginUncommitted: r?.marginUncommitted ?? 0,
     uncountedCost: r?.uncountedCost ?? 0,
     uncommittedRevenue: r?.uncommittedRevenue ?? 0,
     committedCost: r?.committedCost ?? 0,
@@ -115,7 +118,8 @@ function costFigures(l: LineView, r: LineResult | undefined) {
     costEac: r?.costEac ?? 0,
     grossProfit: r?.grossProfit ?? 0,
     gpPct: r?.gpPct ?? 0,
-    check: r?.check ?? 'OK',
+    // The forecast's own check, or the flag for client invoices above the line's revenue.
+    check: lineCheck(r),
   };
 }
 
@@ -250,7 +254,7 @@ export function lineRoutes(app: FastifyInstance, db: Db) {
     ]);
     const parts = (
       [
-        [commitments, ['client commitment', 'client commitments']],
+        [commitments, ['client invoice', 'client invoices']],
         [orders, ['purchase order', 'purchase orders']],
         [invoices, ['supplier invoice', 'supplier invoices']],
         [lineRisks, ['risk', 'risks']],
@@ -438,6 +442,11 @@ export function lineRoutes(app: FastifyInstance, db: Db) {
     if (model !== before.model) {
       // The commercial model sets the line's one path, so it changes only before the line has started along it.
       if (before.tier !== 'Allowance') throw conflict(`${before.code} is at ${before.tier}, so its commercial model is set. The model can change only while a line is at Allowance.`);
+      // A client invoice sits on a line that earns revenue, so a line that has one cannot become an Expense line.
+      if (model === 'Expense') {
+        const [has] = await db.select({ id: clientCommitments.id }).from(clientCommitments).where(and(eq(clientCommitments.lineId, lineId), isNull(clientCommitments.deletedAt))).limit(1);
+        if (has) throw badRequest(`${before.code} has client invoices, and an Expense line earns no revenue. Move or remove the invoices first.`);
+      }
       // Only a rate-card line has quantity rows, and only an Expense line has cost rows.
       if (before.model === 'Expense') {
         const [has] = await db.select({ id: expenseRows.id }).from(expenseRows).where(and(eq(expenseRows.lineId, lineId), isNull(expenseRows.deletedAt))).limit(1);

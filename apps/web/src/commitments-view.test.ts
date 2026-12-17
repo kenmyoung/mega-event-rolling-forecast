@@ -3,9 +3,17 @@ import type { Commitment, PurchaseOrder } from './api';
 import { commitmentTotals, filterCommitments, filterPos, poTotals } from './commitments-view';
 
 const po = (p: Partial<PurchaseOrder>): PurchaseOrder => ({
-  id: p.poNumber ?? 'x', poNumber: 'PO', supplier: '', lineId: 'l1', lineCode: 'L-1', status: 'Open', amount: 0, sellValueCovered: 0, issuedOn: null, note: '', version: 1, invoiced: 0, remaining: 0, overInvoiced: false, ...p,
+  id: p.poNumber ?? 'x', poNumber: 'PO', description: '', supplierId: null, supplier: '', supplierRetired: false, lineId: 'l1', lineCode: 'L-1', status: 'Open', amount: 0, sellValueCovered: 0, issuedOn: null, note: '', version: 1, invoiced: 0, remaining: 0, overInvoiced: false, ...p,
 });
-const cc = (c: Partial<Commitment>): Commitment => ({ id: c.reference ?? 'x', reference: 'C', lineId: 'l1', lineCode: 'L-1', type: 'Invoice', amount: 0, date: null, note: '', version: 1, ...c });
+const cc = (c: Partial<Commitment>): Commitment => ({ id: c.reference ?? 'x', reference: 'C', lineId: 'l1', lineCode: 'L-1', amount: 0, date: null, note: '', version: 1, ...c });
+
+describe('filterPos', () => {
+  it('finds an order by its description as well as its number and supplier', () => {
+    const pos = [po({ poNumber: 'A', description: 'Fence scrim, first run', supplier: 'Print Co' }), po({ poNumber: 'B', supplier: 'Rental Co' })];
+    expect(filterPos(pos, 'scrim', '', '').map((p) => p.poNumber)).toEqual(['A']);
+    expect(filterPos(pos, 'rental', '', '').map((p) => p.poNumber)).toEqual(['B']);
+  });
+});
 
 describe('poTotals', () => {
   it('leaves out cancelled POs and counts open remaining only', () => {

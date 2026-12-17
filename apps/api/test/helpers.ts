@@ -39,6 +39,15 @@ export async function setup() {
     return roles.find((r) => r.name === name)!.id;
   }
 
+  /** The id of one of the demo program's suppliers, by its name ignoring capitals. Added to Suppliers if it is not there. */
+  async function supplierId(name: string) {
+    const admin = await as('admin@example.com');
+    const rows = (await admin('GET', `/programs/${seeded.programId}/suppliers`)).json() as { id: string; name: string }[];
+    const found = rows.find((r) => r.name.toLowerCase() === name.toLowerCase());
+    if (found) return found.id;
+    return ((await admin('POST', `/programs/${seeded.programId}/suppliers`, { name })).json() as { id: string }).id;
+  }
+
   /** The id of a value in one of the demo program's lists, by its name ignoring capitals. Added to the list if it is not there. */
   async function listId(list: string, value: string) {
     const admin = await as('admin@example.com');
@@ -72,7 +81,7 @@ export async function setup() {
     return body;
   }
 
-  return { app, db, client, programId: seeded.programId!, userId, roleId, listId, pick, lineBody, as, cookie, close: async () => { await app.close(); await client.close(); } };
+  return { app, db, client, programId: seeded.programId!, userId, roleId, listId, supplierId, pick, lineBody, as, cookie, close: async () => { await app.close(); await client.close(); } };
 }
 
 type Send = Awaited<ReturnType<Awaited<ReturnType<typeof setup>>['as']>>;

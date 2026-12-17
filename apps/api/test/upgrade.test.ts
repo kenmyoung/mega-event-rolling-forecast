@@ -903,3 +903,161 @@ describe('upgrading lines from before the tier was on the line', () => {
     }
   }, 60_000);
 });
+
+describe('upgrading purchase orders, invoices, risks and drawdowns from before they were links', () => {
+  it('links orders to supplier records and risks to their owners, numbers the drawdowns, and settles what would break the new rules', async () => {
+    const fixture = fixtures.at(-1)!;
+    const client = new PGlite();
+    const db = drizzle(client, { schema }) as unknown as Db;
+    const upTo = async (n: number) => {
+      const m = migrationsUpTo(n);
+      try {
+        await migrate(db as any, { migrationsFolder: m.folder });
+      } finally {
+        m.cleanup();
+      }
+    };
+    await upTo(fixture.migrations.length);
+    await load(client, fixture);
+    // The schema as it stood just before orders and risks were linked.
+    await upTo(journal.entries.findIndex((e) => e.tag === '0027_order_risk_links'));
+    const programId = (fixture.tables.programs as { id: string }[])[0]!.id;
+    const one = async <T>(sql: string, params: unknown[] = [programId]) => (await client.query<T>(sql, params)).rows[0]!;
+    const count = async (table: string) => (await client.query<{ n: number }>(`select count(*)::int as n from ${table}`)).rows[0]!.n;
+
+    const stream = await one<{ id: string }>(`insert into reference_items (program_id, list, value) values ($1, 'workstream', 'Upgrade orders') returning id`);
+    const category = await one<{ id: string }>(`insert into reference_items (program_id, list, value) values ($1, 'revenue_category', 'Upgrade orders') returning id`);
+    const venue = await one<{ id: string }>(`select id from venues where program_id = $1 and deleted_at is null limit 1`);
+    const line = await one<{ id: string }>(`insert into forecast_lines (program_id, venue_id, code, workstream_id, revenue_category_id, model) values ($1, $2, 'UPG9-1', $3, $4, 'Rate card') returning id`, [programId, venue.id, stream.id, category.id]);
+    const member = await one<{ id: string; name: string }>(`select u.id, u.display_name as name from program_members m join users u on u.id = m.user_id where m.program_id = $1 order by u.id limit 1`);
+
+    // Suppliers the program has: one live, one retired, one removed.
+    const supplierOf = (name: string, extra = '') => one<{ id: string }>(`insert into suppliers (program_id, name${extra ? ', ' + extra.split('=')[0] : ''}) values ($1, $2${extra ? ', now()' : ''}) returning id`, [programId, name]);
+    const acme = await supplierOf('Upgrade Acme');
+    const retired = await supplierOf('Upgrade Retired', 'retired_at=now()');
+    const removed = await supplierOf('Upgrade Removed', 'deleted_at=now()');
+    let n = 0;
+    const order = (poNumber: string, supplier: string, status = 'Open', deleted = false) =>
+      one<{ id: string }>(
+        `insert into purchase_orders (program_id, po_number, supplier, line_id, status, amount, sell_value_covered, created_at, deleted_at) values ($1, $2, $3, $4, $5, 100, 150, now() + ($6 || ' seconds')::interval, $7) returning id`,
+        [programId, poNumber, supplier, line.id, status, String(n++), deleted ? new Date() : null],
+      );
+    const orders = {
+      // Matched to the supplier record by name, ignoring capitals and end spaces; retired suppliers are matched too.
+      exact: await order('UPG9-P1', 'Upgrade Acme'),
+      loose: await order('UPG9-P2', '  upgrade ACME '),
+      retired: await order('UPG9-P3', 'Upgrade Retired'),
+      // Names Suppliers lack are added once, however they were typed. A removed supplier is not brought back: a new record is added.
+      fresh: await order('UPG9-P4', 'Upgrade New Vendor'),
+      freshAgain: await order('UPG9-P5', 'upgrade new vendor'),
+      wasRemoved: await order('UPG9-P6', 'Upgrade Removed'),
+      // No supplier typed: left to be filled in.
+      none: await order('UPG9-P7', '  '),
+      // A status the app never wrote counted as Open; a number that differs only by capitals gets a number after it.
+      oddStatus: await order('UPG9-P8', 'Upgrade Acme', 'Paid'),
+      sameNumber: await order('upg9-p1 ', 'Upgrade Acme'),
+      // A removed order links too, and its number is free.
+      deleted: await order('UPG9-P1', 'Upgrade Acme', 'Open', true),
+    };
+    const invoice = (poId: string, number: string, at: number) =>
+      one<{ id: string }>(`insert into supplier_invoices (program_id, purchase_order_id, invoice_number, amount, created_at) values ($1, $2, $3, 10, now() + ($4 || ' seconds')::interval) returning id`, [programId, poId, number, String(at)]);
+    const invoices = { first: await invoice(orders.exact.id, 'UPG9-I1', 0), same: await invoice(orders.exact.id, 'upg9-i1', 1), otherOrder: await invoice(orders.loose.id, 'UPG9-I1', 2) };
+    const clientInvoice = (reference: string, at: number) =>
+      one<{ id: string }>(`insert into client_commitments (program_id, reference, line_id, type, amount, created_at) values ($1, $2, $3, 'Invoice', 5, now() + ($4 || ' seconds')::interval) returning id`, [programId, reference, line.id, String(at)]);
+    const refs = { first: await clientInvoice('UPG9-C1', 0), same: await clientInvoice('Upg9-c1', 1) };
+
+    const risk = (code: string, owner: string, status = 'Open') =>
+      one<{ id: string }>(`insert into risks (program_id, code, title, status, probability, min_impact, likely_impact, max_impact, owner) values ($1, $2, $2, $3, 0.5, 1, 2, 3, $4) returning id`, [programId, code, status, owner]);
+    const risks = {
+      // An owner typed as someone on the team becomes a link; any other owner is left empty. Codes are kept.
+      member: await risk('UPG9-WEATHER', ` ${member.name.toUpperCase()} `),
+      stranger: await risk('R-007', 'Somebody Else'),
+      oddStatus: await risk('UPG9-ODD', '', 'Parked'),
+    };
+    const draw = (status: string, at: number, deleted = false) =>
+      one<{ id: string }>(
+        `insert into contingency_drawdowns (program_id, risk_id, line_id, amount, date, status, created_at, deleted_at) values ($1, $2, $3, 10, '2030-01-01', $4, now() + ($5 || ' seconds')::interval, $6) returning id`,
+        [programId, risks.member.id, line.id, status, String(at), deleted ? new Date() : null],
+      );
+    const had = await count(`contingency_drawdowns where program_id = '${programId}'`);
+    const draws = { first: await draw('Approved', 100), removed: await draw('Pending', 101, true), odd: await draw('Parked', 102) };
+
+    const tables = ['purchase_orders', 'supplier_invoices', 'client_commitments', 'risks', 'contingency_drawdowns'];
+    const counts = async () => Object.fromEntries(await Promise.all(tables.map(async (t) => [t, await count(t)])));
+    const before = await counts();
+    const suppliersBefore = await count('suppliers');
+    try {
+      await migrate(db as any, { migrationsFolder: MIGRATIONS });
+      // Nothing is removed from the database; only the two suppliers the orders named and Suppliers lacked are added.
+      expect(await counts()).toEqual(before);
+      expect(await count('suppliers')).toBe(suppliersBefore + 2);
+
+      const po = (id: string) => one<{ number: string; supplier: string | null; id: string | null; status: string; covered: string }>(
+        `select p.po_number as number, s.name as supplier, p.supplier_id as id, p.status, p.sell_value_covered as covered from purchase_orders p left join suppliers s on s.id = p.supplier_id where p.id = $1`, [id]);
+      expect(await po(orders.exact.id)).toMatchObject({ number: 'UPG9-P1', id: acme.id, covered: '150' });
+      expect(await po(orders.loose.id)).toMatchObject({ id: acme.id });
+      expect(await po(orders.retired.id)).toMatchObject({ id: retired.id });
+      const fresh = await po(orders.fresh.id);
+      expect(fresh.supplier).toBe('Upgrade New Vendor');
+      expect((await po(orders.freshAgain.id)).id).toBe(fresh.id);
+      const again = await po(orders.wasRemoved.id);
+      expect(again.supplier).toBe('Upgrade Removed');
+      expect(again.id).not.toBe(removed.id);
+      expect(await po(orders.none.id)).toMatchObject({ id: null, supplier: null });
+      expect(await po(orders.oddStatus.id)).toMatchObject({ status: 'Open' });
+      expect(await po(orders.sameNumber.id)).toMatchObject({ number: 'upg9-p1 (2)', id: acme.id });
+      expect(await po(orders.deleted.id)).toMatchObject({ number: 'UPG9-P1', id: acme.id });
+
+      const text = async (table: string, column: string, id: string) => (await one<{ v: string }>(`select ${column} as v from ${table} where id = $1`, [id])).v;
+      expect(await text('supplier_invoices', 'invoice_number', invoices.first.id)).toBe('UPG9-I1');
+      expect(await text('supplier_invoices', 'invoice_number', invoices.same.id)).toBe('upg9-i1 (2)');
+      // The same number on another order stays: the app holds that rule for what is entered from now on.
+      expect(await text('supplier_invoices', 'invoice_number', invoices.otherOrder.id)).toBe('UPG9-I1');
+      expect(await text('client_commitments', 'reference', refs.first.id)).toBe('UPG9-C1');
+      expect(await text('client_commitments', 'reference', refs.same.id)).toBe('Upg9-c1 (2)');
+
+      const r = (id: string) => one<{ code: string; owner: string | null; status: string }>(`select code, owner_id as owner, status from risks where id = $1`, [id]);
+      expect(await r(risks.member.id)).toEqual({ code: 'UPG9-WEATHER', owner: member.id, status: 'Open' });
+      expect(await r(risks.stranger.id)).toEqual({ code: 'R-007', owner: null, status: 'Open' });
+      expect(await r(risks.oddStatus.id)).toMatchObject({ status: 'Closed' });
+
+      // Drawdowns are numbered in the order they were logged, removed ones included, after any the program already had.
+      const d = (id: string) => one<{ number: string; status: string }>(`select number, status from contingency_drawdowns where id = $1`, [id]);
+      const num = (k: number) => `D-${String(had + k).padStart(3, '0')}`;
+      expect(await d(draws.first.id)).toEqual({ number: num(1), status: 'Approved' });
+      expect(await d(draws.removed.id)).toEqual({ number: num(2), status: 'Pending' });
+      expect(await d(draws.odd.id)).toEqual({ number: num(3), status: 'Rejected' });
+
+      // The app reads them, gives the next risk and drawdown the next numbers, and holds the new rules.
+      const app = await buildApp({ db, authMode: 'dev', sessionSecret: 'test-secret' });
+      try {
+        const admin = (await client.query<{ id: string }>(`select id from users where is_system_admin limit 1`)).rows[0]!;
+        const login = await app.inject({ method: 'POST', url: '/auth/dev-login', payload: { userId: admin.id } });
+        const cookies = { rf_session: login.cookies.find((x) => x.name === 'rf_session')!.value };
+        const get = async (path: string) => (await app.inject({ url: `/programs/${programId}${path}`, cookies })).json();
+        const post = (path: string, payload: unknown) => app.inject({ method: 'POST', url: `/programs/${programId}${path}`, payload: payload as object, cookies });
+        const listed = (await get('/purchase-orders')).filter((p: { poNumber: string }) => p.poNumber.toLowerCase().startsWith('upg9'));
+        expect(listed.map((p: { poNumber: string; supplier: string; supplierRetired: boolean }) => [p.poNumber, p.supplier, p.supplierRetired])).toEqual([
+          ['UPG9-P1', 'Upgrade Acme', false], ['upg9-p1 (2)', 'Upgrade Acme', false], ['UPG9-P2', 'Upgrade Acme', false], ['UPG9-P3', 'Upgrade Retired', true], ['UPG9-P4', 'Upgrade New Vendor', false],
+          ['UPG9-P5', 'Upgrade New Vendor', false], ['UPG9-P6', 'Upgrade Removed', false], ['UPG9-P7', '', false], ['UPG9-P8', 'Upgrade Acme', false],
+        ]);
+        expect((await get('/suppliers')).find((s: { id: string }) => s.id === acme.id)).toMatchObject({ orders: 4 });
+        const seen = (await get('/risks')).find((x: { id: string }) => x.id === risks.member.id);
+        expect(seen).toMatchObject({ code: 'UPG9-WEATHER', ownerId: member.id, owner: member.name, ownerLeft: false });
+        // R-007 was typed before, so the next code the app gives is past it.
+        const made = await post('/risks', { title: 'After the upgrade', probability: 0.1, min: 1, mostLikely: 2, max: 3 });
+        expect(made.statusCode, made.body).toBe(201);
+        expect(Number(made.json().code.slice(2))).toBeGreaterThanOrEqual(8);
+        const drawn = await post('/drawdowns', { riskId: risks.member.id, lineId: line.id, amount: 0.01, date: '2030-01-02' });
+        expect(drawn.statusCode, drawn.body).toBe(201);
+        expect(drawn.json().number).toBe(num(4));
+        expect((await post('/purchase-orders', { poNumber: 'UPG9-p2', supplierId: acme.id, lineId: line.id, amount: 1 })).statusCode).toBe(409);
+        expect((await app.inject({ url: `/programs/${programId}/cockpit`, cookies })).statusCode).toBe(200);
+      } finally {
+        await app.close();
+      }
+    } finally {
+      await client.close();
+    }
+  }, 60_000);
+});

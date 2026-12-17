@@ -14,7 +14,7 @@ A program is configured entirely through data (CLAUDE.md). Setting one up:
    - assumptions that are not retired, at their adopted values. The person creating the program becomes their owner.
    - day types and holidays: its day types, holidays and shifts, without retired ones. Their uplifts come across only when assumptions are copied too.
 
-   Venues, team, rate cards, lines, commitments and risks are never copied. The creator is put in charge: they get the first role that can manage both roles and members.
+   Venues, team, rate cards, lines, purchase orders, invoices and risks are never copied. The creator is put in charge: they get the first role that can manage both roles and members.
 2. **Program setup** screen, tab by tab. Each tab shows only to people with the right to change it:
    - **Venues** (`venues.manage`): code, name, kind and the Venue Owner (anyone on the program team, or Nobody yet). The Venue Owner keeps the rest of the venue on its Venue plan page (see [VENUE_PLANS.md](VENUE_PLANS.md)). The rules are under [Venues](#venues) below.
    - **Lists** (`reference.manage`): the program's values for each of the seven lists. See [Lists](#lists).
@@ -23,7 +23,7 @@ A program is configured entirely through data (CLAUDE.md). Setting one up:
    - **Tiers and phasing** (`program.manage`): the low and high percentages of every tier, the phasing window and currency. Tier names and order cannot be changed.
    - **Day types** (`catalog.manage`): the days and shifts that price labor differently, the holiday list, and the uplift assumptions used where a client card or supplier quote has no price for a day type or shift. See [Day types, holidays and shifts](#day-types-holidays-and-shifts).
 3. **Program settings**: name, short code (can be changed; everything the program holds is linked by a hidden id, not the code), client, stage, as-of date, contingency budget, management reserve and drawdown approval limit.
-4. **Imports**: rate cards, then POs, invoices and commitments as they arrive.
+4. **Imports**: rate cards, then purchase orders, supplier invoices and client invoices as they arrive.
 
 API: `POST /programs` (with optional `copyFrom: { programId, parts }`), `GET/POST /users`, the venue routes, the list routes (below), `PATCH /programs/:id` (settings, code, and `bands` for tier percentages), `GET/POST /programs/:id/roles`, `PATCH/DELETE /programs/:id/roles/:roleId`, `GET/POST /programs/:id/members`, `DELETE /programs/:id/members/:userId/:roleId`, and `GET/PUT /programs/:id/day-rates`.
 
@@ -182,7 +182,7 @@ The Rate cards screen holds the program's catalog items, their client rates, sup
 - **Items.** The **code** is typed (it is the rate card's code) and must be different from every other item and mix in the program, ignoring capitals and end spaces. A code can be changed; quantity rows, team positions and mix or recipe links follow it. **Description** and **Unit** are required. **Unit** and **Discipline** are picked from the program's lists and stored as links, so a rename on the Lists screen shows on every item, and a retired value stays on the items that have it. **Side** (`ITEM_SIDES`: sell, cost only, both) and **Pricing model** (`PRICING_MODELS`: labor, rental, per unit) are fixed lists the database checks. **Estimated cost margin** is picked from the live Margin assumptions and stored as a link; it costs the item while it has no supplier quote. **Variant of** links a variant to its parent item.
 - **What an item can stop being.** The pricing model changes only while no quantity row or team position uses the item, because each takes its shape from it. An item cannot become cost only while it has a client rate, is in a mix or is on a quantity row, and cannot stop having a cost side while it is a component in a recipe. A parent cannot be deleted while it has variants.
 - **Delete or retire.** An item is deleted only while nothing uses it (no client rate, supplier quote, recipe, mix, variant, quantity row or team position). Otherwise it is **retired**: it leaves the pickers, stays on the records that have it and keeps pricing them, and can be restored. Mixes work the same way against quantity rows.
-- **Suppliers** are records of their own with a name, a description and an address, kept on the **Suppliers** tab. The name must be different from the others, ignoring capitals and end spaces. Renaming is free: quotes link to the supplier, so the new name shows everywhere. A supplier is deleted only while it has no quotes; otherwise it is retired, which stops it being offered for new quotes and keeps the ones it has.
+- **Suppliers** are records of their own with a name, a description and an address, kept on the **Suppliers** tab. The name must be different from the others, ignoring capitals and end spaces. Renaming is free: quotes link to the supplier, so the new name shows everywhere. A supplier is deleted only while it has no quotes and no purchase orders; otherwise it is retired, which stops it being offered for new quotes and new purchase orders and keeps the ones it has. The Suppliers tab shows how many of each a supplier has.
 - **Supplier quotes.** Status is one of `SUPPLIER_RATE_STATUSES`. A supplier has **one live quote per item**: a second is refused unless it replaces the first, which then becomes Expired. Volume shares that do not total 100% stay a flag, not an error.
 - **Client rates** move through `RATE_LIFECYCLES` (proposed, active, superseded); the database checks the value.
 - **Recipes and mixes.** A recipe component must have a cost side, cannot be retired when added, and cannot lead back to its own item. A mix's description, unit and components can be changed, its code too; its shares total 100%.
@@ -209,7 +209,7 @@ Lines are added on the Forecast lines page (`lines.manage`), not on Program setu
 | Revenue assumption, Margin assumption | Links to assumptions | Offered by purpose. An Expense line takes no revenue assumption |
 
 - **Paste several.** Forecast lines › Paste several takes one line per row, in the order description, venue code, workstream, commercial model, revenue category, expense category, start month, end month (tab or comma between them). The venue is matched by its code and the workstream and categories by their names, ignoring capitals; an empty commercial model means Rate card; months are `YYYY-MM` and can be left off. Every row is checked and shown before anything is added, and one wrong row holds the whole paste back. At most `LINE_PASTE_MAX` rows at a time. Each new line gets the next code and the person pasting as its owner. There is no paste for quantity rows.
-- **Delete.** A line can be deleted only while no purchase order, supplier invoice, client commitment, risk or contingency drawdown points at it, and never while it is Submitted or Approved. The refusal says what holds it.
+- **Delete.** A line can be deleted only while no purchase order, supplier invoice, client invoice, risk or contingency drawdown points at it, and never while it is Submitted or Approved. The refusal says what holds it. A line with client invoices cannot become an Expense line.
 - **Move.** A line cannot move to another venue while its labor rows are on a window, or while it is Submitted or Approved.
 
 **Quantity rows** have no type of their own. A row is for one catalog item or one mix, and the item's pricing model gives the row its shape:
@@ -230,6 +230,38 @@ Lines are added on the Forecast lines page (`lines.manage`), not on Program setu
 **Cost rows** on an Expense line: Unit is a link to the Units list (optional), the unit cost assumption is a link offered by purpose, and Basis is a system list.
 
 API: `POST /programs/:id/lines` (no code in the body; `workstreamId`, `revenueCategoryId`, `expenseCategoryId`, `ownerId`, and the assumption keys), `POST /programs/:id/lines/paste` (`{ lines: [{ description, venue, workstream, model, revenueCategory, expenseCategory, startMonth, endMonth }] }`, answers the ids and codes added), `PATCH/DELETE /programs/:id/lines/:lineId`; rows are written with `itemId` or `mixId`, and reads give `shape`, the item's code, pricing model and discipline, and `inCatalog`; cost rows are written with `unitId`.
+
+## Purchase orders, invoices, risks and drawdowns
+
+These records are entered on **POs & invoices** and **Risk & contingency**, or loaded through Imports ([FINANCE_IMPORT.md](FINANCE_IMPORT.md)). None is copied from another program.
+
+| Record | Field | Kind | Rule |
+|---|---|---|---|
+| Purchase order | PO number | Typed by you | Finance's number. Different from every other order in the program, ignoring capitals and end spaces. Can be corrected |
+| | Supplier | Link to a supplier | Required. Picked from the suppliers that are not retired; an order keeps a supplier that is retired later |
+| | Description | Typed by you | Optional, at most 120 characters, shown under the PO number |
+| | Line | Link to a forecast line | Required, any line |
+| | Status | System list | Open, Closed or Cancelled (`PO_STATUSES`), checked by the database |
+| | Revenue covered | Typed by you, suggested by the form | The part of the line's revenue this order's cost pays for. Not asked for on an Expense line |
+| Supplier invoice | Invoice number | Typed by you | Different from every other invoice of the same supplier, ignoring capitals and end spaces, so one supplier's invoice cannot be entered twice on two orders |
+| Client invoice | Invoice number | Typed by you | Different from every other client invoice in the program, ignoring capitals and end spaces. It is not changed afterwards: remove the invoice and enter it again |
+| | Line | Link to a forecast line | A line that earns revenue (Rate card or Fixed) |
+| Risk | Code | Given by the app | R-001, R-002 and so on. Never typed, never changed, never used again after a delete |
+| | Status | System list | Open, Occurred or Closed (`RISK_STATUSES`), checked by the database |
+| | Owner | Link to a person | Someone on the program team, or nobody. Starts as whoever adds the risk when they are on the team. A person who leaves the team stays shown, marked as having left |
+| | Line | Link to a forecast line | Optional |
+| Drawdown | Number | Given by the app | D-001 and up, in the order drawdowns are logged |
+| | Status | System list | Pending, Approved or Rejected (`DRAWDOWN_STATUSES`), checked by the database |
+
+- **Revenue covered.** The forecast estimates a line's cost from its margin. An order replaces that estimate for the revenue it covers: the forecast stops estimating cost for the covered part and counts the order instead. At zero, the order's cost is added on top of the line's estimated cost. The form on POs & invoices suggests the order's value divided by one minus the margin the forecast applies to the line's uncovered revenue, and never more than the line's revenue. A 6,000 order on a line at 40% margin suggests 10,000. The figure is filled in on the form and can be overtyped; nothing in the calculation fills it in, so an order created through the API or an import with no figure starts at zero.
+- **Supplier.** A new order cannot pick a retired supplier. A supplier that has orders is retired, not deleted. An order can be moved to another supplier unless one of its invoice numbers is already on that supplier.
+- **Delete.** An order that has supplier invoices is not deleted: cancel or close it, or remove its invoices first.
+- **Over-invoicing** an order stays allowed and is flagged on the order and in the cockpit.
+- **Client invoiced above revenue.** Client invoices on a line can add up to more than the line's revenue. The line then shows the check **Client invoiced above revenue** (where the forecast's own check is OK), its page says so, and the cockpit counts it under Needs attention. The forecast still counts the line's revenue, not the extra. This flag is raised by the application around the engine's results; the calculation is unchanged.
+- **Paste several risks.** Risk & contingency › Paste several takes one risk per row, in the order title, probability, minimum, most likely, maximum, line code, owner (tab or comma between them). The probability is a percentage from 0 to 100, with or without the sign. The line code and the owner can be left off; the owner is matched to a team member's name, and an empty one is the person pasting. Every row is checked and shown before anything is added, nothing is added while a row is wrong, and a paste adds at most 200 risks. Pasted risks start Open.
+- **Rights.** `commitments.manage` now reads **Record purchase orders and invoices**. Who holds what is unchanged.
+
+API: `POST /programs/:id/purchase-orders` (`poNumber`, `supplierId`, `description`, `lineId`, `amount`, `sellValueCovered`, `status`, `issuedOn`, `note`), `PATCH/DELETE /programs/:id/purchase-orders/:id`, `POST /programs/:id/purchase-orders/:id/invoices`; `GET/POST /programs/:id/commitments` for client invoices (the route, the import kind `client_commitments`, the right `commitments.manage` and the field `sellValueCovered` keep their names so saved import layouts and callers keep working; people read Client invoices and Revenue covered); `POST /programs/:id/risks` (no code in the body; `ownerId`), `POST /programs/:id/risks/paste` (`{ risks: [{ title, probability, min, mostLikely, max, lineCode, owner }] }`), `POST /programs/:id/drawdowns` (answers the number).
 
 ## Starting from a blank database
 

@@ -58,7 +58,7 @@ export const RIGHT_LABELS: Record<Right, string> = {
   'quantities.edit': 'Enter quantities',
   'plan.submit': 'Submit to client',
   'plan.approve': 'Record client approval',
-  'commitments.manage': 'Record commitments, purchase orders and invoices',
+  'commitments.manage': 'Record purchase orders and invoices',
   'snapshots.take': 'Take a snapshot',
   'risks.manage': 'Maintain the risk register',
   'contingency.draw': 'Log contingency drawdowns',

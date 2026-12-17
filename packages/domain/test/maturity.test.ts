@@ -92,7 +92,9 @@ describe('wording', () => {
 describe('client records', () => {
   it('are invoices only', () => {
     const base = { reference: 'INV-1', lineId: '00000000-0000-4000-8000-000000000001', amount: 10 };
-    expect(commitmentCreateSchema.parse(base).type).toBe('Invoice');
+    // A client invoice has no type to choose: the field is accepted only as what it always is.
+    expect(commitmentCreateSchema.parse(base).type).toBeUndefined();
+    expect(commitmentCreateSchema.parse({ ...base, type: 'Invoice' }).type).toBe('Invoice');
     expect(() => commitmentCreateSchema.parse({ ...base, type: 'Budget Approved' })).toThrow();
   });
 });

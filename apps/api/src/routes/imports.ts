@@ -86,7 +86,7 @@ const summaryOf = (r: ImportRow) => ({
 const previewOf = (r: ImportRow) => {
   if (isRecordKind(r.kind)) {
     const plan = r.plan as RecordPlan;
-    return { ...summaryOf(r), mapping: r.mapping, log: plan.log, records: plan.records.map(({ id, version, ...rest }) => (void id, void version, rest)) };
+    return { ...summaryOf(r), mapping: r.mapping, log: plan.log, newSuppliers: plan.newSuppliers ?? [], records: plan.records.map(({ id, version, ...rest }) => (void id, void version, rest)) };
   }
   const plan = r.plan as RateCardPlan;
   return {
@@ -312,8 +312,9 @@ export function importRoutes(app: FastifyInstance, db: Db) {
   });
 
   /** Plans an import against the current data. */
-  async function planImport(t: Db, row: ImportRow, mapping: unknown): Promise<RateCardPlan | RecordPlan> {
-    if (isRecordKind(row.kind)) return planRecords(row.sheets as Sheet[], mapping as RecordImportMapping, await currentRecords(t, row.programId, row.kind));
+  async function planImport(t: Db, row: ImportRow, mapping: unknown, who: Principal): Promise<RateCardPlan | RecordPlan> {
+    // A purchase order file may name suppliers the program lacks: they are added only for someone who may maintain the catalog.
+    if (isRecordKind(row.kind)) return planRecords(row.sheets as Sheet[], mapping as RecordImportMapping, await currentRecords(t, row.programId, row.kind, { maySuppliers: can(who, 'catalog.manage') }));
     return planRateCard(row.sheets as Sheet[], mapping as RateCardMapping, await currentRates(t, row.programId));
   }
 
@@ -330,7 +331,7 @@ export function importRoutes(app: FastifyInstance, db: Db) {
       mapping = rateCardMappingSchema.parse(req.body);
       clientCardRight(who, mapping);
     }
-    const planned = await planImport(db, row, mapping);
+    const planned = await planImport(db, row, mapping, who);
     const [after] = await db
       .update(imports)
       .set({ mapping, plan: planned, status: 'previewed', version: sql`${imports.version} + 1`, updatedAt: new Date(), updatedBy: who.userId })
@@ -350,14 +351,14 @@ export function importRoutes(app: FastifyInstance, db: Db) {
       if (!row) throw notFound('Import not found');
       if (row.status !== 'previewed' || !row.plan || !row.mapping) throw conflict('Preview this import before committing it');
       if (row.version !== version) throw conflict('This import was changed by someone else. Reload and try again.');
-      const replanned = await planImport(t, row, row.mapping);
+      const replanned = await planImport(t, row, row.mapping, who);
       if (fingerprint(replanned) !== fingerprint(row.plan as RateCardPlan | RecordPlan)) {
         throw conflict(`The ${isRecordKind(row.kind) ? 'records' : 'catalog or rates'} changed since this preview. Preview again before committing.`);
       }
       if (replanned.summary.errors > 0) throw new HttpError(422, 'The load log has errors. Fix the mapping or the file, then preview again.');
       if (isRecordKind(row.kind)) {
         const recordPlan = replanned as RecordPlan;
-        const written = await applyRecordPlan(t, { programId, actorId: who.userId, plan: recordPlan, current: await currentRecords(t, programId, row.kind) });
+        const written = await applyRecordPlan(t, { programId, actorId: who.userId, plan: recordPlan, current: await currentRecords(t, programId, row.kind, { maySuppliers: can(who, 'catalog.manage') }) });
         const [after] = await t
           .update(imports)
           .set({ status: 'committed', version: sql`${imports.version} + 1`, updatedAt: new Date(), updatedBy: who.userId })

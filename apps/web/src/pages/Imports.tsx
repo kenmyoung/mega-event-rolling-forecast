@@ -41,15 +41,14 @@ const STATUS_LABEL: Record<string, string> = { uploaded: 'Uploaded', previewed: 
 const FIELD_LABELS: Record<string, string> = {
   poNumber: 'PO number',
   invoiceNumber: 'Invoice number',
-  reference: 'Reference',
+  reference: 'Invoice number',
   line: 'Forecast line code',
   amount: 'Amount',
   supplier: 'Supplier',
   status: 'Status',
-  sellValueCovered: 'Sell value covered',
+  sellValueCovered: 'Revenue covered',
   issuedOn: 'Issued on',
   invoicedOn: 'Invoiced on',
-  type: 'Type',
   date: 'Date',
   note: 'Note',
   description: 'Description',
@@ -947,6 +946,7 @@ function RecordChanges({ detail, cur }: { detail: ImportDetail; cur: string }) {
   const types = Object.fromEntries((detail.fields ?? []).map((f) => [f.field, f.type]));
   const rows = (detail.records ?? []).filter((r) => r.action === 'create' || r.changed.length);
   const keyField = detail.fields?.[0]?.field ?? 'key';
+  const newSuppliers = detail.newSuppliers ?? [];
   if (!rows.length) return null;
   return (
     <section className="card" aria-label="Changes">
@@ -954,6 +954,14 @@ function RecordChanges({ detail, cur }: { detail: ImportDetail; cur: string }) {
         <h2>Changes</h2>
         <span className="hint">{number(rows.length)} records</span>
       </div>
+      {newSuppliers.length > 0 && (
+        <div className="callout" role="note" aria-label="Suppliers this load adds">
+          <strong>
+            {newSuppliers.length === 1 ? 'This file names a supplier that is not in Suppliers.' : `This file names ${number(newSuppliers.length)} suppliers that are not in Suppliers.`}
+          </strong>{' '}
+          Loading adds {newSuppliers.length === 1 ? 'it' : 'them'}: {newSuppliers.join(', ')}. If one is a typing slip for a supplier you have, fix the file and upload it again.
+        </div>
+      )}
       <div className="table-wrap">
         <table className="data compact" style={{ minWidth: 720 }}>
           <thead>

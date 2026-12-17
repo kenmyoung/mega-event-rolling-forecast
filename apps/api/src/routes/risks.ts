@@ -4,30 +4,36 @@
 // Drawdowns at or below the program's approval threshold are approved on
 // entry. Above it they wait for someone with contingency.approve who did
 // not request it. Only approved drawdowns count as drawn.
+//
+// The app gives a risk its code (R-001 and up) and a drawdown its number
+// (D-001 and up). A risk's owner is a person on the program's team.
 
-import { and, asc, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
-import { can, deleteSchema, drawdownCreateSchema, drawdownDecisionSchema, impactsOrdered, riskCreateSchema, riskUpdateSchema, type Principal } from '@rolling-forecast/domain';
+import { can, deleteSchema, drawdownCreateSchema, drawdownDecisionSchema, impactsOrdered, pastedRiskProblem, riskCreateSchema, riskPasteSchema, riskUpdateSchema, type Principal } from '@rolling-forecast/domain';
 import { calculateProgram, pert } from '@rolling-forecast/engine';
 import { audit, businessFields } from '../audit.js';
 import { principalFor } from '../auth.js';
 import type { Db } from '../db/client.js';
 import { contingencyDrawdowns, forecastLines, programs, risks, users } from '../db/schema.js';
 import { loadProgramInput } from '../forecast/input.js';
+import { nextDrawdownNumbers, nextRiskCodes, readRisks, teamNames, type RiskView } from '../forecast/order-records.js';
 import { conflict, forbidden, HttpError, notFound } from '../http.js';
 
-type RiskRow = typeof risks.$inferSelect;
 type DrawRow = typeof contingencyDrawdowns.$inferSelect;
 const badRequest = (m: string) => new HttpError(400, m);
 const stale = (what: string) => conflict(`This ${what} was changed by someone else. Reload and try again.`);
+const NOT_ON_TEAM = "The owner must be someone on the program's team.";
 
-function riskView(r: RiskRow, lineCode: Map<string, string>, draws: DrawRow[]) {
+function riskView(r: RiskView, lineCode: Map<string, string>, draws: DrawRow[]) {
   const impacts = { min: Number(r.minImpact), mostLikely: Number(r.likelyImpact), max: Number(r.maxImpact) };
   const probability = Number(r.probability);
   const p = pert({ id: r.code, status: 'Open', probability, ...impacts });
   const mine = draws.filter((d) => d.riskId === r.id);
   return {
-    id: r.id, code: r.code, title: r.title, status: r.status, probability, ...impacts, owner: r.owner,
+    id: r.id, code: r.code, title: r.title, status: r.status, probability, ...impacts,
+    // The owner's name stays on the risk after they leave the team; ownerLeft says so.
+    ownerId: r.ownerId, owner: r.ownerName, ownerLeft: !!r.ownerId && !r.ownerOnTeam,
     lineId: r.lineId, lineCode: r.lineId ? (lineCode.get(r.lineId) ?? null) : null, trigger: r.trigger, response: r.response, version: r.version,
     pert: p,
     /** Probability × PERT, counted in exposure while Open. */
@@ -59,11 +65,11 @@ export function riskRoutes(app: FastifyInstance, db: Db) {
     const { programId } = req.params as { programId: string };
     await viewer(req, programId);
     const [rows, lines, draws] = await Promise.all([
-      db.select().from(risks).where(and(eq(risks.programId, programId), isNull(risks.deletedAt))).orderBy(asc(risks.code)),
+      readRisks(db, programId),
       lineCodes(programId),
       liveDraws(programId),
     ]);
-    return rows.map((r) => riskView(r, lines.code, draws));
+    return rows.sort((a, b) => a.code.localeCompare(b.code, undefined, { numeric: true })).map((r) => riskView(r, lines.code, draws));
   });
 
   app.post('/programs/:programId/risks', async (req, reply) => {
@@ -71,21 +77,67 @@ export function riskRoutes(app: FastifyInstance, db: Db) {
     const who = await principalFor(db, req, programId);
     if (!can(who, 'risks.manage')) throw forbidden();
     const b = riskCreateSchema.parse(req.body);
-    const lines = await lineCodes(programId);
+    const [lines, team] = await Promise.all([lineCodes(programId), teamNames(db, programId)]);
     if (b.lineId && !lines.live.has(b.lineId)) throw badRequest('Unknown line');
+    if (b.ownerId && !team.has(b.ownerId)) throw badRequest(NOT_ON_TEAM);
+    // Left out, the owner is whoever adds the risk, when they are on the team.
+    const ownerId = b.ownerId === undefined ? (team.has(who.userId) ? who.userId : null) : b.ownerId;
     const created = await db.transaction(async (tx) => {
+      // The app gives the risk its code.
+      const [code] = await nextRiskCodes(tx as Db, programId, 1);
       const [r] = await tx
         .insert(risks)
         .values({
-          programId, code: b.code, title: b.title, status: b.status, probability: String(b.probability), minImpact: String(b.min), likelyImpact: String(b.mostLikely), maxImpact: String(b.max),
-          owner: b.owner, lineId: b.lineId, trigger: b.trigger, response: b.response, createdBy: who.userId, updatedBy: who.userId,
+          programId, code: code!, title: b.title, status: b.status, probability: String(b.probability), minImpact: String(b.min), likelyImpact: String(b.mostLikely), maxImpact: String(b.max),
+          ownerId, lineId: b.lineId, trigger: b.trigger, response: b.response, createdBy: who.userId, updatedBy: who.userId,
         })
         .returning();
       await audit(tx as Db, { programId, actorId: who.userId, entity: 'risk', entityId: r!.id, action: 'create', after: businessFields(r!) });
       return r!;
     });
     reply.status(201);
-    return riskView(created, lines.code, []);
+    return riskView((await readRisks(db, programId, eq(risks.id, created.id)))[0]!, lines.code, []);
+  });
+
+  // Several risks at once, each given the next code. Every row must be right, or none is added.
+  app.post('/programs/:programId/risks/paste', async (req, reply) => {
+    const { programId } = req.params as { programId: string };
+    const who = await principalFor(db, req, programId);
+    if (!can(who, 'risks.manage')) throw forbidden();
+    const body = riskPasteSchema.parse(req.body);
+    const created = await db.transaction(async (tx) => {
+      const t = tx as Db;
+      const [lineRows, team] = await Promise.all([
+        tx.select({ id: forecastLines.id, code: forecastLines.code }).from(forecastLines).where(and(eq(forecastLines.programId, programId), isNull(forecastLines.deletedAt))),
+        teamNames(t, programId),
+      ]);
+      const key = (v: string) => v.trim().toLowerCase();
+      const have = { lines: lineRows.map((l) => l.code), people: [...team.values()] };
+      for (const [i, r] of body.risks.entries()) {
+        const problem = pastedRiskProblem(r, have);
+        if (problem) throw badRequest(`Row ${i + 1}: ${problem}. Nothing was added.`);
+      }
+      const lineId = new Map(lineRows.map((l) => [key(l.code), l.id]));
+      const personId = new Map([...team].map(([id, name]) => [key(name), id]));
+      // A row with no owner is owned by whoever pastes, when they are on the team.
+      const mine = team.has(who.userId) ? who.userId : null;
+      const codes = await nextRiskCodes(t, programId, body.risks.length);
+      const made: { id: string; code: string }[] = [];
+      for (const [i, r] of body.risks.entries()) {
+        const [row] = await tx
+          .insert(risks)
+          .values({
+            programId, code: codes[i]!, title: r.title, status: 'Open', probability: String(r.probability), minImpact: String(r.min), likelyImpact: String(r.mostLikely), maxImpact: String(r.max),
+            ownerId: r.owner ? personId.get(key(r.owner))! : mine, lineId: r.lineCode ? lineId.get(key(r.lineCode))! : null, createdBy: who.userId, updatedBy: who.userId,
+          })
+          .returning();
+        await audit(t, { programId, actorId: who.userId, entity: 'risk', entityId: row!.id, action: 'create', after: businessFields(row!) });
+        made.push({ id: row!.id, code: row!.code });
+      }
+      return made;
+    });
+    reply.status(201);
+    return { added: created };
   });
 
   app.patch('/programs/:programId/risks/:riskId', async (req) => {
@@ -99,6 +151,8 @@ export function riskRoutes(app: FastifyInstance, db: Db) {
     if (!impactsOrdered(merged)) throw badRequest('Impacts must run minimum ≤ most likely ≤ maximum');
     const lines = await lineCodes(programId);
     if (rest.lineId && !lines.live.has(rest.lineId)) throw badRequest('Unknown line');
+    // A new owner is someone on the team. An owner who has left stays until the risk is given another.
+    if (rest.ownerId && rest.ownerId !== before.ownerId && !(await teamNames(db, programId)).has(rest.ownerId)) throw badRequest(NOT_ON_TEAM);
     const changes: Partial<typeof risks.$inferInsert> = { ...rest };
     if (min !== undefined) changes.minImpact = String(min);
     if (mostLikely !== undefined) changes.likelyImpact = String(mostLikely);
@@ -114,7 +168,7 @@ export function riskRoutes(app: FastifyInstance, db: Db) {
       await audit(tx as Db, { programId, actorId: who.userId, entity: 'risk', entityId: riskId, action: 'update', before: businessFields(before), after: businessFields(a) });
       return a;
     });
-    return riskView(after, lines.code, await liveDraws(programId));
+    return riskView((await readRisks(db, programId, eq(risks.id, after.id)))[0]!, lines.code, await liveDraws(programId));
   });
 
   app.delete('/programs/:programId/risks/:riskId', async (req) => {
@@ -155,7 +209,7 @@ export function riskRoutes(app: FastifyInstance, db: Db) {
 
   function drawView(d: DrawRow, who: Principal, ctx: { lineCode: string; risk?: { code: string; title: string }; nameOf: Map<string, string> }) {
     return {
-      id: d.id, riskId: d.riskId, riskCode: ctx.risk?.code ?? '', riskTitle: ctx.risk?.title ?? '', lineId: d.lineId, lineCode: ctx.lineCode,
+      id: d.id, number: d.number, riskId: d.riskId, riskCode: ctx.risk?.code ?? '', riskTitle: ctx.risk?.title ?? '', lineId: d.lineId, lineCode: ctx.lineCode,
       amount: Number(d.amount), date: d.date, note: d.note, status: d.status, version: d.version,
       requestedByName: d.createdBy ? (ctx.nameOf.get(d.createdBy) ?? '') : '', decidedByName: d.decidedBy ? (ctx.nameOf.get(d.decidedBy) ?? '') : '',
       decidedAt: d.decidedAt, decisionNote: d.decisionNote,
@@ -179,10 +233,12 @@ export function riskRoutes(app: FastifyInstance, db: Db) {
     const threshold = Number(program?.threshold ?? 0);
     const auto = b.amount <= threshold;
     const created = await db.transaction(async (tx) => {
+      // The app gives the drawdown its number.
+      const [number] = await nextDrawdownNumbers(tx as Db, programId, 1);
       const [d] = await tx
         .insert(contingencyDrawdowns)
         .values({
-          programId, riskId: b.riskId, lineId: b.lineId, amount: String(b.amount), date: b.date, note: b.note,
+          programId, number: number!, riskId: b.riskId, lineId: b.lineId, amount: String(b.amount), date: b.date, note: b.note,
           status: auto ? 'Approved' : 'Pending', decidedBy: auto ? who.userId : null, decidedAt: auto ? new Date() : null,
           decisionNote: auto ? 'Within the approval threshold' : '', createdBy: who.userId, updatedBy: who.userId,
         })

@@ -10,7 +10,7 @@ import { and, eq, getTableColumns, inArray, isNull, ne, sql, type SQL } from 'dr
 import { alias, type AnyPgColumn } from 'drizzle-orm/pg-core';
 import { LIST_LABELS, type ReferenceList } from '@rolling-forecast/domain';
 import type { Db } from '../db/client.js';
-import { assumptionDefs, catalogItems, clientRates, mixComponents, mixProfiles, quantityRows, recipes, referenceItems, supplierRates, teamPositions } from '../db/schema.js';
+import { assumptionDefs, catalogItems, clientRates, mixComponents, mixProfiles, purchaseOrders, quantityRows, recipes, referenceItems, supplierRates, teamPositions } from '../db/schema.js';
 import { conflict, HttpError } from '../http.js';
 import { describeUse, type Usage } from '../lists.js';
 
@@ -116,6 +116,7 @@ const MIXES: What = ['mix', 'mixes'];
 const VARIANTS: What = ['variant', 'variants'];
 const ROWS: What = ['quantity row', 'quantity rows'];
 const POSITIONS: What = ['team position', 'team positions'];
+const ORDERS: What = ['purchase order', 'purchase orders'];
 
 class Counts {
   readonly byId = new Map<string, Usage>();
@@ -172,8 +173,8 @@ export async function itemUsage(db: Db, programId: string, itemIds?: string[]): 
 
 /** How many of the uses are quantity rows and team positions: the records that take their shape from the item. */
 export const rowUses = (u: Usage | undefined) => (u?.parts ?? []).filter((p) => p.what === ROWS || p.what === POSITIONS).reduce((s, p) => s + p.n, 0);
-export const usesOf = (u: Usage | undefined, kind: 'clientRates' | 'mixes' | 'rows' | 'recipes') =>
-  (u?.parts ?? []).filter((p) => p.what === { clientRates: CLIENT_RATES, mixes: MIXES, rows: ROWS, recipes: RECIPES }[kind]).reduce((s, p) => s + p.n, 0);
+export const usesOf = (u: Usage | undefined, kind: 'clientRates' | 'mixes' | 'rows' | 'recipes' | 'quotes' | 'orders') =>
+  (u?.parts ?? []).filter((p) => p.what === { clientRates: CLIENT_RATES, mixes: MIXES, rows: ROWS, recipes: RECIPES, quotes: QUOTES, orders: ORDERS }[kind]).reduce((s, p) => s + p.n, 0);
 
 /** What uses each mix: the quantity rows that link to it. */
 export async function mixUsage(db: Db, programId: string): Promise<Map<string, Usage>> {
@@ -183,11 +184,15 @@ export async function mixUsage(db: Db, programId: string): Promise<Map<string, U
   return out.byId;
 }
 
-/** How many quotes each supplier has, expired ones included. */
+/** What uses each supplier: its quotes, expired ones included, and the purchase orders that link to it. */
 export async function supplierUsage(db: Db, programId: string): Promise<Map<string, Usage>> {
   const out = new Counts();
-  const rows = await db.select({ id: supplierRates.supplierId, n }).from(supplierRates).where(and(eq(supplierRates.programId, programId), isNull(supplierRates.deletedAt))).groupBy(supplierRates.supplierId);
+  const [rows, orders] = await Promise.all([
+    db.select({ id: supplierRates.supplierId, n }).from(supplierRates).where(and(eq(supplierRates.programId, programId), isNull(supplierRates.deletedAt))).groupBy(supplierRates.supplierId),
+    db.select({ id: purchaseOrders.supplierId, n }).from(purchaseOrders).where(and(eq(purchaseOrders.programId, programId), isNull(purchaseOrders.deletedAt))).groupBy(purchaseOrders.supplierId),
+  ]);
   for (const r of rows) out.add(r.id, QUOTES, r.n);
+  for (const r of orders) out.add(r.id, ORDERS, r.n);
   return out.byId;
 }
 

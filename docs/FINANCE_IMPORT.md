@@ -4,7 +4,8 @@ Finance records reach the forecast in two ways: entered by hand (`/commitments`,
 `/purchase-orders`, `/purchase-orders/:id/invoices`), or imported from a
 finance-system export. Both need `commitments.manage` (Program Director,
 Finance lead) and `costs.view`. Venue roles never see these records or the
-line figures they drive.
+line figures they drive. The fields and their rules are in
+[PROGRAM_SETUP.md](PROGRAM_SETUP.md#purchase-orders-invoices-risks-and-drawdowns).
 
 ## How an import runs
 
@@ -24,7 +25,7 @@ because a mapping says which column holds which field.
 3. **Commit.** Send `POST /imports/:importId/commit` with `{ version }`.
    - Commit plans the import again. If the result differs from the preview, it returns 409. This happens when someone has changed a record the file touches, or a value the preview showed.
    - If the load log has any errors, commit returns 422.
-   - The commit is written as one audit event (`record_import`). It holds the file's hash, the summary, the load log and the ids it wrote.
+   - The commit is written as one audit event (`record_import`). It holds the file's hash, the summary, the load log, the ids it wrote and the suppliers it added; each supplier added also has its own audit entry.
 
 ## Mapping
 
@@ -32,7 +33,7 @@ because a mapping says which column holds which field.
 {
   "sheet": "CSV",
   "headerRow": 1,
-  "columns": { "poNumber": "A", "supplier": "B", "line": "C", "amount": "D", "status": "E" },
+  "columns": { "poNumber": "A", "supplier": "B", "description": "C", "line": "D", "amount": "E", "status": "F" },
   "defaults": { "status": "Open" },
   "note": "Weekly PO export"
 }
@@ -44,22 +45,27 @@ The first field listed for each kind is the record's number. The import uses it 
 
 | Kind | Fields (required in bold) |
 |---|---|
-| purchase_orders | **poNumber**, **line** (forecast line code), **amount**, supplier, status (Open, Closed, Cancelled; default Open), sellValueCovered, issuedOn, note |
+| purchase_orders | **poNumber**, **line** (forecast line code), **amount**, supplier (a supplier's name; needed on a new order), description (at most 120 characters), status (Open, Closed, Cancelled; default Open), sellValueCovered (shown as Revenue covered), issuedOn, note |
 | supplier_invoices | **invoiceNumber**, **poNumber** (must exist), **amount**, invoicedOn, note |
-| client_commitments | **reference**, **line**, **amount**, date, note. These are client invoices: the only client record. A `type` column is not needed; where a file has one, every row must say Invoice |
+| client_commitments | **reference** (the invoice number), **line** (a Rate card or Fixed line), **amount**, date, note. These are client invoices: the only client record, shown as Client invoices. There is no type; a `type` column or default in a layout saved earlier is ignored |
 
 ## Rules
 
-- **Matching.** Each row is matched by its number. A supplier invoice is matched by its invoice number within its PO.
+- **Matching.** Each row is matched by its number, ignoring capitals and end spaces; a record keeps the spelling it has. A supplier invoice is matched by its invoice number within its PO.
   - A new number creates a record.
   - An existing number with different values updates the record. Only the fields the mapping supplies are changed, so a note added by hand stays.
   - Identical rows are counted as unchanged.
 - **Records missing from the file are not touched.** An export does not have to contain every record. To remove a record, delete it by hand, with a reason.
 - **Amounts** can be written as `1250`, `1,250.50`, `$1,250` or `(300)` (negative).
 - **Dates** must be ISO (`2030-04-01`) or Excel date cells. Ambiguous forms such as `04/05/2030` are refused rather than guessed.
-- **Status and type** values are matched without regard to case.
+- **Status** values are matched without regard to case.
+- **Suppliers.** A supplier is matched by name, ignoring capitals and end spaces. A name that is not in Suppliers is listed in the preview, in the load log and above the changes, and loading adds it as a supplier, when the person loading may maintain the catalog (`catalog.manage`). Otherwise those rows are held back with a warning and the rest of the file loads; they load once someone adds the supplier. An empty supplier on a row for an order that exists leaves that order's supplier alone. A retired supplier is refused, except on an order that already has it.
+- **Revenue covered** is loaded as the file gives it. A new order with no figure starts at zero: the suggestion on the form is not applied by an import.
 - **Errors** block commit:
   - an unknown forecast line or PO;
+  - a new purchase order with no supplier, or a supplier that is retired;
+  - a supplier invoice number that the same supplier already has on another order;
+  - a client invoice on an Expense line;
   - a value that is not a number, date or allowed choice;
   - an empty required field;
   - the same number twice in one file.

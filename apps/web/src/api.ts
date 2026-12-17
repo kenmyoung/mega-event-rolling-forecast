@@ -148,6 +148,8 @@ export interface Cockpit {
     expenseNoRows?: number;
     expenseOverPlan?: number;
     overInvoicedPOs: number;
+    /** Lines the client has been invoiced more on than they are worth. */
+    linesInvoicedAboveRevenue: number;
     venuesWithoutOwner?: number;
     flaggedLines: { code: string; check: string }[];
   };
@@ -193,6 +195,8 @@ export interface Line {
   committedCost?: number;
   etc?: number;
   marginSource?: string;
+  /** The margin the forecast applies to revenue no purchase order covers yet. */
+  marginUncommitted?: number;
   check?: string;
   rateCardCost?: number;
   downsideCost?: number;
@@ -451,10 +455,12 @@ export interface Supplier {
   name: string;
   description: string;
   address: string;
-  /** A retired supplier is not offered for new quotes and keeps the ones it has. */
+  /** A retired supplier is not offered for new quotes or purchase orders and keeps the ones it has. */
   retired: boolean;
   /** How many quotes it has, expired ones included. */
   quotes: number;
+  /** How many purchase orders link to it. */
+  orders: number;
   version: number;
 }
 
@@ -737,7 +743,11 @@ export interface RiskRow {
   min: number;
   mostLikely: number;
   max: number;
+  /** A person on the program's team; null = nobody. */
+  ownerId: string | null;
   owner: string;
+  /** The owner is no longer on the program's team. */
+  ownerLeft: boolean;
   lineId: string | null;
   lineCode: string | null;
   trigger: string;
@@ -751,6 +761,8 @@ export interface RiskRow {
 
 export interface Drawdown {
   id: string;
+  /** Given by the app (D-001 and up). */
+  number: string;
   riskId: string;
   riskCode: string;
   riskTitle: string;
@@ -866,7 +878,6 @@ export interface Commitment {
   reference: string;
   lineId: string;
   lineCode: string;
-  type: string;
   amount: number;
   date: string | null;
   note: string;
@@ -885,7 +896,13 @@ export interface Invoice {
 export interface PurchaseOrder {
   id: string;
   poNumber: string;
+  /** What the order buys, in a few words; '' when none was given. */
+  description: string;
+  /** The supplier record; null only on an order from before orders linked to suppliers that named none. */
+  supplierId: string | null;
+  /** The supplier's name as it is now. */
   supplier: string;
+  supplierRetired: boolean;
   lineId: string;
   lineCode: string;
   status: 'Open' | 'Closed' | 'Cancelled';

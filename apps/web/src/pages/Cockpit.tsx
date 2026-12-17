@@ -416,6 +416,8 @@ function Attention({ c, programId, preview, proposals, currency, base }: { c: Co
   if (a.venuesWithoutOwner) items.push({ tone: 'warn', to: 'venues', text: <><strong>{n(a.venuesWithoutOwner, 'venue', 'venues')}</strong> with no Venue Owner yet</> });
   if (a.rowsFlagged > 0) items.push({ tone: 'warn', to: 'lines', text: <><strong>{a.rowsFlagged} quantity rows</strong> could not be fully priced</> });
   if (a.overInvoicedPOs > 0) items.push({ tone: 'warn', text: <><strong>{a.overInvoicedPOs} purchase orders</strong> invoiced beyond their value</> });
+  if (a.linesInvoicedAboveRevenue > 0)
+    items.push({ tone: 'warn', to: 'lines', text: <><strong>{n(a.linesInvoicedAboveRevenue, 'line has', 'lines have')}</strong> client invoices adding up to more than the line’s revenue: the extra is not counted</> });
   if (a.estimatesNotReady)
     items.push({ tone: 'warn', to: 'lines', text: <><strong>{n(a.estimatesNotReady, 'line has', 'lines have')}</strong> quantities that are not in the forecast yet: mark the estimate ready when they are</> });
   if (a.revisionsOpen)

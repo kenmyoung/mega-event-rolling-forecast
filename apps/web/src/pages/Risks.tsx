@@ -1,17 +1,19 @@
 // Risk and contingency: the contingency position, the risk register priced
 // by PERT, and contingency drawdowns with approval above the threshold.
+// The app gives a risk its code and a drawdown its number. A risk's owner is
+// a person on the program's team.
 
-import { lineTitle } from '@rolling-forecast/domain';
+import { lineTitle, parsePastedRisks, RISK_PASTE_COLUMNS, RISK_PASTE_MAX } from '@rolling-forecast/domain';
 import { lineCategory } from '../lines-view';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useState, type ReactNode } from 'react';
+import { useId, useState, type ReactNode } from 'react';
 import { api, type Contingency, type Drawdown, type RiskRow } from '../api';
 import { useProgram } from '../components/Shell';
 import { UnsavedNote, UnsavedScope, useDiscardGuard, useUnsavedChanges } from '../components/Unsaved';
 import { ErrorBox, Kpi, Skeletons } from '../components/ui';
 import { date, money, number, pct } from '../format';
-import { RISK_KEYS, useContingency, useDrawdowns, useLines, useRisks } from '../queries';
+import { RISK_KEYS, useContingency, useDrawdowns, useLines, useMe, useMembers, useRisks } from '../queries';
 
 const STATUS_CHIP: Record<string, string> = { Open: 'risk', Occurred: 'blue', Closed: '', Pending: 'risk', Approved: 'good', Rejected: '' };
 
@@ -105,14 +107,14 @@ function ContingencyPanel({ c, cur }: { c: Contingency; cur: string }) {
 // ------------------------------------------------------------------ register
 
 interface RiskForm {
-  code: string;
   title: string;
   status: RiskRow['status'];
   probability: string;
   min: string;
   mostLikely: string;
   max: string;
-  owner: string;
+  /** A person on the program's team; '' = nobody. */
+  ownerId: string;
   lineId: string;
   trigger: string;
   response: string;
@@ -120,12 +122,13 @@ interface RiskForm {
 
 const toForm = (r?: RiskRow): RiskForm =>
   r
-    ? { code: r.code, title: r.title, status: r.status, probability: String(Math.round(r.probability * 1000) / 10), min: String(r.min), mostLikely: String(r.mostLikely), max: String(r.max), owner: r.owner, lineId: r.lineId ?? '', trigger: r.trigger, response: r.response }
-    : { code: '', title: '', status: 'Open', probability: '', min: '', mostLikely: '', max: '', owner: '', lineId: '', trigger: '', response: '' };
+    ? { title: r.title, status: r.status, probability: String(Math.round(r.probability * 1000) / 10), min: String(r.min), mostLikely: String(r.mostLikely), max: String(r.max), ownerId: r.ownerId ?? '', lineId: r.lineId ?? '', trigger: r.trigger, response: r.response }
+    : { title: '', status: 'Open', probability: '', min: '', mostLikely: '', max: '', ownerId: '', lineId: '', trigger: '', response: '' };
 
 function Register({ risks, programId, cur, canManage }: { risks: RiskRow[]; programId: string; cur: string; canManage: boolean }) {
   const [editing, setEditing] = useState<string | null>(null);
   const [show, setShow] = useState<'open' | 'all'>('open');
+  const [said, setSaid] = useState('');
   const edit = useDiscardGuard();
   const shown = show === 'open' ? risks.filter((r) => r.status !== 'Closed') : risks;
   const m = (v: number) => money(v, cur);
@@ -143,16 +146,38 @@ function Register({ risks, programId, cur, canManage }: { risks: RiskRow[]; prog
               All
             </button>
           </div>
+          {canManage && editing !== 'paste' && (
+            <button type="button" className="btn small" onClick={() => void edit.guard(() => (setSaid(''), setEditing('paste')))}>
+              Paste several
+            </button>
+          )}
           {canManage && editing !== 'new' && (
-            <button type="button" className="btn primary small" onClick={() => void edit.guard(() => setEditing('new'))}>
+            <button type="button" className="btn primary small" onClick={() => void edit.guard(() => (setSaid(''), setEditing('new')))}>
               Add risk
             </button>
           )}
         </div>
       </div>
+      {said && (
+        <p className="hint" role="status" style={{ padding: '0 20px' }}>
+          {said}
+        </p>
+      )}
       {editing === 'new' && (
         <div style={{ padding: '0 20px' }}>
           <RiskEditor programId={programId} onDone={() => setEditing(null)} />
+        </div>
+      )}
+      {editing === 'paste' && (
+        <div style={{ padding: '0 20px 16px' }}>
+          <PasteRisks
+            programId={programId}
+            onCancel={() => setEditing(null)}
+            onDone={(text) => {
+              setSaid(text);
+              setEditing(null);
+            }}
+          />
         </div>
       )}
       {shown.length === 0 ? (
@@ -199,7 +224,7 @@ function Register({ risks, programId, cur, canManage }: { risks: RiskRow[]; prog
                     <td>
                       <strong style={{ fontWeight: 600 }}>{r.title}</strong>
                       <span className="sub">
-                        {[r.code !== r.title && r.code, r.lineCode && `Line ${r.lineCode}`, r.owner].filter(Boolean).join(' · ')}
+                        {[r.code !== r.title && r.code, r.lineCode && `Line ${r.lineCode}`, r.owner && (r.ownerLeft ? `${r.owner} (has left the team)` : r.owner)].filter(Boolean).join(' · ')}
                         {r.response ? ` · Response: ${r.response}` : ''}
                       </span>
                     </td>
@@ -249,8 +274,15 @@ function F({ label, children, wide }: { label: string; children: ReactNode; wide
 function RiskEditor({ programId, risk, onDone }: { programId: string; risk?: RiskRow; onDone: () => void }) {
   const { preview } = useProgram();
   const lines = useLines(programId, preview);
+  const members = useMembers(programId);
+  const me = useMe();
   const refresh = useRefresh();
   const [f, setF] = useState<RiskForm>(() => toForm(risk));
+  // One row per person, whatever roles they hold.
+  const people = [...new Map((members.data ?? []).map((x) => [x.userId, x.displayName])).entries()].sort((a, b) => a[1].localeCompare(b[1]));
+  // A new risk starts with whoever adds it as its owner, when they are on the team.
+  const [ownerPicked, setOwnerPicked] = useState(false);
+  const ownerId = risk || ownerPicked ? f.ownerId : people.some(([id]) => id === me.data?.id) ? (me.data?.id ?? '') : '';
   const set = (p: Partial<RiskForm>) => setF((x) => ({ ...x, ...p }));
   const { dirty } = useUnsavedChanges(f);
   const n = (s: string) => Number(s.replace(/[, ]/g, ''));
@@ -259,11 +291,11 @@ function RiskEditor({ programId, risk, onDone }: { programId: string; risk?: Ris
     mutationFn: () => {
       const body = {
         title: f.title, status: f.status, probability: n(f.probability) / 100, min: n(f.min), mostLikely: n(f.mostLikely), max: n(f.max),
-        owner: f.owner, lineId: f.lineId || null, trigger: f.trigger, response: f.response,
+        ownerId: ownerId || null, lineId: f.lineId || null, trigger: f.trigger, response: f.response,
       };
       return risk
         ? api(`/programs/${programId}/risks/${risk.id}`, { method: 'PATCH', body: { ...body, version: risk.version } })
-        : api(`/programs/${programId}/risks`, { method: 'POST', body: { ...body, code: f.code } });
+        : api(`/programs/${programId}/risks`, { method: 'POST', body });
     },
     onSuccess: async () => {
       await refresh();
@@ -280,13 +312,8 @@ function RiskEditor({ programId, risk, onDone }: { programId: string; risk?: Ris
       }}
     >
       <div className="form-grid">
-        {!risk && (
-          <F label="Code">
-            <input value={f.code} onChange={(e) => set({ code: e.target.value })} required maxLength={64} autoFocus />
-          </F>
-        )}
         <F label="Title" wide>
-          <input value={f.title} onChange={(e) => set({ title: e.target.value })} required maxLength={200} />
+          <input value={f.title} onChange={(e) => set({ title: e.target.value })} required maxLength={200} autoFocus={!risk} />
         </F>
         <F label="Status">
           <select value={f.status} onChange={(e) => set({ status: e.target.value as RiskRow['status'] })}>
@@ -318,7 +345,21 @@ function RiskEditor({ programId, risk, onDone }: { programId: string; risk?: Ris
           </select>
         </F>
         <F label="Owner">
-          <input value={f.owner} onChange={(e) => set({ owner: e.target.value })} maxLength={100} />
+          <select
+            value={ownerId}
+            onChange={(e) => {
+              setOwnerPicked(true);
+              set({ ownerId: e.target.value });
+            }}
+          >
+            <option value="">Nobody yet</option>
+            {risk?.ownerLeft && risk.ownerId && <option value={risk.ownerId}>{risk.owner} (has left the team)</option>}
+            {people.map(([id, name]) => (
+              <option key={id} value={id}>
+                {name}
+              </option>
+            ))}
+          </select>
         </F>
         <F label="Trigger" wide>
           <input value={f.trigger} onChange={(e) => set({ trigger: e.target.value })} maxLength={1000} />
@@ -327,6 +368,10 @@ function RiskEditor({ programId, risk, onDone }: { programId: string; risk?: Ris
           <input value={f.response} onChange={(e) => set({ response: e.target.value })} maxLength={1000} />
         </F>
       </div>
+      <p className="hint">
+        {risk ? `${risk.code} is this risk’s code. The app gave it, and it does not change.` : 'The risk gets its code when it is added.'}
+        {risk?.ownerLeft && ownerId === risk.ownerId ? ` ${risk.owner} has left the team. Pick someone else when the risk has a new owner.` : ''}
+      </p>
       {pertPreview !== null && f.probability.trim() !== '' && (
         <p className="small">
           PERT {number(pertPreview)} · expected {number((n(f.probability) / 100) * pertPreview)}
@@ -341,6 +386,102 @@ function RiskEditor({ programId, risk, onDone }: { programId: string; risk?: Ris
         <button type="button" className="btn small" onClick={onDone}>
           Cancel
         </button>
+        <UnsavedNote dirty={dirty} />
+      </div>
+    </form>
+  );
+}
+
+/** Several risks pasted from a spreadsheet, each checked and shown before anything is added. */
+function PasteRisks({ programId, onDone, onCancel }: { programId: string; onDone: (said: string) => void; onCancel: () => void }) {
+  const { preview, program } = useProgram();
+  const cur = program?.currency ?? 'USD';
+  const id = useId();
+  const lines = useLines(programId, preview);
+  const members = useMembers(programId);
+  const refresh = useRefresh();
+  const [text, setText] = useState('');
+  const { dirty } = useUnsavedChanges(text.trim());
+  const people = [...new Map((members.data ?? []).map((x) => [x.userId, x.displayName])).values()];
+  const rows = parsePastedRisks(text, { lines: (lines.data ?? []).map((l) => l.code), people });
+  const bad = rows.filter((r) => r.problem).length;
+  const tooMany = rows.length > RISK_PASTE_MAX;
+  const ready = rows.length > 0 && !bad && !tooMany && !!lines.data && !!members.data;
+  const create = useMutation({
+    mutationFn: () =>
+      api<{ added: { id: string; code: string }[] }>(`/programs/${programId}/risks/paste`, {
+        method: 'POST',
+        body: { risks: rows.map((r) => ({ title: r.title, probability: r.probability, min: r.min, mostLikely: r.mostLikely, max: r.max, lineCode: r.lineCode, owner: r.owner })) },
+      }),
+    onSuccess: async (res) => {
+      await refresh();
+      const codes = res.added.map((a) => a.code);
+      onDone(codes.length === 1 ? `Added ${codes[0]}.` : `Added ${number(codes.length)} risks, ${codes[0]} to ${codes[codes.length - 1]}.`);
+    },
+  });
+  return (
+    <form
+      className="add-row"
+      aria-label="Paste several risks"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (ready) create.mutate();
+      }}
+    >
+      <div className="form-field wide">
+        <label htmlFor={id}>One risk per row: {RISK_PASTE_COLUMNS.join(', ').toLowerCase()}</label>
+        <textarea id={id} className="field list-paste" rows={6} value={text} onChange={(e) => setText(e.target.value)} placeholder={RISK_PASTE_COLUMNS.join(', ')} autoFocus />
+        <span className="hint">
+          Paste from a spreadsheet, or separate with commas (then write amounts without thousands separators). The probability is a percentage from 0 to 100. The line code and the owner can be left off: the owner is a
+          name on the program’s team, and an empty one is you. Each risk gets its code when it is added and starts Open.
+        </span>
+      </div>
+      {rows.length > 0 && (
+        <div className="table-wrap" style={{ marginTop: 10 }}>
+          <table className="data compact">
+            <thead>
+              <tr>
+                <th scope="col">Row</th>
+                <th scope="col">Title</th>
+                <th scope="col" className="r">
+                  Probability
+                </th>
+                <th scope="col" className="r">
+                  Impact min · likely · max
+                </th>
+                <th scope="col">Line</th>
+                <th scope="col">Owner</th>
+                <th scope="col">Check</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((r) => (
+                <tr key={r.line}>
+                  <td>{r.line}</td>
+                  <td>{r.title}</td>
+                  <td className="r num">{pct(r.probability, 0)}</td>
+                  <td className="r num">
+                    {money(r.min, cur)} · {money(r.mostLikely, cur)} · {money(r.max, cur)}
+                  </td>
+                  <td className="mono">{r.lineCode}</td>
+                  <td>{r.owner || <span className="muted">You</span>}</td>
+                  <td>{r.problem ? <span className="chip risk">{r.problem}</span> : <span className="chip good">OK</span>}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {tooMany && <p className="hint risk-text">A paste adds at most {number(RISK_PASTE_MAX)} risks.</p>}
+      {create.error ? <ErrorBox error={create.error} /> : null}
+      <div className="actions" style={{ marginTop: 12 }}>
+        <button type="submit" className="btn primary small" disabled={!ready || create.isPending}>
+          {create.isPending ? 'Adding…' : rows.length > 1 ? `Add ${number(rows.length)} risks` : 'Add risk'}
+        </button>
+        <button type="button" className="btn small" onClick={onCancel}>
+          Cancel
+        </button>
+        {bad > 0 && <span className="hint">Fix {bad === 1 ? 'the row' : `the ${number(bad)} rows`} marked above. Nothing is added until every row is right.</span>}
         <UnsavedNote dirty={dirty} />
       </div>
     </form>
@@ -375,6 +516,7 @@ function Drawdowns({ draws, risks, programId, cur, canDraw, threshold }: { draws
           <table className="data" style={{ minWidth: 860 }}>
             <thead>
               <tr>
+                <th scope="col">No.</th>
                 <th scope="col">Date</th>
                 <th scope="col">Risk</th>
                 <th scope="col">Line</th>
@@ -408,6 +550,7 @@ function DrawRow({ d, programId, cur }: { d: Drawdown; programId: string; cur: s
   return (
     <>
       <tr>
+        <td className="mono nowrap">{d.number}</td>
         <td>{date(d.date)}</td>
         <td>
           {d.riskTitle || d.riskCode}
@@ -432,7 +575,7 @@ function DrawRow({ d, programId, cur }: { d: Drawdown; programId: string; cur: s
       </tr>
       {d.canDecide && (
         <tr className="decide-row">
-          <td colSpan={6}>
+          <td colSpan={7}>
             <div className="actions">
               <label className="visually-hidden" htmlFor={`note-${d.id}`}>
                 Note
