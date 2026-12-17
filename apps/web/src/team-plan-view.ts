@@ -163,3 +163,12 @@ export function ruleTiming(offsetMonths: number, spreadMonths: number) {
   const when = offsetMonths === 0 ? 'Start month' : `${n} month${n === 1 ? '' : 's'} ${offsetMonths < 0 ? 'before' : 'after'} the start`;
   return spreadMonths > 1 ? `${when}, spread over ${spreadMonths} months` : when;
 }
+
+/**
+ * The catalog items a position can take as its charge-out role: items priced
+ * as Labor that the client is charged for. A retired item is offered only to
+ * the position that already has it.
+ */
+export function chargeRoles<T extends { id: string; pricing: string; side: string; retired: boolean }>(items: readonly T[] | undefined, currentId?: string | null): T[] {
+  return (items ?? []).filter((c) => c.pricing === 'Labor' && c.side !== 'Cost' && (!c.retired || c.id === currentId));
+}

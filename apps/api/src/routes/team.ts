@@ -4,31 +4,78 @@
 // Reading needs costs.view. Individual pay (salary, day cost, bonus and any
 // per-position or per-workstream cost) needs pay.view; without it the plan
 // shows headcount, days, charge rules and revenue, plus the team's total cost.
+//
+// A position links to a value of the Workstreams list, to its charge-out role
+// (a catalog item priced as Labor) and to its benefits and bonus assumptions.
+// Its code is given by the app. Each workstream's team has one tier, moved by
+// the same steps a forecast line takes; while it is approved with no revision
+// open, what the client approved is locked.
 
-import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNull, ne, sql } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
-import { can, deleteSchema, teamActualSchema, teamOneTimeEntrySchema, teamOneTimeRuleCreateSchema, teamOneTimeRuleUpdateSchema, teamDepartureSchema, teamPersonCreateSchema, teamPersonUpdateSchema, teamPositionBulkSchema, teamPositionCreateSchema, teamPositionUpdateSchema, teamSettingsSchema } from '@rolling-forecast/domain';
-import { addMissingWeeks, calculateProgram, matchPlanToPeople, type TeamOneTimeCost, type TeamPersonResult, type TeamPositionResult, type TeamResult } from '@rolling-forecast/engine';
+import {
+  afterTeamStep,
+  can,
+  deleteSchema,
+  LIST_LABELS,
+  positionCode,
+  positionCodeNumber,
+  TEAM_STEP_LABEL,
+  TEAM_STEP_RIGHT,
+  TEAM_STEPS,
+  teamActualSchema,
+  teamDepartureSchema,
+  teamHeld,
+  teamLocked,
+  teamMoveSchema,
+  teamOneTimeEntrySchema,
+  teamOneTimeRuleCreateSchema,
+  teamOneTimeRuleUpdateSchema,
+  teamPeopleBulkSchema,
+  teamPersonCreateSchema,
+  teamPersonUpdateSchema,
+  teamPositionBulkSchema,
+  teamPositionCreateSchema,
+  teamPositionUpdateSchema,
+  teamSettingsSchema,
+  teamStepProblem,
+  teamSteps,
+  teamStepSchema,
+  type Principal,
+  type TeamStep,
+} from '@rolling-forecast/domain';
+import { addMissingWeeks, calculateProgram, matchPlanToPeople, type LineResult, type TeamOneTimeCost, type TeamPersonResult, type TeamPositionResult, type TeamResult } from '@rolling-forecast/engine';
 import { z } from 'zod';
 import { checkAssumptionPick, checkAssumptionPicks, oneTimeUse } from '../assumptions.js';
-import { audit, businessFields } from '../audit.js';
+import { audit, businessFields, type AuditAction } from '../audit.js';
 import { principalFor } from '../auth.js';
 import type { Db } from '../db/client.js';
-import { catalogItems, programs, teamActuals, teamOneTimeEntries, teamOneTimeRules, teamPeople, teamPositions } from '../db/schema.js';
+import { assumptionDefs, catalogItems, programs, referenceItems, teamActuals, teamOneTimeEntries, teamOneTimeRulePositions, teamOneTimeRules, teamPeople, teamPositions, teamWorkstreams } from '../db/schema.js';
 import { loadProgramInput } from '../forecast/input.js';
+import { readTeamData, readTeams, teamState, type ApprovedPosition, type TeamRow } from '../forecast/team-data.js';
 import { readCsv } from '../imports/csv.js';
 import { readTeamSheet } from '../imports/team-sheet.js';
 import { readWorkbook } from '../imports/workbook.js';
 import { conflict, forbidden, HttpError, notFound } from '../http.js';
+import { assumptionIdFor, checkListPick } from '../rates/catalog.js';
 
 type PositionRow = typeof teamPositions.$inferSelect;
 type PersonRow = typeof teamPeople.$inferSelect;
 type RuleRow = typeof teamOneTimeRules.$inferSelect;
+type TeamData = Awaited<ReturnType<typeof readTeamData>>;
 const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use YYYY-MM-DD');
 const badRequest = (m: string) => new HttpError(400, m);
 const stale = (what: string) => conflict(`This ${what} was changed by someone else. Reload and try again.`);
+const duplicate = (e: unknown) => (e as { code?: string; cause?: { code?: string } })?.code === '23505' || (e as { cause?: { code?: string } })?.cause?.code === '23505';
+const listKey = (v: string) => v.trim().toLowerCase();
+const STEP_AUDIT: Record<TeamStep, AuditAction> = { ready: 'team_ready', unready: 'team_unready', submit: 'team_submit', approve: 'team_approve', revise: 'team_revise' };
 
-type PositionInput = Partial<ReturnType<typeof teamPositionCreateSchema.parse>>;
+/** Objects compared by their content, keys in any order. */
+const canonical = (v: unknown): unknown =>
+  Array.isArray(v) ? v.map(canonical) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v as Record<string, unknown>).sort(([a], [b]) => a.localeCompare(b)).map(([k, x]) => [k, canonical(x)])) : v;
+const same = (a: unknown, b: unknown) => JSON.stringify(canonical(a)) === JSON.stringify(canonical(b));
+
+type PositionInput = Partial<Omit<ReturnType<typeof teamPositionCreateSchema.parse>, 'benefitsAssumptionKey' | 'bonusAssumptionKey'>>;
 
 function toColumns(b: PositionInput): Partial<typeof teamPositions.$inferInsert> {
   const { annualSalary, dayCost, chargedShare, ...rest } = b;
@@ -39,19 +86,75 @@ function toColumns(b: PositionInput): Partial<typeof teamPositions.$inferInsert>
   return out;
 }
 
+/** What the client approves on a position, as the forecast keeps it during a revision. */
+const approvedOf = (p: PositionRow): ApprovedPosition => ({
+  weeks: p.weeks as Record<string, number>,
+  roleItemId: p.roleItemId,
+  chargedShare: Number(p.chargedShare),
+  unchargedWindows: p.unchargedWindows as ApprovedPosition['unchargedWindows'],
+});
+
+/** The next codes the app gives a program's positions. Codes are never reused, so deleted positions count too. */
+async function nextPositionCodes(tx: Db, programId: string, n: number): Promise<string[]> {
+  // One program's positions are numbered one at a time.
+  await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`position-codes:${programId}`}))`);
+  const taken = await tx.select({ code: teamPositions.code }).from(teamPositions).where(eq(teamPositions.programId, programId));
+  const top = taken.reduce((m, r) => Math.max(m, positionCodeNumber(r.code)), 0);
+  return Array.from({ length: n }, (_, i) => positionCode(top + 1 + i));
+}
+
+/** The workstream's team, added at Allowance the first time a position joins it. Run inside a transaction. */
+async function ensureTeam(tx: Db, programId: string, workstreamId: string, userId: string): Promise<TeamRow> {
+  const find = () => tx.select().from(teamWorkstreams).where(and(eq(teamWorkstreams.programId, programId), eq(teamWorkstreams.workstreamId, workstreamId), isNull(teamWorkstreams.deletedAt)));
+  const [found] = await find();
+  if (found) return found;
+  await tx.insert(teamWorkstreams).values({ programId, workstreamId, createdBy: userId, updatedBy: userId }).onConflictDoNothing();
+  return (await find())[0]!;
+}
+
 export function teamRoutes(app: FastifyInstance, db: Db) {
-  /** Checks references a position makes: its charge-out role, and benefits and bonus assumptions whose purpose is Team cost rate. */
-  async function checkRefs(programId: string, b: PositionInput, current?: { roleCode: string; benefitsAssumptionKey: string; bonusAssumptionKey: string }) {
-    // A retired item stays on the positions that have it and is not picked for others.
-    if (b.roleCode && b.roleCode !== current?.roleCode) {
-      const items = await db.select({ code: catalogItems.code, retiredAt: catalogItems.retiredAt }).from(catalogItems).where(and(eq(catalogItems.programId, programId), eq(catalogItems.code, b.roleCode), isNull(catalogItems.deletedAt)));
-      if (!items.length) throw badRequest(`Unknown catalog item "${b.roleCode}"`);
-      if (items[0]!.retiredAt) throw badRequest(`${b.roleCode} is a retired item. Restore it on the Rate cards screen to use it on a position.`);
+  /**
+   * Checks the links a position makes: its workstream, its charge-out role (a
+   * live catalog item priced as Labor) and its benefits and bonus assumptions
+   * (purpose Team cost rate). What the position already has always passes, so
+   * a retired value stays on the positions that have it.
+   */
+  async function checkRefs(
+    programId: string,
+    b: { workstreamId?: string; roleItemId?: string | null; benefitsAssumptionKey?: string; bonusAssumptionKey?: string },
+    current?: { workstreamId: string; roleItemId: string | null; benefitsAssumptionKey: string; bonusAssumptionKey: string },
+  ) {
+    await checkListPick(db, programId, 'workstream', b.workstreamId, current?.workstreamId);
+    if (b.roleItemId && b.roleItemId !== current?.roleItemId) {
+      const [item] = await db
+        .select({ code: catalogItems.code, retiredAt: catalogItems.retiredAt, pricing: catalogItems.pricing })
+        .from(catalogItems)
+        .where(and(eq(catalogItems.programId, programId), eq(catalogItems.id, b.roleItemId), isNull(catalogItems.deletedAt)));
+      if (!item) throw badRequest('That charge-out role is not in the catalog');
+      if (item.retiredAt) throw badRequest(`${item.code} is a retired item. Restore it on the Rate cards screen to use it on a position.`);
+      if (item.pricing !== 'Labor') throw badRequest(`${item.code} is priced per ${item.pricing === 'Rental' ? 'rental' : 'unit'}. A charge-out role is an item priced as Labor.`);
     }
     await checkAssumptionPicks(db, programId, [
       { key: b.benefitsAssumptionKey, use: 'teamRate', current: current?.benefitsAssumptionKey },
       { key: b.bonusAssumptionKey, use: 'teamRate', current: current?.bonusAssumptionKey },
     ]);
+  }
+
+  /** A position with the keys of the assumptions it links to, as the wire carries them. */
+  async function livePosition(programId: string, positionId: string) {
+    const [pos] = await db.select().from(teamPositions).where(and(eq(teamPositions.id, positionId), eq(teamPositions.programId, programId), isNull(teamPositions.deletedAt)));
+    if (!pos) throw notFound('Position not found');
+    const [benefitsKey, bonusKey] = await Promise.all([keyFor(pos.benefitsAssumptionId), keyFor(pos.bonusAssumptionId)]);
+    return { ...pos, benefitsAssumptionKey: benefitsKey, bonusAssumptionKey: bonusKey };
+  }
+  async function keyFor(id: string | null) {
+    if (!id) return '';
+    const [d] = await db.select({ key: assumptionDefs.key }).from(assumptionDefs).where(eq(assumptionDefs.id, id));
+    return d?.key ?? '';
+  }
+
+  async function teamOf(programId: string, workstreamId: string) {
+    return (await readTeams(db, programId)).get(workstreamId);
   }
 
   app.get('/programs/:programId/team', async (req) => {
@@ -60,26 +163,30 @@ export function teamRoutes(app: FastifyInstance, db: Db) {
     if (!can(who, 'costs.view')) throw forbidden();
     const seesPay = can(who, 'pay.view');
     const set = (req.query as { set?: string }).set === 'preview' ? 'preview' : 'active';
-    const [input, rows, [program], peopleRows, ruleRows] = await Promise.all([
+    const [input, data, [program]] = await Promise.all([
       loadProgramInput(db, programId, set),
-      db.select().from(teamPositions).where(and(eq(teamPositions.programId, programId), isNull(teamPositions.deletedAt))).orderBy(asc(teamPositions.sortOrder), asc(teamPositions.code)),
+      readTeamData(db, programId),
       db.select({ version: programs.version, daysPerWeek: programs.teamDaysPerWeek, workingDaysPerYear: programs.teamWorkingDaysPerYear, timeToFillWeeks: programs.teamTimeToFillWeeks, asOfDate: programs.asOfDate }).from(programs).where(eq(programs.id, programId)),
-      livePeople(programId),
-      liveRules(programId),
     ]);
+    const rows = data.positions;
     const r = calculateProgram(input);
     const resultOf = new Map(r.team.positions.map((p) => [p.id, p]));
     const seesPeople = can(who, 'team.people.view');
 
     const positions = rows.map((row) => ({
-      ...positionView(row, resultOf.get(row.code), seesPay),
-      ...(seesPeople ? { people: peopleView(peopleRows.filter((x) => x.positionId === row.id), resultOf.get(row.code), seesPay) } : {}),
+      ...positionView(row, resultOf.get(row.code), seesPay, data),
+      ...(seesPeople ? { people: peopleView(data.people.filter((x) => x.positionId === row.id), resultOf.get(row.code), seesPay) } : {}),
     }));
-    const areas = [...new Set(rows.map((p) => p.area))].map((area) => {
+    // One entry per workstream with positions, or with client invoices on its team.
+    const invoicedTeams = new Set(r.team.lines.filter((l) => l.invoiced).map((l) => l.workstream));
+    const workstreamIds = [...new Set([...rows.map((p) => p.workstreamId), ...[...data.teams.values()].filter((t) => invoicedTeams.has(data.workstreamOf.get(t.workstreamId) ?? '')).map((t) => t.workstreamId)])];
+    const areas = workstreamIds.map((workstreamId) => {
+      const area = data.workstreamOf.get(workstreamId) ?? '';
       const line = r.team.lines.find((l) => l.workstream === area);
       const ps = r.team.positions.filter((p) => p.area === area);
       return {
         area,
+        ...teamView(data.teams.get(workstreamId), workstreamId, rows.filter((p) => p.workstreamId === workstreamId).length, who, line),
         positions: ps.length,
         days: ps.reduce((s, p) => s + p.days, 0),
         chargedDays: ps.reduce((s, p) => s + p.chargedDays, 0),
@@ -98,9 +205,10 @@ export function teamRoutes(app: FastifyInstance, db: Db) {
       canStaff: can(who, 'team.staff'),
       canSeePeople: seesPeople,
       canSeePay: seesPay,
+      canAddWorkstreams: can(who, 'reference.manage'),
       positions,
       areas,
-      oneTime: oneTimeView(ruleRows, r.team),
+      oneTime: oneTimeView(data.rules, r.team, data),
       totals: {
         positions: rows.length,
         days: r.team.positions.reduce((s, p) => s + p.days, 0),
@@ -121,14 +229,43 @@ export function teamRoutes(app: FastifyInstance, db: Db) {
         /** Cost of days not charged to the client, at each position's day cost. */
         ...(seesPay ? { uncharged: r.team.positions.reduce((s, p) => s + (p.days - p.chargedDays) * p.dayCost, 0) } : {}),
         oneTimeCost: r.team.oneTime.reduce((s, o) => s + o.amount, 0),
+        invoiced: r.team.lines.reduce((s, l) => s + l.invoiced, 0),
       },
     };
   });
 
-  function positionView(row: PositionRow, res: TeamPositionResult | undefined, seesPay: boolean) {
+  /** A workstream's team: its tier, the steps the reader may take, and what the client has been invoiced. */
+  function teamView(t: TeamRow | undefined, workstreamId: string, positions: number, who: Principal, line: LineResult | undefined) {
+    const state = teamState(t);
+    return {
+      workstreamId,
+      teamId: t?.id ?? null,
+      tier: state.tier,
+      revision: state.revision,
+      version: t?.version ?? 0,
+      steps: t ? teamSteps({ ...state, positions }).filter((step) => can(who, TEAM_STEP_RIGHT[step])).map((step) => ({ step, label: TEAM_STEP_LABEL[step] })) : [],
+      locked: teamLocked(state),
+      held: teamHeld(state),
+      invoiced: line?.invoiced ?? 0,
+      invoicedAboveRevenue: !!line && line.invoiced > line.revenueEac + 0.005,
+      revActual: line?.revActual ?? 0,
+    };
+  }
+
+  function positionView(row: PositionRow, res: TeamPositionResult | undefined, seesPay: boolean, data: TeamData) {
+    const t = teamState(data.teams.get(row.workstreamId));
+    const roleCode = row.roleItemId ? (data.codeOfItem.get(row.roleItemId) ?? '') : (row.legacyRoleCode ?? '');
     const base = {
-      id: row.id, code: row.code, area: row.area, title: row.title, employment: row.employment, roleCode: row.roleCode, tier: row.tier,
-      benefitsAssumptionKey: row.benefitsAssumptionKey, bonusAssumptionKey: row.bonusAssumptionKey, bonusMonth: row.bonusMonth,
+      id: row.id, code: row.code, workstreamId: row.workstreamId, area: data.workstreamOf.get(row.workstreamId) ?? '', title: row.title, employment: row.employment,
+      roleItemId: row.roleItemId, roleCode,
+      // A code from before the role was a link that names no item: shown, and earns nothing.
+      roleInCatalog: !row.legacyRoleCode || !!row.roleItemId,
+      tier: t.tier,
+      // Added while the team's revision is open: it costs money and earns nothing until the client approves.
+      pending: !!t.revision && !row.approved,
+      benefitsAssumptionKey: row.benefitsAssumptionId ? (data.keyOf.get(row.benefitsAssumptionId) ?? '') : '',
+      bonusAssumptionKey: row.bonusAssumptionId ? (data.keyOf.get(row.bonusAssumptionId) ?? '') : '',
+      bonusMonth: row.bonusMonth,
       chargedShare: Number(row.chargedShare), unchargedWindows: row.unchargedWindows, weeks: row.weeks, note: row.note, version: row.version,
       days: res?.days ?? 0, chargedDays: res?.chargedDays ?? 0, clientRate: res?.clientRate ?? 0, clientStatus: res?.clientStatus ?? '',
       revenue: res?.revenue ?? 0, firstDay: res?.firstDay ?? null, lastDay: res?.lastDay ?? null, check: res?.check ?? 'OK',
@@ -155,13 +292,13 @@ export function teamRoutes(app: FastifyInstance, db: Db) {
    * The program's one-time cost rules, with totals by rule, area and month.
    * Totals hold no individual pay, so cost roles see them as they see team cost.
    */
-  function oneTimeView(rules: RuleRow[], team: TeamResult) {
+  function oneTimeView(rules: RuleRow[], team: TeamResult, data: TeamData) {
     return {
       rules: rules.map((r) => {
         const rows = team.oneTime.filter((o) => o.ruleId === r.id);
         return {
-          id: r.id, name: r.name, basis: r.basis, assumptionKey: r.assumptionKey, offsetMonths: r.offsetMonths, spreadMonths: r.spreadMonths,
-          appliesTo: r.appliesTo, positionIds: r.positionIds as string[], everyNewPerson: r.everyNewPerson, note: r.note, version: r.version,
+          id: r.id, name: r.name, basis: r.basis, assumptionKey: r.assumptionId ? (data.keyOf.get(r.assumptionId) ?? '') : '', offsetMonths: r.offsetMonths, spreadMonths: r.spreadMonths,
+          appliesTo: r.appliesTo, positionIds: data.picks.filter((x) => x.ruleId === r.id).map((x) => x.positionId), everyNewPerson: r.everyNewPerson, note: r.note, version: r.version,
           total: rows.reduce((s, o) => s + o.amount, 0),
           people: team.positions.reduce((n, p) => n + p.people.filter((x) => x.oneTime.some((o) => o.ruleId === r.id)).length, 0),
           openSeats: team.positions.reduce((n, p) => n + p.openSeatHires.filter((h) => h.oneTime.some((o) => o.ruleId === r.id)).length, 0),
@@ -190,7 +327,7 @@ export function teamRoutes(app: FastifyInstance, db: Db) {
       const x = resultOf.get(row.id) as TeamPersonResult | undefined;
       const base = {
         id: row.id, positionId: row.positionId, name: row.name, status: row.status, startDate: row.startDate, endDate: row.endDate,
-        lastDay: x?.end ?? row.endDate, endReason: row.endReason, replacesId: row.replacesId, note: row.note, version: row.version,
+        lastDay: x?.end ?? row.endDate, endReason: row.endReason, replacesId: row.replacesId, movedFromId: row.movedFromId, note: row.note, version: row.version,
         days: x?.days ?? 0, chargedDays: x?.chargedDays ?? 0, unbilledDays: x?.unbilledDays ?? 0, fte: Number(row.fte), movedIn: row.movedIn,
       };
       if (!seesPay) return base;
@@ -233,81 +370,157 @@ export function teamRoutes(app: FastifyInstance, db: Db) {
     });
   });
 
+  /** A team approved with no revision open takes no new position. */
+  function refuseNewPosition(t: TeamRow | undefined, workstream: string) {
+    if (teamLocked(teamState(t))) throw conflict(`The ${workstream} team is approved by the client. Start a revision to add a position.`);
+  }
+
+  /** Adds positions, each with the next code. Run inside a transaction. */
+  async function addPositions(tx: Db, programId: string, userId: string, list: (PositionInput & { workstreamId: string; benefitsAssumptionKey: string; bonusAssumptionKey: string })[]) {
+    const codes = await nextPositionCodes(tx, programId, list.length);
+    const [{ n }] = (await tx.select({ n: sql<number>`coalesce(max(${teamPositions.sortOrder}), 0)::int` }).from(teamPositions).where(eq(teamPositions.programId, programId))) as [{ n: number }];
+    const created: PositionRow[] = [];
+    for (const [i, b] of list.entries()) {
+      const { benefitsAssumptionKey, bonusAssumptionKey, ...rest } = b;
+      const [p] = await tx
+        .insert(teamPositions)
+        .values({
+          ...(toColumns(rest) as typeof teamPositions.$inferInsert),
+          benefitsAssumptionId: await assumptionIdFor(tx, programId, benefitsAssumptionKey),
+          bonusAssumptionId: await assumptionIdFor(tx, programId, bonusAssumptionKey),
+          code: codes[i]!, programId, sortOrder: n + 1 + i, createdBy: userId, updatedBy: userId,
+        })
+        .returning();
+      await ensureTeam(tx, programId, p!.workstreamId, userId);
+      await audit(tx, { programId, actorId: userId, entity: 'team_position', entityId: p!.id, action: 'create', after: businessFields(p!) });
+      created.push(p!);
+    }
+    return created;
+  }
+
+  async function workstreamName(programId: string, id: string) {
+    const [w] = await db.select({ value: referenceItems.value }).from(referenceItems).where(and(eq(referenceItems.id, id), eq(referenceItems.programId, programId)));
+    return w?.value ?? 'workstream';
+  }
+
   app.post('/programs/:programId/team/positions', async (req, reply) => {
     const { programId } = req.params as { programId: string };
     const who = await manager(req, programId);
     const b = teamPositionCreateSchema.parse(req.body);
     await checkRefs(programId, b);
-    const [dup] = await db.select({ id: teamPositions.id }).from(teamPositions).where(and(eq(teamPositions.programId, programId), eq(teamPositions.code, b.code), isNull(teamPositions.deletedAt)));
-    if (dup) throw conflict(`A position with code ${b.code} already exists`);
-    const [{ n }] = (await db.select({ n: sql<number>`coalesce(max(${teamPositions.sortOrder}), 0)::int` }).from(teamPositions).where(eq(teamPositions.programId, programId))) as [{ n: number }];
-    const created = await db.transaction(async (tx) => {
-      const [p] = await tx.insert(teamPositions).values({ ...(toColumns(b) as typeof teamPositions.$inferInsert), programId, sortOrder: n + 1, createdBy: who.userId, updatedBy: who.userId }).returning();
-      await audit(tx as Db, { programId, actorId: who.userId, entity: 'team_position', entityId: p!.id, action: 'create', after: businessFields(p!) });
-      return p!;
-    });
+    refuseNewPosition(await teamOf(programId, b.workstreamId), await workstreamName(programId, b.workstreamId));
+    const [created] = await db.transaction((tx) => addPositions(tx as Db, programId, who.userId, [b]));
     reply.status(201);
-    return { id: created.id, code: created.code, version: created.version };
+    return { id: created!.id, code: created!.code, version: created!.version };
   });
 
   /**
    * Reads a staffing sheet laid out as a weekly headcount grid. Nothing is
    * saved: the screen shows what was found and posts the positions to keep.
+   * Each workstream the sheet names is matched to the Workstreams list,
+   * ignoring capitals; one with no match is picked from the list, or added to
+   * it by someone who may maintain lists.
    * Body: the .xlsx or .csv file. Query: fileName.
    */
   app.post('/programs/:programId/team/import/preview', { bodyLimit: 25 * 1024 * 1024 }, async (req) => {
     const { programId } = req.params as { programId: string };
-    await manager(req, programId);
+    const who = await manager(req, programId);
     const body = req.body;
     const fileName = String((req.query as { fileName?: string }).fileName ?? 'team.xlsx').slice(0, 255);
     if (!Buffer.isBuffer(body) || body.length === 0) throw badRequest('Send the file as the request body');
     const csv = req.headers['content-type']?.startsWith('text/csv') || /\.csv$/i.test(fileName);
-    const sheets = csv ? readCsv(body, fileName) : await readWorkbook(body, fileName);
-    return { fileName, sheets: sheets.map(readTeamSheet) };
+    const sheets = (csv ? readCsv(body, fileName) : await readWorkbook(body, fileName)).map(readTeamSheet);
+    const list = await db.select().from(referenceItems).where(and(eq(referenceItems.programId, programId), eq(referenceItems.list, 'workstream'), isNull(referenceItems.deletedAt)));
+    const named = [...new Map(sheets.flatMap((s) => s.positions.map((p) => p.area.trim())).filter(Boolean).map((n) => [listKey(n), n])).values()];
+    const workstreams = named.map((name) => {
+      const match = list.find((w) => listKey(w.value) === listKey(name));
+      return { name, id: match && !match.retiredAt ? match.id : null, retired: !!match?.retiredAt };
+    });
+    return { fileName, sheets, workstreams, canAddWorkstreams: can(who, 'reference.manage') };
   });
 
-  /** Adds several positions in one step, all or nothing. */
+  /**
+   * Adds several positions in one step, all or nothing. Each names its
+   * workstream by id, or by name: a name the list lacks is added to the end of
+   * the Workstreams list when the loader may maintain lists.
+   */
   app.post('/programs/:programId/team/positions/bulk', async (req, reply) => {
     const { programId } = req.params as { programId: string };
     const who = await manager(req, programId);
     const { positions } = teamPositionBulkSchema.parse(req.body);
-    const codes = positions.map((p) => p.code);
-    if (new Set(codes).size !== codes.length) throw badRequest('Position codes must be unique');
-    for (const p of positions) await checkRefs(programId, p);
-    const existing = await db.select({ code: teamPositions.code }).from(teamPositions).where(and(eq(teamPositions.programId, programId), isNull(teamPositions.deletedAt)));
-    const taken = codes.filter((c) => existing.some((e) => e.code === c));
-    if (taken.length) throw conflict(`These codes already exist: ${taken.join(', ')}`);
-    const [{ n }] = (await db.select({ n: sql<number>`coalesce(max(${teamPositions.sortOrder}), 0)::int` }).from(teamPositions).where(eq(teamPositions.programId, programId))) as [{ n: number }];
+    const list = await db.select().from(referenceItems).where(and(eq(referenceItems.programId, programId), eq(referenceItems.list, 'workstream'), isNull(referenceItems.deletedAt)));
+    const byName = new Map(list.map((w) => [listKey(w.value), w]));
+    // A name the list lacks is added as it is first spelled.
+    const firstSpelling = new Map<string, string>();
+    for (const p of positions) if (!p.workstreamId && !byName.has(listKey(p.workstream!)) && !firstSpelling.has(listKey(p.workstream!))) firstSpelling.set(listKey(p.workstream!), p.workstream!.trim());
+    const missing = [...firstSpelling.values()];
+    const retired = positions.filter((p) => !p.workstreamId && byName.get(listKey(p.workstream!))?.retiredAt).map((p) => byName.get(listKey(p.workstream!))!.value);
+    if (retired.length) throw badRequest(`${[...new Set(retired)].join(', ')} ${retired.length === 1 ? 'is' : 'are'} retired in the Workstreams list. Restore ${retired.length === 1 ? 'it' : 'them'} on Program setup, or pick another workstream.`);
+    if (missing.length && !can(who, 'reference.manage')) throw badRequest(`The Workstreams list has no ${missing.join(', ')}. Pick ${missing.length === 1 ? 'a workstream' : 'workstreams'} from the list, or ask someone who maintains lists to add ${missing.length === 1 ? 'it' : 'them'}.`);
+    for (const p of positions) await checkRefs(programId, { workstreamId: p.workstreamId, roleItemId: p.roleItemId, benefitsAssumptionKey: p.benefitsAssumptionKey, bonusAssumptionKey: p.bonusAssumptionKey });
+    const teams = await readTeams(db, programId);
+    const nameOf = new Map(list.map((w) => [w.id, w.value]));
     const created = await db.transaction(async (tx) => {
-      const rows = await tx
-        .insert(teamPositions)
-        .values(positions.map((p, i) => ({ ...(toColumns(p) as typeof teamPositions.$inferInsert), programId, sortOrder: n + 1 + i, createdBy: who.userId, updatedBy: who.userId })))
-        .returning();
-      for (const r of rows) await audit(tx as Db, { programId, actorId: who.userId, entity: 'team_position', entityId: r.id, action: 'create', after: businessFields(r) });
-      return rows;
+      const t = tx as Db;
+      let next = list.reduce((m, w) => Math.max(m, w.sortOrder), -1) + 1;
+      for (const value of missing) {
+        const [row] = await t.insert(referenceItems).values({ programId, list: 'workstream', value, sortOrder: next++, createdBy: who.userId, updatedBy: who.userId }).returning();
+        byName.set(listKey(value), row!);
+        await audit(t, { programId, actorId: who.userId, entity: 'reference_item', entityId: row!.id, action: 'create', after: { list: 'workstream', value } });
+      }
+      const resolved = positions.map(({ workstream, ...p }) => ({ ...p, workstreamId: p.workstreamId ?? byName.get(listKey(workstream!))!.id }));
+      for (const p of resolved) refuseNewPosition(teams.get(p.workstreamId), nameOf.get(p.workstreamId) ?? LIST_LABELS.workstream.name);
+      return addPositions(t, programId, who.userId, resolved);
     });
     reply.status(201);
-    return { created: created.length };
+    return { created: created.length, codes: created.map((p) => p.code), workstreamsAdded: missing };
   });
 
   app.patch('/programs/:programId/team/positions/:positionId', async (req) => {
     const { programId, positionId } = req.params as { programId: string; positionId: string };
     const who = await manager(req, programId);
-    const { version, ...changes } = teamPositionUpdateSchema.parse(req.body);
-    const [before] = await db.select().from(teamPositions).where(and(eq(teamPositions.id, positionId), eq(teamPositions.programId, programId), isNull(teamPositions.deletedAt)));
-    if (!before) throw notFound('Position not found');
-    await checkRefs(programId, changes, before);
-    if (changes.code && changes.code !== before.code) {
-      const [dup] = await db.select({ id: teamPositions.id }).from(teamPositions).where(and(eq(teamPositions.programId, programId), eq(teamPositions.code, changes.code), isNull(teamPositions.deletedAt)));
-      if (dup) throw conflict(`A position with code ${changes.code} already exists`);
+    const { version, benefitsAssumptionKey, bonusAssumptionKey, ...changes } = teamPositionUpdateSchema.parse(req.body);
+    const before = await livePosition(programId, positionId);
+    await checkRefs(programId, { ...changes, benefitsAssumptionKey, bonusAssumptionKey }, before);
+    const teams = await readTeams(db, programId);
+    const from = teamState(teams.get(before.workstreamId));
+    const fromName = await workstreamName(programId, before.workstreamId);
+
+    // What the client approved is locked while the team is approved with no revision open.
+    const locked = teamLocked(from);
+    const lockedChange = (['weeks', 'roleItemId', 'chargedShare', 'unchargedWindows'] as const).filter((f) => changes[f] !== undefined && !same(changes[f], f === 'chargedShare' ? Number(before.chargedShare) : before[f]));
+    if (locked && lockedChange.length) throw conflict(`The ${fromName} team is approved by the client. Start a revision to change its headcount, charge-out role or charged share.`);
+
+    if (changes.workstreamId && changes.workstreamId !== before.workstreamId) {
+      const to = teamState(teams.get(changes.workstreamId));
+      const toName = await workstreamName(programId, changes.workstreamId);
+      if (teamHeld(from)) throw conflict(`The ${fromName} team is ${from.tier === 'Submitted' ? 'with the client' : 'approved by the client'}, so its positions stay with it. Start a revision first.`);
+      if (teamHeld(to)) throw conflict(`The ${toName} team is ${to.tier === 'Submitted' ? 'with the client' : 'approved by the client'}, so it takes no position from another workstream. Start a revision first.`);
+      if (before.approved) throw conflict(`This position is part of what the client approved for the ${fromName} team. Set its headcount to zero in the revision and add a position to ${toName} instead.`);
     }
+
+    // A position's employment changes only while it has no people and no payroll actuals.
+    if (changes.employment && changes.employment !== before.employment) {
+      const [[someone], [paid]] = await Promise.all([
+        db.select({ id: teamPeople.id }).from(teamPeople).where(and(eq(teamPeople.positionId, positionId), isNull(teamPeople.deletedAt))).limit(1),
+        db.select({ id: teamActuals.id }).from(teamActuals).where(and(eq(teamActuals.positionId, positionId), isNull(teamActuals.deletedAt))).limit(1),
+      ]);
+      if (someone || paid) throw conflict(`This position has ${someone ? 'people on it' : 'payroll actuals'}, so it stays ${before.employment === 'Employee' ? 'an Employee' : 'a Contractor'} position. Add a new position for the other kind.`);
+    }
+
+    const columns: Partial<typeof teamPositions.$inferInsert> = toColumns(changes);
+    if (benefitsAssumptionKey !== undefined && benefitsAssumptionKey !== before.benefitsAssumptionKey) columns.benefitsAssumptionId = await assumptionIdFor(db, programId, benefitsAssumptionKey);
+    if (bonusAssumptionKey !== undefined && bonusAssumptionKey !== before.bonusAssumptionKey) columns.bonusAssumptionId = await assumptionIdFor(db, programId, bonusAssumptionKey);
+    // Picking a charge-out role from the catalog replaces a code that named none.
+    if (changes.roleItemId !== undefined && changes.roleItemId !== before.roleItemId) columns.legacyRoleCode = null;
     return db.transaction(async (tx) => {
       const [a] = await tx
         .update(teamPositions)
-        .set({ ...toColumns(changes), version: sql`${teamPositions.version} + 1`, updatedAt: new Date(), updatedBy: who.userId })
-        .where(and(eq(teamPositions.id, positionId), eq(teamPositions.version, version)))
+        .set({ ...columns, version: sql`${teamPositions.version} + 1`, updatedAt: new Date(), updatedBy: who.userId })
+        .where(and(eq(teamPositions.id, positionId), eq(teamPositions.version, version), isNull(teamPositions.deletedAt)))
         .returning();
       if (!a) throw stale('position');
+      if (a.workstreamId !== before.workstreamId) await ensureTeam(tx as Db, programId, a.workstreamId, who.userId);
       await audit(tx as Db, { programId, actorId: who.userId, entity: 'team_position', entityId: positionId, action: 'update', before: businessFields(before), after: businessFields(a) });
       return { id: a.id, code: a.code, version: a.version };
     });
@@ -317,10 +530,28 @@ export function teamRoutes(app: FastifyInstance, db: Db) {
     const { programId, positionId } = req.params as { programId: string; positionId: string };
     const who = await manager(req, programId);
     const { reason, version } = deleteSchema.parse(req.body);
+    const before = await livePosition(programId, positionId);
+    const t = teamState(await teamOf(programId, before.workstreamId));
+    if (teamLocked(t)) throw conflict(`The ${await workstreamName(programId, before.workstreamId)} team is approved by the client. Start a revision to remove a position.`);
+    if (t.revision && before.approved) throw conflict('The client approved this position, and the forecast keeps it until the revision is approved. Set its headcount to zero in the revision instead.');
     const [actual] = await db.select({ id: teamActuals.id }).from(teamActuals).where(and(eq(teamActuals.positionId, positionId), isNull(teamActuals.deletedAt))).limit(1);
     if (actual) throw conflict('This position has actuals recorded. Remove them first, or set its future headcount to zero.');
     const [someone] = await db.select({ id: teamPeople.id }).from(teamPeople).where(and(eq(teamPeople.positionId, positionId), isNull(teamPeople.deletedAt))).limit(1);
     if (someone) throw conflict('This position has people on it. Remove them first, or set its future headcount to zero.');
+    // A one-time cost for picked positions keeps at least one.
+    const picks = await db
+      .select({ ruleId: teamOneTimeRulePositions.ruleId, name: teamOneTimeRules.name, appliesTo: teamOneTimeRules.appliesTo })
+      .from(teamOneTimeRulePositions)
+      .innerJoin(teamOneTimeRules, eq(teamOneTimeRules.id, teamOneTimeRulePositions.ruleId))
+      .where(and(eq(teamOneTimeRulePositions.positionId, positionId), isNull(teamOneTimeRules.deletedAt)));
+    for (const p of picks.filter((x) => x.appliesTo === 'Positions')) {
+      const [{ n }] = (await db
+        .select({ n: sql<number>`count(*)::int` })
+        .from(teamOneTimeRulePositions)
+        .innerJoin(teamPositions, eq(teamPositions.id, teamOneTimeRulePositions.positionId))
+        .where(and(eq(teamOneTimeRulePositions.ruleId, p.ruleId), isNull(teamPositions.deletedAt)))) as [{ n: number }];
+      if (n <= 1) throw conflict(`${before.code} is the only position the one-time cost "${p.name}" picks. Pick another position on it, or change who it applies to, first.`);
+    }
     await db.transaction(async (tx) => {
       const [a] = await tx
         .update(teamPositions)
@@ -328,9 +559,54 @@ export function teamRoutes(app: FastifyInstance, db: Db) {
         .where(and(eq(teamPositions.id, positionId), eq(teamPositions.programId, programId), eq(teamPositions.version, version), isNull(teamPositions.deletedAt)))
         .returning();
       if (!a) throw stale('position');
-      await audit(tx as Db, { programId, actorId: who.userId, entity: 'team_position', entityId: positionId, action: 'delete', after: { reason } });
+      // The position comes off the one-time costs that pick it.
+      if (picks.length) await tx.delete(teamOneTimeRulePositions).where(eq(teamOneTimeRulePositions.positionId, positionId));
+      await audit(tx as Db, { programId, actorId: who.userId, entity: 'team_position', entityId: positionId, action: 'delete', after: { reason, ...(picks.length ? { takenOffOneTimeCosts: picks.map((p) => p.name) } : {}) } });
     });
     return { ok: true };
+  });
+
+  // ------------------------------------------------------------- team steps
+
+  /**
+   * A workstream team's steps along the tiers. Whoever maintains the team plan
+   * marks its estimate ready or takes it back; submitting, approving and
+   * revising use the plan rights. Starting a revision keeps what the client
+   * approved on each position; approving the revision lets it go.
+   */
+  app.post('/programs/:programId/team/teams/:teamId/steps/:step', async (req) => {
+    const { programId, teamId, step } = req.params as { programId: string; teamId: string; step: TeamStep };
+    if (!TEAM_STEPS.includes(step)) throw notFound('Unknown step');
+    const who = await principalFor(db, req, programId);
+    if (!can(who, TEAM_STEP_RIGHT[step])) throw forbidden();
+    const { version } = teamStepSchema.parse(req.body);
+    const [before] = await db.select().from(teamWorkstreams).where(and(eq(teamWorkstreams.id, teamId), eq(teamWorkstreams.programId, programId), isNull(teamWorkstreams.deletedAt)));
+    if (!before) throw notFound('Team not found');
+    const positions = await db.select().from(teamPositions).where(and(eq(teamPositions.programId, programId), eq(teamPositions.workstreamId, before.workstreamId), isNull(teamPositions.deletedAt)));
+    const problem = teamStepProblem(step, { tier: before.tier, revision: before.revision, positions: positions.length });
+    if (problem) throw conflict(problem);
+    const next = afterTeamStep(step, before);
+    return db.transaction(async (tx) => {
+      const [after] = await tx
+        .update(teamWorkstreams)
+        .set({ tier: next.tier, revision: next.revision, tierAt: new Date(), tierBy: who.userId, version: sql`${teamWorkstreams.version} + 1`, updatedAt: new Date(), updatedBy: who.userId })
+        .where(and(eq(teamWorkstreams.id, teamId), eq(teamWorkstreams.version, version)))
+        .returning();
+      if (!after) throw stale('team');
+      let kept = 0;
+      if (step === 'revise') {
+        for (const p of positions) await tx.update(teamPositions).set({ approved: approvedOf(p) }).where(eq(teamPositions.id, p.id));
+        kept = positions.length;
+      } else if (step === 'approve' && before.revision) {
+        await tx.update(teamPositions).set({ approved: null }).where(and(eq(teamPositions.programId, programId), eq(teamPositions.workstreamId, before.workstreamId)));
+      }
+      await audit(tx as Db, {
+        programId, actorId: who.userId, entity: 'team_workstream', entityId: teamId, action: STEP_AUDIT[step],
+        before: { tier: before.tier, revision: before.revision },
+        after: { tier: after.tier, revision: after.revision, ...(kept ? { approvedPositionsKept: kept } : {}) },
+      });
+      return { id: after.id, tier: after.tier, revision: after.revision, version: after.version };
+    });
   });
 
   // --------------------------------------------------------------- actuals
@@ -424,20 +700,19 @@ export function teamRoutes(app: FastifyInstance, db: Db) {
     if (!can(who, 'team.people.view') && !can(who, 'team.staff')) throw forbidden();
     const seesPay = can(who, 'pay.view');
     const seesRevenue = can(who, 'costs.view');
-    const [input, rows, peopleRows, [program], ruleRows] = await Promise.all([
+    const [input, data, [program]] = await Promise.all([
       loadProgramInput(db, programId, 'active'),
-      db.select().from(teamPositions).where(and(eq(teamPositions.programId, programId), isNull(teamPositions.deletedAt))).orderBy(asc(teamPositions.sortOrder), asc(teamPositions.code)),
-      livePeople(programId),
+      readTeamData(db, programId),
       db.select({ asOfDate: programs.asOfDate, timeToFillWeeks: programs.teamTimeToFillWeeks, currency: programs.currency }).from(programs).where(eq(programs.id, programId)),
-      liveRules(programId),
     ]);
+    const { positions: rows, people: peopleRows, rules: ruleRows } = data;
     const r = calculateProgram(input);
     const resultOf = new Map(r.team.positions.map((p) => [p.id, p]));
     const positions = rows.map((row) => {
       const res = resultOf.get(row.code);
       const opening = res?.opening ? { ...res.opening, weeklyRevenuePerSeat: seesRevenue ? res.opening.weeklyRevenuePerSeat : undefined } : null;
       return {
-        id: row.id, code: row.code, area: row.area, title: row.title, employment: row.employment, weeks: row.weeks, openSeatsFrom: row.openSeatsFrom,
+        id: row.id, code: row.code, workstreamId: row.workstreamId, area: data.workstreamOf.get(row.workstreamId) ?? '', title: row.title, employment: row.employment, weeks: row.weeks, openSeatsFrom: row.openSeatsFrom,
         version: row.version, seats: res?.seats ?? null, opening, gapDays: res?.gapDays ?? 0, unbilledDays: res?.unbilledDays ?? 0, unbilledSpans: res?.unbilledSpans ?? [],
         firstDay: res?.firstDay ?? null, lastDay: res?.lastDay ?? null,
         ...(seesPay
@@ -489,18 +764,123 @@ export function teamRoutes(app: FastifyInstance, db: Db) {
     return out;
   }
 
+  /**
+   * Who a person replaces: someone on the same position who has a last day,
+   * and whom nobody else replaces.
+   */
+  async function checkReplaces(programId: string, positionId: string, replacesId: string | null | undefined, selfId?: string) {
+    if (!replacesId) return;
+    if (replacesId === selfId) throw badRequest('A person cannot replace themselves');
+    const left = await personOf(programId, replacesId);
+    if (left.positionId !== positionId) throw badRequest(`${left.name} is on another position. A person replaces someone who left the same position.`);
+    if (!left.endDate) throw badRequest(`${left.name} has no last day. Record their departure first.`);
+    const [other] = await db
+      .select({ name: teamPeople.name })
+      .from(teamPeople)
+      .where(and(eq(teamPeople.replacesId, replacesId), isNull(teamPeople.deletedAt), selfId ? ne(teamPeople.id, selfId) : undefined));
+    if (other) throw conflict(`${other.name} already replaces ${left.name}.`);
+  }
+
+  /** The database refuses the same name starting the same day twice on one position. */
+  const twice = (name: string | undefined, start: string | undefined) => (e: unknown) => {
+    if (duplicate(e)) throw conflict(`${name ?? 'This person'} already starts on this position${start ? ` on ${start}` : ''}.`);
+    throw e;
+  };
+
   /** Fills a seat: adds a person to a position. */
   app.post('/programs/:programId/team/people', async (req, reply) => {
     const { programId } = req.params as { programId: string };
     const who = await staffer(req, programId);
     const b = teamPersonCreateSchema.parse(req.body);
     await positionOf(programId, b.positionId);
-    if (b.replacesId) await personOf(programId, b.replacesId);
-    const created = await db.transaction(async (tx) => {
-      const [x] = await tx.insert(teamPeople).values({ ...(personColumns(b) as typeof teamPeople.$inferInsert), programId, createdBy: who.userId, updatedBy: who.userId }).returning();
-      await audit(tx as Db, { programId, actorId: who.userId, entity: 'team_person', entityId: x!.id, action: 'create', after: businessFields(x!) });
-      return x!;
-    });
+    await checkReplaces(programId, b.positionId, b.replacesId);
+    const created = await db
+      .transaction(async (tx) => {
+        const [x] = await tx.insert(teamPeople).values({ ...(personColumns(b) as typeof teamPeople.$inferInsert), programId, createdBy: who.userId, updatedBy: who.userId }).returning();
+        await audit(tx as Db, { programId, actorId: who.userId, entity: 'team_person', entityId: x!.id, action: 'create', after: businessFields(x!) });
+        return x!;
+      })
+      .catch(twice(b.name, b.startDate));
+    reply.status(201);
+    return { id: created.id, version: created.version };
+  });
+
+  /**
+   * Adds several people in one step, all or nothing, each on a position named
+   * by its code. Pay is taken only from someone who may see pay.
+   */
+  app.post('/programs/:programId/team/people/bulk', async (req, reply) => {
+    const { programId } = req.params as { programId: string };
+    const who = await staffer(req, programId);
+    const { people } = teamPeopleBulkSchema.parse(req.body);
+    const seesPay = can(who, 'pay.view');
+    const positions = await db.select({ id: teamPositions.id, code: teamPositions.code }).from(teamPositions).where(and(eq(teamPositions.programId, programId), isNull(teamPositions.deletedAt)));
+    const idOf = new Map(positions.map((p) => [listKey(p.code), p.id]));
+    const unknown = [...new Set(people.filter((x) => !idOf.has(listKey(x.positionCode))).map((x) => x.positionCode))];
+    if (unknown.length) throw badRequest(`No position has the code ${unknown.join(', ')}`);
+    const created = await db
+      .transaction(async (tx) => {
+        const rows = [];
+        for (const x of people) {
+          const [row] = await tx
+            .insert(teamPeople)
+            .values({
+              programId, positionId: idOf.get(listKey(x.positionCode))!, name: x.name, status: x.status, startDate: x.startDate, endDate: x.endDate, fte: String(x.fte),
+              annualSalary: seesPay && x.annualSalary !== null ? String(x.annualSalary) : '0', dayCost: seesPay && x.dayCost !== null ? String(x.dayCost) : '0',
+              createdBy: who.userId, updatedBy: who.userId,
+            })
+            .returning()
+            .catch(twice(x.name, x.startDate));
+          await audit(tx as Db, { programId, actorId: who.userId, entity: 'team_person', entityId: row!.id, action: 'create', after: businessFields(row!) });
+          rows.push(row!);
+        }
+        return rows;
+      });
+    reply.status(201);
+    return { created: created.length };
+  });
+
+  /**
+   * Moves a person to another position: their record here ends the day before
+   * the move (end reason Moved), and a record on the other position starts
+   * that day, linked to this one, with the same pay and no one-time costs.
+   */
+  app.post('/programs/:programId/team/people/:personId/move', async (req, reply) => {
+    const { programId, personId } = req.params as { programId: string; personId: string };
+    const who = await staffer(req, programId);
+    const { positionId, startDate, version } = teamMoveSchema.parse(req.body);
+    const before = await personOf(programId, personId);
+    if (positionId === before.positionId) throw badRequest(`${before.name} is already on that position.`);
+    await positionOf(programId, positionId);
+    if (startDate <= before.startDate) throw badRequest(`${before.name} starts on ${before.startDate}. Move them on a later day.`);
+    const lastDay = new Date(Date.parse(`${startDate}T00:00:00Z`) - 86_400_000).toISOString().slice(0, 10);
+    if (before.endDate && before.endDate < lastDay) throw badRequest(`${before.name}'s last day here is ${before.endDate}, before the move.`);
+    const [moved] = await db.select({ id: teamPeople.id }).from(teamPeople).where(and(eq(teamPeople.movedFromId, personId), isNull(teamPeople.deletedAt))).limit(1);
+    if (moved) throw conflict(`${before.name} has already been moved from this position.`);
+    const created = await db
+      .transaction(async (tx) => {
+        const [ended] = await tx
+          .update(teamPeople)
+          .set({ endDate: lastDay, endReason: 'Moved', version: sql`${teamPeople.version} + 1`, updatedAt: new Date(), updatedBy: who.userId })
+          .where(and(eq(teamPeople.id, personId), eq(teamPeople.version, version), isNull(teamPeople.deletedAt)))
+          .returning();
+        if (!ended) throw stale('person');
+        const [x] = await tx
+          .insert(teamPeople)
+          .values({
+            programId, positionId, name: before.name, status: before.status, startDate, endDate: before.endDate,
+            annualSalary: before.annualSalary, dayCost: before.dayCost, benefits: before.benefits, fte: before.fte, keepBonus: before.keepBonus,
+            movedIn: true, movedFromId: personId, createdBy: who.userId, updatedBy: who.userId,
+          })
+          .returning();
+        await audit(tx as Db, {
+          programId, actorId: who.userId, entity: 'team_person', entityId: personId, action: 'person_move',
+          before: { positionId: before.positionId, endDate: before.endDate, endReason: before.endReason },
+          after: { endDate: lastDay, endReason: 'Moved', movedTo: x!.id, positionId, startDate },
+        });
+        return x!;
+      })
+      .catch(twice(before.name, startDate));
     reply.status(201);
     return { id: created.id, version: created.version };
   });
@@ -526,9 +906,12 @@ export function teamRoutes(app: FastifyInstance, db: Db) {
     const { programId, personId } = req.params as { programId: string; personId: string };
     const who = await staffer(req, programId);
     const { version, ...changes } = teamPersonUpdateSchema.parse(req.body);
+    const before = await personOf(programId, personId);
     if (changes.positionId) await positionOf(programId, changes.positionId);
-    if (changes.replacesId) await personOf(programId, changes.replacesId);
-    return updatePerson(programId, personId, who.userId, version, personColumns(changes));
+    const positionId = changes.positionId ?? before.positionId;
+    const replacesId = changes.replacesId === undefined ? before.replacesId : changes.replacesId;
+    if (positionId !== before.positionId || replacesId !== before.replacesId) await checkReplaces(programId, positionId, replacesId, personId);
+    return updatePerson(programId, personId, who.userId, version, personColumns(changes)).catch(twice(changes.name ?? before.name, changes.startDate ?? before.startDate));
   });
 
   /** Records that a person left: their last day and why. The seat reopens from the next day. */
@@ -547,6 +930,8 @@ export function teamRoutes(app: FastifyInstance, db: Db) {
     if (actual) throw conflict('This person has payroll actuals recorded. Record a departure instead.');
     const [paid] = await db.select({ id: teamOneTimeEntries.id }).from(teamOneTimeEntries).where(and(eq(teamOneTimeEntries.personId, personId), isNull(teamOneTimeEntries.deletedAt), sql`${teamOneTimeEntries.actual} is not null`)).limit(1);
     if (paid) throw conflict('This person has one-time costs recorded as paid. Record a departure instead.');
+    const [after] = await db.select({ name: teamPeople.name, replaces: teamPeople.replacesId }).from(teamPeople).where(and(isNull(teamPeople.deletedAt), sql`(${teamPeople.replacesId} = ${personId} or ${teamPeople.movedFromId} = ${personId})`)).limit(1);
+    if (after) throw conflict(after.replaces === personId ? `${after.name} replaces this person. Change who ${after.name} replaces first.` : `${after.name} was moved from this record. Remove the move first.`);
     await db.transaction(async (tx) => {
       const [a] = await tx
         .update(teamPeople)
@@ -593,6 +978,7 @@ export function teamRoutes(app: FastifyInstance, db: Db) {
       db.select({ daysPerWeek: programs.teamDaysPerWeek }).from(programs).where(eq(programs.id, programId)),
       db.select().from(teamPeople).where(and(eq(teamPeople.positionId, positionId), isNull(teamPeople.deletedAt))),
     ]);
+    if (teamLocked(teamState(await teamOf(programId, before.workstreamId)))) throw conflict(`The ${await workstreamName(programId, before.workstreamId)} team is approved by the client. Start a revision to change its headcount.`);
     const spans = people.map((x) => ({ start: x.startDate, end: x.endDate }));
     const daysPerWeek = Number(program!.daysPerWeek);
     let weeks: Record<string, number>;
@@ -627,35 +1013,47 @@ export function teamRoutes(app: FastifyInstance, db: Db) {
    * A one-time cost names a live assumption: a Team cost rate when it is a
    * share of salary, a Unit cost when it is an amount per person.
    */
-  async function checkRule(programId: string, b: { basis?: string; assumptionKey?: string; positionIds?: string[] }, current?: { basis: string; assumptionKey: string }) {
+  async function checkRule(programId: string, b: { basis?: string; assumptionKey?: string; positionIds?: string[] }, current?: { basis: string; assumptionKey: string; positionIds: string[] }) {
     const basis = b.basis ?? current?.basis;
     const key = b.assumptionKey ?? current?.assumptionKey;
     // Changing the basis changes what the assumption has to be, so the one in place is checked again.
     if (basis && key) await checkAssumptionPick(db, programId, key, oneTimeUse(basis), current && basis === current.basis ? current.assumptionKey : undefined);
-    if (b.positionIds?.length) {
-      const found = await db.select({ id: teamPositions.id }).from(teamPositions).where(and(eq(teamPositions.programId, programId), inArray(teamPositions.id, b.positionIds), isNull(teamPositions.deletedAt)));
-      if (found.length !== new Set(b.positionIds).size) throw badRequest('Unknown position');
+    const fresh = (b.positionIds ?? []).filter((id) => !current?.positionIds.includes(id));
+    if (fresh.length) {
+      const found = await db.select({ id: teamPositions.id }).from(teamPositions).where(and(eq(teamPositions.programId, programId), inArray(teamPositions.id, fresh), isNull(teamPositions.deletedAt)));
+      if (found.length !== new Set(fresh).size) throw badRequest('Unknown position');
     }
   }
 
+  /** A one-time cost with its assumption's key and the positions it picks, as the wire carries them. */
   async function ruleOf(programId: string, ruleId: string) {
     const [r] = await db.select().from(teamOneTimeRules).where(and(eq(teamOneTimeRules.id, ruleId), eq(teamOneTimeRules.programId, programId), isNull(teamOneTimeRules.deletedAt)));
     if (!r) throw notFound('One-time cost not found');
-    return r;
+    const picks = await db.select({ id: teamOneTimeRulePositions.positionId }).from(teamOneTimeRulePositions).innerJoin(teamPositions, eq(teamPositions.id, teamOneTimeRulePositions.positionId)).where(and(eq(teamOneTimeRulePositions.ruleId, ruleId), isNull(teamPositions.deletedAt)));
+    return { ...r, assumptionKey: await keyFor(r.assumptionId), positionIds: picks.map((p) => p.id) };
   }
 
-  const nameTaken = (e: unknown) => (e as { code?: string; cause?: { code?: string } })?.code === '23505' || (e as { cause?: { code?: string } })?.cause?.code === '23505';
+  /** Sets the positions a one-time cost picks. Run inside a transaction. */
+  async function setPicks(tx: Db, ruleId: string, positionIds: string[]) {
+    await tx.delete(teamOneTimeRulePositions).where(eq(teamOneTimeRulePositions.ruleId, ruleId));
+    const ids = [...new Set(positionIds)];
+    if (ids.length) await tx.insert(teamOneTimeRulePositions).values(ids.map((positionId) => ({ ruleId, positionId })));
+  }
+
+  const nameTaken = duplicate;
 
   app.post('/programs/:programId/team/one-time-rules', async (req, reply) => {
     const { programId } = req.params as { programId: string };
     const who = await manager(req, programId);
-    const b = teamOneTimeRuleCreateSchema.parse(req.body);
-    await checkRule(programId, b);
+    const { assumptionKey, positionIds, ...b } = teamOneTimeRuleCreateSchema.parse(req.body);
+    await checkRule(programId, { ...b, assumptionKey, positionIds });
+    const assumptionId = await assumptionIdFor(db, programId, assumptionKey);
     const created = await db
       .transaction(async (tx) => {
         const [{ n }] = (await tx.select({ n: sql<number>`count(*)::int` }).from(teamOneTimeRules).where(eq(teamOneTimeRules.programId, programId))) as [{ n: number }];
-        const [r] = await tx.insert(teamOneTimeRules).values({ ...b, programId, sortOrder: n, createdBy: who.userId, updatedBy: who.userId }).returning();
-        await audit(tx as Db, { programId, actorId: who.userId, entity: 'team_one_time_rule', entityId: r!.id, action: 'create', after: businessFields(r!) });
+        const [r] = await tx.insert(teamOneTimeRules).values({ ...b, assumptionId, programId, sortOrder: n, createdBy: who.userId, updatedBy: who.userId }).returning();
+        await setPicks(tx as Db, r!.id, b.appliesTo === 'Positions' ? positionIds : []);
+        await audit(tx as Db, { programId, actorId: who.userId, entity: 'team_one_time_rule', entityId: r!.id, action: 'create', after: { ...businessFields(r!), assumptionKey, positionIds } });
         return r!;
       })
       .catch((e) => {
@@ -669,19 +1067,27 @@ export function teamRoutes(app: FastifyInstance, db: Db) {
   app.patch('/programs/:programId/team/one-time-rules/:ruleId', async (req) => {
     const { programId, ruleId } = req.params as { programId: string; ruleId: string };
     const who = await manager(req, programId);
-    const { version, ...changes } = teamOneTimeRuleUpdateSchema.parse(req.body);
+    const { version, assumptionKey, positionIds, ...changes } = teamOneTimeRuleUpdateSchema.parse(req.body);
     const before = await ruleOf(programId, ruleId);
-    await checkRule(programId, changes, before);
-    if ((changes.appliesTo ?? before.appliesTo) === 'Positions' && !(changes.positionIds ?? (before.positionIds as string[])).length) throw badRequest('Pick at least one position');
+    await checkRule(programId, { ...changes, assumptionKey, positionIds }, before);
+    const appliesTo = changes.appliesTo ?? before.appliesTo;
+    const picks = appliesTo === 'Positions' ? (positionIds ?? before.positionIds) : [];
+    if (appliesTo === 'Positions' && !picks.length) throw badRequest('Pick at least one position');
+    const columns: Partial<typeof teamOneTimeRules.$inferInsert> = { ...changes };
+    if (assumptionKey !== undefined && assumptionKey !== before.assumptionKey) columns.assumptionId = await assumptionIdFor(db, programId, assumptionKey);
     return db
       .transaction(async (tx) => {
         const [a] = await tx
           .update(teamOneTimeRules)
-          .set({ ...changes, version: sql`${teamOneTimeRules.version} + 1`, updatedAt: new Date(), updatedBy: who.userId })
+          .set({ ...columns, version: sql`${teamOneTimeRules.version} + 1`, updatedAt: new Date(), updatedBy: who.userId })
           .where(and(eq(teamOneTimeRules.id, ruleId), eq(teamOneTimeRules.version, version), isNull(teamOneTimeRules.deletedAt)))
           .returning();
         if (!a) throw stale('one-time cost');
-        await audit(tx as Db, { programId, actorId: who.userId, entity: 'team_one_time_rule', entityId: ruleId, action: 'update', before: businessFields(before), after: businessFields(a) });
+        if (!same([...picks].sort(), [...before.positionIds].sort())) await setPicks(tx as Db, ruleId, picks);
+        await audit(tx as Db, {
+          programId, actorId: who.userId, entity: 'team_one_time_rule', entityId: ruleId, action: 'update',
+          before: businessFields(before), after: { ...businessFields(a), assumptionKey: assumptionKey ?? before.assumptionKey, positionIds: picks },
+        });
         return { id: a.id, version: a.version };
       })
       .catch((e) => {

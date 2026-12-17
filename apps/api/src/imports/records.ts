@@ -469,7 +469,9 @@ export async function currentRecords(db: Db, programId: string, kind: Kind, o: {
       db.select().from(clientCommitments).where(and(eq(clientCommitments.programId, programId), isNull(clientCommitments.deletedAt))),
       db.select({ code: forecastLines.code }).from(forecastLines).where(and(eq(forecastLines.programId, programId), eq(forecastLines.model, 'Expense'), isNull(forecastLines.deletedAt))),
     ]);
+    // An import names lines; an invoice on a workstream's team is kept on the Client invoices screen.
     for (const c of rows) {
+      if (!c.lineId) continue;
       existing.set(numberKey(c.reference), { id: c.id, version: c.version, fields: { reference: c.reference, line: codeOf.get(c.lineId) ?? '', amount: num(c.amount), date: c.date, note: c.note } });
     }
     return { lines, existing, pos, expenseLines: new Set(expense.map((l) => l.code)) };

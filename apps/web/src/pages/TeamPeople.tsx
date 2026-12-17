@@ -1,9 +1,10 @@
 // People on the team plan: who fills each seat, their dates and pay, and the
-// open seats still to fill. Staffing (team.staff) adds people, records
-// departures and sets when open seats are expected; it never changes the plan.
-// Pay shows only with pay.view; names and dates with team.people.view.
+// open seats still to fill. Staffing (team.staff) adds people, pastes several
+// at once, moves someone to another position, records departures and sets
+// when open seats are expected; it never changes the plan. Pay shows only with
+// pay.view; names and dates with team.people.view.
 
-import { TEAM_END_REASONS } from '@rolling-forecast/domain';
+import { PEOPLE_PASTE_COLUMNS, PEOPLE_PASTE_MAX, parsePastedPeople, TEAM_END_REASONS } from '@rolling-forecast/domain';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Fragment, useId, useState, type ReactNode } from 'react';
 import { api, type TeamOneTimeCost, type TeamOpenSeatHire, type TeamUnbilledSpan, type TeamEndReason, type TeamOpening, type TeamPerson, type TeamSeats, type TeamStaffing } from '../api';
@@ -64,12 +65,23 @@ export interface SeatPosition {
   openSeatHires?: TeamOpenSeatHire[];
 }
 
+/** Another position on the plan: where a person can move to, or where they moved from. */
+interface OtherPosition {
+  id: string;
+  code: string;
+  title: string;
+  area: string;
+  people?: { id: string }[];
+}
+
 interface Access {
   currency: string;
   asOfDate: string;
   canStaff: boolean;
   canManage: boolean;
   canSeePay: boolean;
+  /** Every position on the plan. */
+  positions: OtherPosition[];
 }
 
 type Mode =
@@ -77,6 +89,7 @@ type Mode =
   | { kind: 'add'; replaces?: TeamPerson }
   | { kind: 'edit'; person: TeamPerson }
   | { kind: 'leave'; person: TeamPerson }
+  | { kind: 'move'; person: TeamPerson }
   | { kind: 'remove'; person: TeamPerson }
   | { kind: 'one-time'; person: TeamPerson };
 
@@ -150,6 +163,14 @@ export function PeoplePanel({ p, access }: { p: SeatPosition; access: Access }) 
                       </td>
                     </tr>
                   );
+                if (mode.kind === 'move' && mode.person.id === x.id)
+                  return (
+                    <tr key={x.id}>
+                      <td colSpan={7}>
+                        <MoveForm person={x} from={p} positions={access.positions} asOfDate={access.asOfDate} onDone={() => setMode({ kind: 'idle' })} />
+                      </td>
+                    </tr>
+                  );
                 if (mode.kind === 'leave' && mode.person.id === x.id)
                   return (
                     <tr key={x.id}>
@@ -198,7 +219,11 @@ export function PeoplePanel({ p, access }: { p: SeatPosition; access: Access }) 
                         </span>
                       )}
                       {replacing && <div className="hint">replaces {replacing.name}</div>}
-                      {x.movedIn && <div className="hint">moved from another position</div>}
+                      {x.movedFromId ? (
+                        <div className="hint">moved from {movedFrom(x.movedFromId, access.positions)}</div>
+                      ) : (
+                        x.movedIn && <div className="hint">already onboarded elsewhere</div>
+                      )}
                     </td>
                     <td className="nowrap">
                       {date(x.startDate)} – {x.endDate ? date(x.endDate) : <span className="hint">end of plan</span>}
@@ -258,9 +283,16 @@ export function PeoplePanel({ p, access }: { p: SeatPosition; access: Access }) 
                             </button>
                           )}
                           {!x.endReason ? (
-                            <button type="button" className="btn small" onClick={() => void forms.guard(() => setMode({ kind: 'leave', person: x }))}>
-                              Record departure
-                            </button>
+                            <>
+                              <button type="button" className="btn small" onClick={() => void forms.guard(() => setMode({ kind: 'leave', person: x }))}>
+                                Record departure
+                              </button>
+                              {access.positions.length > 1 && (
+                                <button type="button" className="btn small" onClick={() => void forms.guard(() => setMode({ kind: 'move', person: x }))}>
+                                  Move
+                                </button>
+                              )}
+                            </>
                           ) : (
                             !replaced.has(x.id) &&
                             x.endReason !== 'End of role' && (
@@ -292,6 +324,160 @@ export function PeoplePanel({ p, access }: { p: SeatPosition; access: Access }) 
 }
 
 const maxDate = (a: string, b: string) => (a > b ? a : b);
+
+/** "P-003 Coordinator", the position a person's earlier record is on. */
+function movedFrom(personId: string, positions: OtherPosition[]) {
+  const pos = positions.find((q) => q.people?.some((y) => y.id === personId));
+  return pos ? `${pos.code} ${pos.title}` : 'another position';
+}
+
+/**
+ * Moves a person to another position from a day: their record here ends the
+ * day before, with the reason Moved, and a linked record starts on the other
+ * position with the same pay and no one-time costs.
+ */
+function MoveForm({ person, from, positions, asOfDate, onDone }: { person: TeamPerson; from: { id: string }; positions: OtherPosition[]; asOfDate: string; onDone: () => void }) {
+  const { programId } = useProgram();
+  const refresh = useTeamRefresh();
+  const [positionId, setPositionId] = useState('');
+  const [startDate, setStartDate] = useState(maxDate(asOfDate, nextDay(person.startDate)));
+  const { dirty } = useUnsavedChanges({ positionId, startDate });
+  const ids = { p: useId(), d: useId() };
+  const save = useMutation({
+    mutationFn: () => api(`/programs/${programId}/team/people/${person.id}/move`, { method: 'POST', body: { positionId, startDate, version: person.version } }),
+    onSuccess: async () => {
+      await refresh();
+      onDone();
+    },
+  });
+  const valid = positionId && startDate > person.startDate;
+  return (
+    <form
+      className="inline-form"
+      aria-label={`Move ${person.name}`}
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (valid) save.mutate();
+      }}
+    >
+      <div className="form-grid">
+        <div className="form-field wide">
+          <label htmlFor={ids.p}>Move to</label>
+          <select id={ids.p} value={positionId} onChange={(e) => setPositionId(e.target.value)} required>
+            <option value="" disabled>
+              Choose a position…
+            </option>
+            {positions
+              .filter((q) => q.id !== from.id)
+              .map((q) => (
+                <option key={q.id} value={q.id}>
+                  {q.code} · {q.title} · {q.area}
+                </option>
+              ))}
+          </select>
+        </div>
+        <div className="form-field">
+          <label htmlFor={ids.d}>First day there</label>
+          <input id={ids.d} type="date" value={startDate} min={nextDay(person.startDate)} onChange={(e) => setStartDate(e.target.value)} required />
+        </div>
+      </div>
+      <p className="hint">
+        {person.name}’s last day here becomes {startDate > person.startDate ? date(new Date(Date.parse(`${startDate}T00:00:00Z`) - 86_400_000).toISOString().slice(0, 10)) : '…'}, with the reason Moved. They keep
+        their pay, and no one-time costs apply on the new position.
+      </p>
+      {save.error && <ErrorBox error={save.error} />}
+      <div className="action-bar">
+        <button type="submit" className="btn primary small" disabled={!valid || save.isPending}>
+          {save.isPending ? 'Moving…' : 'Move'}
+        </button>
+        <button type="button" className="btn small" onClick={onDone}>
+          Cancel
+        </button>
+        <UnsavedNote dirty={dirty} />
+      </div>
+    </form>
+  );
+}
+
+/** Several people at once, copied from a spreadsheet: one per row, each on a position named by its code. */
+function PastePeople({ positions, canSeePay, onDone }: { positions: OtherPosition[]; canSeePay: boolean; onDone: () => void }) {
+  const { programId } = useProgram();
+  const refresh = useTeamRefresh();
+  const [text, setText] = useState('');
+  const { dirty } = useUnsavedChanges(text);
+  const id = useId();
+  const columns = canSeePay ? PEOPLE_PASTE_COLUMNS : PEOPLE_PASTE_COLUMNS.slice(0, 6);
+  const rows = parsePastedPeople(text, positions.map((q) => q.code), canSeePay);
+  const ok = rows.filter((r) => !r.problem);
+  const save = useMutation({
+    mutationFn: () =>
+      api<{ created: number }>(`/programs/${programId}/team/people/bulk`, {
+        method: 'POST',
+        body: { people: ok.map(({ positionCode, name, startDate, endDate, status, fte, annualSalary, dayCost }) => ({ positionCode, name, startDate, endDate, status, fte, annualSalary, dayCost })) },
+      }),
+    onSuccess: async () => {
+      await refresh();
+      onDone();
+    },
+  });
+  const blocked = !ok.length || ok.length !== rows.length || rows.length > PEOPLE_PASTE_MAX;
+  return (
+    <section className="card" aria-label="Paste several people">
+      <div className="form-field">
+        <label htmlFor={id}>Paste rows: {columns.join(', ')}</label>
+        <textarea id={id} rows={6} value={text} onChange={(e) => setText(e.target.value)} placeholder={`P-001\tAlex Lee\t2030-01-06\t\tConfirmed\t100%`} style={{ width: '100%', fontFamily: 'var(--mono, monospace)' }} />
+        <span className="hint">
+          Days as YYYY-MM-DD. Last day, status (Offer or Confirmed, default Confirmed) and share of full time (default 100%) can be left empty.{canSeePay ? ' Pay columns are optional.' : ''}
+        </span>
+      </div>
+      {rows.length > 0 && (
+        <div className="table-wrap">
+          <table className="data compact" aria-label="Pasted people">
+            <thead>
+              <tr>
+                <th>Row</th>
+                <th>Position</th>
+                <th>Name</th>
+                <th>Dates</th>
+                <th>Status</th>
+                <th className="num">Share</th>
+                {canSeePay && <th className="num">Pay</th>}
+                <th>Problem</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((r) => (
+                <tr key={r.line} className={r.problem ? 'muted-row' : ''}>
+                  <td className="num">{r.line}</td>
+                  <td className="mono">{r.positionCode}</td>
+                  <td>{r.name}</td>
+                  <td className="nowrap">
+                    {r.startDate} – {r.endDate ?? 'end of plan'}
+                  </td>
+                  <td>{r.status}</td>
+                  <td className="num">{pct(r.fte, 0)}</td>
+                  {canSeePay && <td className="num">{r.annualSalary ?? r.dayCost ?? ''}</td>}
+                  <td className="risk-ink">{r.problem}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {save.error && <ErrorBox error={save.error} />}
+      <div className="action-bar" style={{ marginTop: 12 }}>
+        <button type="button" className="btn primary small" disabled={blocked || save.isPending} onClick={() => save.mutate()}>
+          {save.isPending ? 'Adding…' : `Add ${ok.length} ${ok.length === 1 ? 'person' : 'people'}`}
+        </button>
+        <button type="button" className="btn small" onClick={onDone}>
+          Cancel
+        </button>
+        {ok.length !== rows.length && <span className="hint">Fix or delete the rows with a problem first.</span>}
+        <UnsavedNote dirty={dirty} />
+      </div>
+    </section>
+  );
+}
 
 const spanText = (x: TeamUnbilledSpan) => `${x.from === x.to ? date(x.from) : `${date(x.from)} – ${date(x.to)}`} (${number(x.days, 1)} day${x.days === 1 ? '' : 's'})`;
 
@@ -535,7 +721,7 @@ function PersonForm({
         <F label="Note">{(id) => <input id={id} value={f.note} onChange={set('note')} maxLength={1000} />}</F>
       </div>
       <label className="check-row" style={{ margin: '8px 0' }}>
-        <input type="checkbox" checked={f.movedIn} onChange={(e) => setF({ ...f, movedIn: e.target.checked })} /> Moved from another position on the program (already onboarded, so no one-time costs)
+        <input type="checkbox" checked={f.movedIn} onChange={(e) => setF({ ...f, movedIn: e.target.checked })} /> Already onboarded elsewhere, so no one-time costs (for a move within this program, use Move on their current position)
       </label>
       {save.error && <ErrorBox error={save.error} />}
       <div className="action-bar">
@@ -736,13 +922,15 @@ export function Staffing() {
   const [open, setOpen] = useState<string | null>(null);
   const [filling, setFilling] = useState<string | null>(null);
   const [area, setArea] = useState('');
+  const [pasting, setPasting] = useState(false);
   const openRow = useDiscardGuard();
   const fillRow = useDiscardGuard();
+  const pasteForm = useDiscardGuard();
   const areaId = useId();
   if (staffing.error) return <ErrorBox error={staffing.error} />;
   if (!staffing.data) return <Skeletons count={3} />;
   const s = staffing.data;
-  const access: Access = { currency: s.currency, asOfDate: s.asOfDate, canStaff: s.canStaff, canManage: s.canManage, canSeePay: s.canSeePay };
+  const access: Access = { currency: s.currency, asOfDate: s.asOfDate, canStaff: s.canStaff, canManage: s.canManage, canSeePay: s.canSeePay, positions: s.positions };
   const m = (v: number) => money(v, s.currency, { compact: false });
   const all = s.positions.flatMap((p) => p.people);
   const filled = s.positions.reduce((n, p) => n + (p.seats?.filled ?? 0), 0);
@@ -854,7 +1042,12 @@ export function Staffing() {
           <h2 className="mini-head" style={{ margin: 0, alignSelf: 'center' }}>
             People by position
           </h2>
-          <div className="form-field" style={{ flex: '0 1 240px', marginLeft: 'auto' }}>
+          {s.canStaff && s.positions.length > 0 && (
+            <button type="button" className="btn small" style={{ alignSelf: 'end', marginLeft: 'auto' }} onClick={() => void pasteForm.guard(() => setPasting(!pasting))}>
+              {pasting ? 'Close' : 'Paste several people'}
+            </button>
+          )}
+          <div className="form-field" style={{ flex: '0 1 240px', marginLeft: s.canStaff ? undefined : 'auto' }}>
             <label htmlFor={areaId}>Workstream</label>
             <select id={areaId} value={area} onChange={(e) => void openRow.guard(() => setArea(e.target.value))}>
               <option value="">All</option>
@@ -864,6 +1057,7 @@ export function Staffing() {
             </select>
           </div>
         </div>
+        <UnsavedScope scope={pasteForm.scope}>{pasting && <PastePeople positions={s.positions} canSeePay={s.canSeePay} onDone={() => setPasting(false)} />}</UnsavedScope>
         {!shown.length ? (
           <p className="empty">No positions on the team plan yet.</p>
         ) : (

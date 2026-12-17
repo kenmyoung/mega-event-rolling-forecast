@@ -4,7 +4,7 @@
 // routes keep the path they had when they also held budgets and contracts.
 //
 // A purchase order links to a supplier record and sits on any line. A client
-// invoice sits on a line that earns revenue. The numbers people type (PO
+// invoice sits on a line that earns revenue, or on a workstream's team. The numbers people type (PO
 // number, invoice number, client invoice reference) are compared ignoring
 // capitals and end spaces.
 
@@ -23,7 +23,7 @@ import {
 import { audit, businessFields } from '../audit.js';
 import { principalFor } from '../auth.js';
 import type { Db } from '../db/client.js';
-import { clientCommitments, forecastLines, purchaseOrders, supplierInvoices } from '../db/schema.js';
+import { clientCommitments, forecastLines, purchaseOrders, referenceItems, supplierInvoices, teamWorkstreams } from '../db/schema.js';
 import { assertInvoiceNumbersFree, assertPoNumberFree, assertReferenceFree, requireSupplier, supplierRefs, type SupplierRef } from '../forecast/order-records.js';
 import { conflict, forbidden, HttpError, notFound, type Req } from '../http.js';
 
@@ -34,8 +34,9 @@ type Invoice = typeof supplierInvoices.$inferSelect;
 const stale = (what: string) => conflict(`This ${what} was changed by someone else. Reload and try again.`);
 const num = (v: string | null) => Number(v ?? 0);
 
-function commitmentFields(c: Commitment, lineCode: string) {
-  return { id: c.id, reference: c.reference, lineId: c.lineId, lineCode, amount: num(c.amount), date: c.date, note: c.note, version: c.version };
+/** `lineCode` is the line's code, or '' on a team; `team` is the team's workstream, or '' on a line. */
+function commitmentFields(c: Commitment, lineCode: string, team = '') {
+  return { id: c.id, reference: c.reference, lineId: c.lineId, lineCode, teamId: c.teamId, team, amount: num(c.amount), date: c.date, note: c.note, version: c.version };
 }
 function invoiceFields(i: Invoice) {
   return { id: i.id, invoiceNumber: i.invoiceNumber, amount: num(i.amount), invoicedOn: i.invoicedOn, note: i.note, version: i.version };
@@ -76,6 +77,26 @@ export function commitmentRoutes(app: FastifyInstance, db: Db) {
     if (l.model === 'Expense') throw new HttpError(400, `${l.code} is an Expense line, which earns no revenue. Put the client invoice on a Rate card or Fixed line.`);
     return l;
   }
+  /** Each live workstream team of the program by id, with its workstream's name. */
+  async function teamNames(programId: string) {
+    const rows = await db
+      .select({ id: teamWorkstreams.id, name: referenceItems.value })
+      .from(teamWorkstreams)
+      .innerJoin(referenceItems, eq(referenceItems.id, teamWorkstreams.workstreamId))
+      .where(and(eq(teamWorkstreams.programId, programId), isNull(teamWorkstreams.deletedAt)));
+    return new Map(rows.map((r) => [r.id, r.name]));
+  }
+  async function requireTeam(programId: string, teamId: string) {
+    const name = (await teamNames(programId)).get(teamId);
+    if (name === undefined) throw new HttpError(400, 'Unknown workstream team');
+    return name;
+  }
+  /** Where an invoice sits: a line's code, or a team's workstream. */
+  async function targetOf(programId: string, t: { lineId?: string | null; teamId?: string | null }, check: boolean) {
+    if (t.teamId) return { lineCode: '', team: await requireTeam(programId, t.teamId) };
+    const l = check ? await requireRevenueLine(programId, t.lineId!) : await requireLine(programId, t.lineId!);
+    return { lineCode: l.code, team: '' };
+  }
   async function requirePo(programId: string, poId: string) {
     const [po] = await db.select().from(purchaseOrders).where(and(eq(purchaseOrders.id, poId), eq(purchaseOrders.programId, programId), isNull(purchaseOrders.deletedAt)));
     if (!po) throw notFound('Purchase order not found');
@@ -90,45 +111,55 @@ export function commitmentRoutes(app: FastifyInstance, db: Db) {
 
   app.get('/programs/:programId/commitments', async (req) => {
     const { programId } = await who(req, 'costs.view');
-    const { lineId } = req.query as { lineId?: string };
-    const [codes, rows] = await Promise.all([
+    const { lineId, teamId } = req.query as { lineId?: string; teamId?: string };
+    const [codes, teams, rows] = await Promise.all([
       lineCodes(programId),
-      db.select().from(clientCommitments).where(and(eq(clientCommitments.programId, programId), isNull(clientCommitments.deletedAt), lineId ? eq(clientCommitments.lineId, lineId) : undefined)),
+      teamNames(programId),
+      db
+        .select()
+        .from(clientCommitments)
+        .where(and(eq(clientCommitments.programId, programId), isNull(clientCommitments.deletedAt), lineId ? eq(clientCommitments.lineId, lineId) : undefined, teamId ? eq(clientCommitments.teamId, teamId) : undefined)),
     ]);
-    return rows.sort((a, b) => a.reference.localeCompare(b.reference)).map((c) => commitmentFields(c, codes.get(c.lineId) ?? ''));
+    return rows.sort((a, b) => a.reference.localeCompare(b.reference)).map((c) => commitmentFields(c, codes.get(c.lineId ?? '') ?? '', teams.get(c.teamId ?? '') ?? ''));
   });
 
   app.post('/programs/:programId/commitments', async (req, reply) => {
     const { programId, who: p } = await who(req, 'commitments.manage');
     const body = commitmentCreateSchema.parse(req.body);
-    const { code: lineCode } = await requireRevenueLine(programId, body.lineId);
+    const { lineCode, team } = await targetOf(programId, body, true);
     await assertReferenceFree(db, programId, body.reference);
     const row = await db.transaction(async (tx) => {
-      const [c] = await tx.insert(clientCommitments).values({ ...body, programId, amount: String(body.amount), createdBy: p.userId, updatedBy: p.userId }).returning();
+      const [c] = await tx
+        .insert(clientCommitments)
+        .values({ ...body, lineId: body.lineId ?? null, teamId: body.teamId ?? null, programId, amount: String(body.amount), createdBy: p.userId, updatedBy: p.userId })
+        .returning();
       await audit(tx as Db, { programId, actorId: p.userId, entity: 'client_commitment', entityId: c!.id, action: 'create', after: businessFields(c!) });
       return c!;
     });
     reply.status(201);
-    return commitmentFields(row, lineCode);
+    return commitmentFields(row, lineCode, team);
   });
 
   app.patch('/programs/:programId/commitments/:id', async (req) => {
     const { programId, who: p } = await who(req, 'commitments.manage');
     const { id } = req.params as { id: string };
-    const { version, amount, ...rest } = commitmentUpdateSchema.parse(req.body);
+    const { version, amount, lineId, teamId, ...rest } = commitmentUpdateSchema.parse(req.body);
     const [before] = await db.select().from(clientCommitments).where(and(eq(clientCommitments.id, id), eq(clientCommitments.programId, programId), isNull(clientCommitments.deletedAt)));
     if (!before) throw notFound('Client invoice not found');
+    // Naming a line moves the invoice off a team, and naming a team moves it off a line.
+    const target = lineId ? { lineId, teamId: null } : teamId ? { lineId: null, teamId } : { lineId: before.lineId, teamId: before.teamId };
     // An invoice from before the rule stays where it is; one that moves goes to a line that earns revenue.
-    const { code: lineCode } = rest.lineId && rest.lineId !== before.lineId ? await requireRevenueLine(programId, rest.lineId) : await requireLine(programId, before.lineId);
+    const moved = target.lineId !== before.lineId || target.teamId !== before.teamId;
+    const { lineCode, team } = await targetOf(programId, target, moved);
     return db.transaction(async (tx) => {
       const [after] = await tx
         .update(clientCommitments)
-        .set({ ...rest, ...(amount !== undefined ? { amount: String(amount) } : {}), version: sql`${clientCommitments.version} + 1`, updatedAt: new Date(), updatedBy: p.userId })
+        .set({ ...rest, ...target, ...(amount !== undefined ? { amount: String(amount) } : {}), version: sql`${clientCommitments.version} + 1`, updatedAt: new Date(), updatedBy: p.userId })
         .where(and(eq(clientCommitments.id, id), eq(clientCommitments.version, version)))
         .returning();
       if (!after) throw stale('client invoice');
       await audit(tx as Db, { programId, actorId: p.userId, entity: 'client_commitment', entityId: id, action: 'update', before: businessFields(before), after: businessFields(after) });
-      return commitmentFields(after, lineCode);
+      return commitmentFields(after, lineCode, team);
     });
   });
 

@@ -675,12 +675,12 @@ export function priceTeam(plan: TeamPlan, book: RateBook, bands: Bands, assumpti
   for (const area of areas) {
     const ps = positions.filter((p) => p.area === area);
     const rs = rows.filter((r) => r.lineId === teamLineId(area));
-    lines.push(teamLine(area, ps, rs));
+    lines.push(teamLine(area, ps, rs, plan.invoiced?.[area] ?? 0));
   }
   return { positions, rows, lines, oneTime: oneTimeRows };
 }
 
-function teamLine(area: string, ps: TeamPositionResult[], rs: PricedRow[]): LineResult {
+function teamLine(area: string, ps: TeamPositionResult[], rs: PricedRow[], invoiced: number): LineResult {
   const sum = <T>(xs: T[], f: (x: T) => number) => xs.reduce((s, x) => s + f(x), 0);
   const revenue = sum(ps, (p) => p.revenue);
   const plannedCost = sum(rs, (r) => r.cost);
@@ -690,8 +690,17 @@ function teamLine(area: string, ps: TeamPositionResult[], rs: PricedRow[]): Line
   const atTier = (tier: string) => sum(rs.filter((r) => r.tier === tier), (r) => r.revenue);
   const signed = sum(rs.filter((r) => r.supplierBasis === 'Signed'), (r) => r.cost);
   const quoted = sum(rs.filter((r) => r.supplierBasis === 'Quoted'), (r) => r.cost);
-  const dRev = sum(rs, (r) => r.downsideRevenue);
-  const uRev = sum(rs, (r) => r.upsideRevenue);
+  // What the client has been invoiced is Actual, up to the revenue still at another tier.
+  // The rest keeps each tier's share, and only the rest moves in the ranges.
+  const actualTier = atTier('Actual');
+  const open = revenue - actualTier;
+  const billed = open > 0 ? Math.min(Math.max(0, invoiced), open) : 0;
+  const keep = open > 0 ? (open - billed) / open : 1;
+  const notActual = rs.filter((r) => r.tier !== 'Actual');
+  const ranged = (f: (r: PricedRow) => number) => (billed ? sum(rs, f) - sum(notActual, f) + billed + sum(notActual, f) * keep : sum(rs, f));
+  const at = (tier: string) => (billed ? atTier(tier) * keep : atTier(tier));
+  const dRev = ranged((r) => r.downsideRevenue);
+  const uRev = ranged((r) => r.upsideRevenue);
   const dCost = sum(rs, (r) => r.downsideCost);
   const uCost = sum(rs, (r) => r.upsideCost);
 
@@ -716,16 +725,17 @@ function teamLine(area: string, ps: TeamPositionResult[], rs: PricedRow[]): Line
     assumedMargin: 0,
     rcRevenue: revenue,
     rcCost: plannedCost,
-    rcDownsideRevenue: dRev,
+    rcDownsideRevenue: sum(rs, (r) => r.downsideRevenue),
     rcDownsideCost: dCost,
-    rcUpsideRevenue: uRev,
+    rcUpsideRevenue: sum(rs, (r) => r.upsideRevenue),
     rcUpsideCost: uCost,
     rcRevenueAgreed: agreed,
     rcCostSigned: signed,
     rcCostQuoted: quoted,
-    tier: '',
+    // Every position on a workstream's team is at the team's tier.
+    tier: ps[0]?.tier ?? '',
     amount: 0,
-    invoiced: 0,
+    invoiced,
     uncountedRevenue: 0,
     uncountedCost: 0,
     revenueEac: revenue,
@@ -741,12 +751,13 @@ function teamLine(area: string, ps: TeamPositionResult[], rs: PricedRow[]): Line
     grossProfit: revenue - cost,
     gpPct: revenue ? (revenue - cost) / revenue : 0,
     // A position's revenue is at the position's tier; its open seats one tier less firm.
-    revActual: atTier('Actual'),
-    revApproved: atTier('Approved'),
-    revSubmitted: atTier('Submitted'),
-    revEstimate: atTier('Estimate'),
-    revAllowance: revenue - atTier('Actual') - atTier('Approved') - atTier('Submitted') - atTier('Estimate'),
-    revRateCard: revenue,
+    // What the client has been invoiced for the team is Actual.
+    revActual: actualTier + billed,
+    revApproved: at('Approved'),
+    revSubmitted: at('Submitted'),
+    revEstimate: at('Estimate'),
+    revAllowance: revenue - actualTier - billed - at('Approved') - at('Submitted') - at('Estimate'),
+    revRateCard: revenue - billed,
     costActual: actualCost,
     costOpenPO: 0,
     costSigned: signed,
