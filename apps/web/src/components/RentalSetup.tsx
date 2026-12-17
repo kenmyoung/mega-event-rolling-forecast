@@ -40,7 +40,7 @@ export function RentalView({ item, supplierRates }: { item: CatalogItem; supplie
               <RentalSide
                 key={r.id}
                 heading="Supplier cost"
-                status={`${r.status}, ${r.supplier}${r.share < 1 ? `, ${Math.round(r.share * 100)}% of volume` : ''}`}
+                status={`${r.status}, ${r.supplier}`}
                 statusChip={STATUS_CHIP[r.status]}
                 rate={r.rate}
                 rental={r.rental}

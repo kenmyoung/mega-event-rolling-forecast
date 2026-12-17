@@ -15,12 +15,14 @@ import {
   type Recipe,
   type PricingModel,
   type RentalTerms,
+  type SupplierAssignment,
   type SupplierRate,
 } from '@rolling-forecast/engine';
 import type { Db } from '../db/client.js';
 import { insertDayPrices, priceKinds, readDayPrices, readDayRates, seedShifts } from './day-rates.js';
 import { loadAssumptions } from '../assumptions.js';
 import { assumptionDefs, assumptions, catalogItems, clientRates, mixComponents, mixProfiles, rateChanges, recipes, supplierRates, suppliers } from '../db/schema.js';
+import { engineAssignments, loadAssignments, readAssignments } from './assignments.js';
 import { listIdsFor, readItems, readMixes } from './catalog.js';
 
 export interface RateData {
@@ -28,6 +30,8 @@ export interface RateData {
   catalog: CatalogItem[];
   clientRates: ClientRate[];
   supplierRates: SupplierRate[];
+  /** Who does the work. Left out, every item is costed from its quotes alone. */
+  supplierAssignments?: SupplierAssignment[];
   recipes: Recipe[];
   mixes: MixProfile[];
   mixComponents: MixComponent[];
@@ -47,7 +51,7 @@ const dec = (v: number) => String(v);
 /** Loads the live (not deleted) rate data for a program, keyed by item code as the engine expects. */
 export async function readRateData(db: Db, programId: string) {
   const live = <T extends { programId: any; deletedAt: any }>(t: T) => and(eq(t.programId, programId), isNull(t.deletedAt));
-  const [items, crs, sups, srs, rcs, mixes, asms, dayPrices] = await Promise.all([
+  const [items, crs, sups, srs, rcs, mixes, asms, dayPrices, assigned] = await Promise.all([
     readItems(db, programId),
     db.select().from(clientRates).where(live(clientRates)),
     db.select().from(suppliers).where(live(suppliers)),
@@ -56,6 +60,7 @@ export async function readRateData(db: Db, programId: string) {
     readMixes(db, programId),
     db.select().from(assumptions).where(live(assumptions)),
     readDayPrices(db, programId),
+    readAssignments(db, programId),
   ]);
   const comps = mixes.length ? await db.select().from(mixComponents).where(inArray(mixComponents.mixId, mixes.map((m) => m.id))) : [];
 
@@ -83,7 +88,8 @@ export async function readRateData(db: Db, programId: string) {
       .map((r) => ({ itemCode: codeOf.get(r.itemId)!, version: r.versionNo, lifecycle: r.lifecycle as ClientRate['lifecycle'], agreement: r.agreement as ClientRate['agreement'], rate: num(r.rate), ...dayPricesOf(dayPrices.client.get(r.id)), ...rentalOf(r.rental) })),
     supplierRates: srs
       .filter((r) => codeOf.has(r.itemId) && supplierName.has(r.supplierId))
-      .map((r) => ({ supplier: supplierName.get(r.supplierId)!, itemCode: codeOf.get(r.itemId)!, status: r.status as SupplierRate['status'], rate: num(r.rate), share: num(r.share), ...dayPricesOf(dayPrices.supplier.get(r.id)), ...rentalOf(r.rental) })),
+      .map((r) => ({ supplier: supplierName.get(r.supplierId)!, itemCode: codeOf.get(r.itemId)!, status: r.status as SupplierRate['status'], rate: num(r.rate), ...dayPricesOf(dayPrices.supplier.get(r.id)), ...rentalOf(r.rental) })),
+    supplierAssignments: engineAssignments(assigned),
     recipes: rcs
       .filter((r) => codeOf.has(r.clientItemId) && codeOf.has(r.componentItemId))
       .map((r) => ({ clientItem: codeOf.get(r.clientItemId)!, component: codeOf.get(r.componentItemId)!, factor: num(r.factor) })),
@@ -92,7 +98,7 @@ export async function readRateData(db: Db, programId: string) {
       .filter((c) => codeOf.has(c.itemId))
       .map((c) => ({ mixCode: mixCode.get(c.mixId)!, itemCode: codeOf.get(c.itemId)!, share: num(c.share) })),
   };
-  return { data, rows: { items, clientRates: crs, suppliers: sups, supplierRates: srs, recipes: rcs, mixes, mixComponents: comps }, dayPrices };
+  return { data, rows: { items, clientRates: crs, suppliers: sups, supplierRates: srs, recipes: rcs, mixes, mixComponents: comps }, dayPrices, assignments: assigned };
 }
 
 /** Resolves every item and mix with the engine, in Active or preview mode. */
@@ -186,7 +192,7 @@ export async function loadRateData(tx: Db, programId: string, actorId: string | 
   await insertChunked(data.supplierRates, async (c) => {
     const made = await tx
       .insert(supplierRates)
-      .values(c.map((r) => ({ programId, supplierId: supplierId.get(r.supplier)!, itemId: idFor(r.itemCode), status: r.status, rate: dec(r.rate), share: dec(r.share), rental: r.rental ?? {}, ...by })))
+      .values(c.map((r) => ({ programId, supplierId: supplierId.get(r.supplier)!, itemId: idFor(r.itemCode), status: r.status, rate: dec(r.rate), rental: r.rental ?? {}, ...by })))
       .returning({ id: supplierRates.id });
     await insertDayPrices(tx, programId, 'supplier', kinds, made.map((m, i) => ({ id: m.id, dayPrices: keyed(c[i]!.dayPrices) })));
   });
@@ -200,5 +206,7 @@ export async function loadRateData(tx: Db, programId: string, actorId: string | 
     const comps = data.mixComponents.filter((c) => c.mixCode === m.code);
     if (comps.length) await tx.insert(mixComponents).values(comps.map((c) => ({ mixId: mix!.id, itemId: idFor(c.itemCode), share: dec(c.share) })));
   }
+  // Assignments for the whole program go in with the rates. Ones on a venue or a line wait for loadAssignments, once those exist.
+  await loadAssignments(tx, programId, actorId, (data.supplierAssignments ?? []).filter((a) => a.lineId === undefined && a.venue === undefined));
   return { changeId: change!.id, items: itemId.size };
 }

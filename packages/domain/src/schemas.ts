@@ -345,7 +345,6 @@ export const supplierRateCreateSchema = z.object({
   itemId: z.string().uuid(),
   status: z.enum(SUPPLIER_RATE_STATUSES),
   rate: money,
-  share: share.default(1),
   reference: z.string().trim().max(200).default(''),
   dayPrices: dayPricesSchema.default({}),
   rental: rentalTermsSchema.default({}),
@@ -353,6 +352,29 @@ export const supplierRateCreateSchema = z.object({
   replace: z.boolean().default(false),
 });
 export const supplierRateUpdateSchema = supplierRateCreateSchema.omit({ supplierId: true, itemId: true, replace: true }).partial().extend({ version: z.number().int() });
+
+/** The share of an assignment's work a supplier gets, as a fraction: 1 is all of it. */
+export const ASSIGNMENT_SHARE_TOLERANCE = 0.001;
+const assignmentSuppliers = z.array(z.object({ supplierId: z.string().uuid(), share: z.number().min(0).max(1) })).max(20);
+const optionalLink = z.string().uuid().nullable().default(null);
+/**
+ * A supplier assignment says who does the work. Where it applies: one line,
+ * one venue, or (neither) the whole program. What it covers: one catalog item,
+ * every item of one discipline, or (neither) everything.
+ */
+export const supplierAssignmentCreateSchema = z.object({ venueId: optionalLink, lineId: optionalLink, itemId: optionalLink, disciplineId: optionalLink, suppliers: assignmentSuppliers });
+/** Where an assignment applies and what it covers do not change: remove it and add another. */
+export const supplierAssignmentUpdateSchema = z.object({ suppliers: assignmentSuppliers, version: z.number().int() });
+
+/** What is wrong with the suppliers of an assignment, in words for the person, or null when they are fine. */
+export function assignmentSuppliersProblem(list: readonly { supplierId: string; share: number }[]): string | null {
+  if (!list.length) return 'Pick at least one supplier.';
+  if (new Set(list.map((s) => s.supplierId)).size !== list.length) return 'A supplier can be named once in an assignment.';
+  if (list.some((s) => !(s.share > 0))) return 'Each supplier needs a share above 0%.';
+  const total = list.reduce((t, s) => t + s.share, 0);
+  if (Math.abs(total - 1) > ASSIGNMENT_SHARE_TOLERANCE) return `The shares add up to ${Math.round(total * 1000) / 10}%. They must add up to 100%.`;
+  return null;
+}
 
 export const recipeCreateSchema = z.object({
   clientItemId: z.string().uuid(),
@@ -407,7 +429,6 @@ export const rateCardSheetMappingSchema = z
       description: z.union([column.transform((c) => [c]), z.array(column).max(6)]).default([]),
       unit: column.optional(),
       discipline: column.optional(),
-      share: column.optional(),
       /** Quantity band column (e.g. "1 to 999"), used to describe volume tiers in the load log. */
       tier: column.optional(),
     }),

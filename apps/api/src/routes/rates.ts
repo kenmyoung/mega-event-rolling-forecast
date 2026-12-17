@@ -91,7 +91,11 @@ function costView(item: ItemRow, resolved: ResolvedItem | undefined, days: DayPr
     fallbackMarginKey: item.fallbackMarginKey,
     fallbackMargin: resolved?.fallbackMargin ?? 0,
     supplierRate: resolved?.supplierRate ?? 0,
+    // Who the item is costed from, as the whole program's assignments have it. A row at a venue or on a line with its own assignment can differ.
+    // The share of the item the quotes behind its supplier rate carry: 1 for one supplier or a full split, 0 where no quote is used.
     supplierShare: resolved?.supplierShare ?? 0,
+    costedFrom: resolved?.supply.suppliers ?? [],
+    costedVia: resolved?.supply.via ?? 'none',
     supplierBasis: SUPPLIER_TIERS[resolved?.supplierRank ?? 0],
     recipeRows: resolved?.recipeRows ?? 0,
     recipeCost: resolved?.recipeCost ?? 0,
@@ -452,7 +456,7 @@ export function rateRoutes(app: FastifyInstance, db: Db) {
 
   // ------------------------------------------------- suppliers and their rates
 
-  /** Suppliers, retired ones included, with how many quotes and purchase orders each has. */
+  /** Suppliers, retired ones included, with how many quotes, purchase orders and assignments each has. */
   app.get('/programs/:programId/suppliers', async (req) => {
     const { programId } = req.params as { programId: string };
     requireCap(await principalFor(db, req, programId), 'costs.view');
@@ -504,7 +508,7 @@ export function rateRoutes(app: FastifyInstance, db: Db) {
     return setRetired(db, who, { table: suppliers, entity: 'supplier', programId, id: supplierId, version, retired });
   });
 
-  /** Deletes a supplier with no quotes and no purchase orders. One that has either is retired instead. */
+  /** Deletes a supplier with no quotes, no purchase orders and no assignments. One that has any is retired instead. */
   app.delete('/programs/:programId/suppliers/:supplierId', async (req) => {
     const { programId, supplierId } = req.params as { programId: string; supplierId: string };
     const who = await principalFor(db, req, programId);
@@ -530,7 +534,7 @@ export function rateRoutes(app: FastifyInstance, db: Db) {
     ]);
     return rows.map(({ r, supplier, itemCode }) => ({
       id: r.id, supplierId: r.supplierId, supplier, itemId: r.itemId, itemCode, status: r.status,
-      rate: Number(r.rate), share: Number(r.share), dayPrices: days.supplier.get(r.id) ?? {}, rental: (r.rental ?? {}) as RentalTermsInput, reference: r.reference, version: r.version,
+      rate: Number(r.rate), dayPrices: days.supplier.get(r.id) ?? {}, rental: (r.rental ?? {}) as RentalTermsInput, reference: r.reference, version: r.version,
     }));
   });
 
@@ -552,7 +556,7 @@ export function rateRoutes(app: FastifyInstance, db: Db) {
         if (live.length && !replace) throw conflict(`${supplier.name} already has a live quote for ${item.code}. Edit that quote, or replace it: the old one is kept as Expired.`);
         for (const old of live) await expireQuote(t, who, programId, old);
       }
-      const [made] = await tx.insert(supplierRates).values({ ...body, rate: String(body.rate), share: String(body.share), programId, createdBy: who.userId, updatedBy: who.userId }).returning();
+      const [made] = await tx.insert(supplierRates).values({ ...body, rate: String(body.rate), programId, createdBy: who.userId, updatedBy: who.userId }).returning();
       await insertDayPrices(t, programId, 'supplier', kinds, [{ id: made!.id, dayPrices }]);
       await audit(t, { programId, actorId: who.userId, entity: 'supplier_rate', entityId: made!.id, action: 'create', after: { ...businessFields(made!), dayPrices } });
       return made!;
@@ -565,8 +569,8 @@ export function rateRoutes(app: FastifyInstance, db: Db) {
     const { programId, rateId } = req.params as { programId: string; rateId: string };
     const who = await principalFor(db, req, programId);
     requireCap(who, 'catalog.manage');
-    const { version, rate, share, dayPrices, ...rest } = supplierRateUpdateSchema.parse(req.body);
-    const changes = { ...rest, ...(rate !== undefined && { rate: String(rate) }), ...(share !== undefined && { share: String(share) }) };
+    const { version, rate, dayPrices, ...rest } = supplierRateUpdateSchema.parse(req.body);
+    const changes = { ...rest, ...(rate !== undefined && { rate: String(rate) }) };
     return db.transaction(async (tx) => {
       const before = await liveRow(tx as Db, supplierRates, programId, rateId, 'Supplier rate');
       // Bringing an expired quote back is refused while the supplier has another live one for the item.
@@ -792,7 +796,7 @@ async function checkParent(db: Db, programId: string, itemId: string | null, par
   }
 }
 
-const supplierView = (s: typeof suppliers.$inferSelect, u: Usage | undefined) => ({ id: s.id, name: s.name, description: s.description, address: s.address, retired: !!s.retiredAt, quotes: usesOf(u, 'quotes'), orders: usesOf(u, 'orders'), version: s.version });
+const supplierView = (s: typeof suppliers.$inferSelect, u: Usage | undefined) => ({ id: s.id, name: s.name, description: s.description, address: s.address, retired: !!s.retiredAt, quotes: usesOf(u, 'quotes'), orders: usesOf(u, 'orders'), assignments: usesOf(u, 'assignments'), version: s.version });
 
 /** Supplier names are unique in a program, ignoring capitals and spaces at the ends. */
 async function checkSupplierName(db: Db, programId: string, name: string, selfId?: string) {

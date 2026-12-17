@@ -24,7 +24,7 @@ function syntheticProgram(): ProgramInput {
     assumptions: [{ id: 'M', version: 1, status: 'Active', value: 0.4 }],
     catalog,
     clientRates: catalog.map((c, i) => ({ itemCode: c.code, version: 1, lifecycle: 'Active' as const, agreement: 'Submitted' as const, rate: 50 + (i % 40) })),
-    supplierRates: catalog.filter((_, i) => i % 4 === 0).map((c) => ({ supplier: 'S', itemCode: c.code, status: 'Quoted' as const, rate: 30, share: 1 })),
+    supplierRates: catalog.filter((_, i) => i % 4 === 0).map((c) => ({ supplier: 'S', itemCode: c.code, status: 'Quoted' as const, rate: 30 })),
     recipes: [], mixes: [], mixComponents: [],
     printRows: Array.from({ length: 14000 }, (_, i) => ({ lineId: `L-${i % 150}`, code: `I-${(i * 7) % 1500}`, quantity: 10 + (i % 90) })),
     laborRows: Array.from({ length: 6000 }, (_, i) => ({ lineId: `L-${i % 150}`, roleCode: `I-${(i * 3) % 1500}`, crew: 2, days: 5, billable: true, uplift: 0 })),

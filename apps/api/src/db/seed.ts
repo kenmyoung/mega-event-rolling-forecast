@@ -9,6 +9,8 @@ import { seedShifts } from '../rates/day-rates.js';
 import { config } from '../config.js';
 import { loadForecastData } from '../forecast/lines-data.js';
 import { loadRiskData } from '../forecast/risks-data.js';
+import type { SupplierAssignment } from '@rolling-forecast/engine';
+import { loadAssignments } from '../rates/assignments.js';
 import { loadRateData } from '../rates/book.js';
 import { createDb, type Db } from './client.js';
 import { programMembers, programs, referenceItems, users, venueWindows, venues } from './schema.js';
@@ -81,6 +83,10 @@ export async function seedDemo(db: Db, file = new URL('../../seed/demo.json', im
   }
   if (data.rates) await loadRateData(db, program!.id, ids.admin ?? null, data.rates, 'Demo rate cards');
   if (data.forecast) await loadForecastData(db, program!.id, ids.admin ?? null, data.forecast);
+  // Supplier assignments on a venue or a line go in once those exist; loadRateData has loaded the program-wide ones.
+  if (data.rates?.supplierAssignments) {
+    await loadAssignments(db, program!.id, ids.admin ?? null, (data.rates.supplierAssignments as SupplierAssignment[]).filter((a) => a.lineId !== undefined || a.venue !== undefined));
+  }
   if (data.forecast?.risks) await loadRiskData(db, program!.id, ids.admin ?? null, { risks: data.forecast.risks, drawdowns: data.forecast.drawdowns ?? [] });
   return { skipped: false, programId: program!.id };
 }

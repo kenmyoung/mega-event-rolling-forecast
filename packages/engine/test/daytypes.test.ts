@@ -28,7 +28,7 @@ function input(rows: LaborRow[], extra: Partial<ProgramInput> = {}): ProgramInpu
     ],
     catalog: [{ code: 'CREW', discipline: 'labor', unit: 'day', side: 'Both', minHireDays: 0, fallbackMarginId: '' }],
     clientRates: [{ itemCode: 'CREW', version: 1, lifecycle: 'Active', agreement: 'Agreed', rate: 1000, dayPrices: { sun: 1600, overnight: 1600 } }],
-    supplierRates: [{ supplier: 'Crew Co', itemCode: 'CREW', status: 'Signed', rate: 600, share: 1, dayPrices: { hol: 900 } }],
+    supplierRates: [{ supplier: 'Crew Co', itemCode: 'CREW', status: 'Signed', rate: 600, dayPrices: { hol: 900 } }],
     recipes: [], mixes: [], mixComponents: [], printRows: [], equipmentRows: [],
     laborRows: rows,
     lines: [{ id: 'L1', venue: 'Venue A', workstream: 'Install', category: 'Labor', subcategory: '', startMonth: '2030-06', endMonth: '2030-06', model: 'Rate card', revenueAssumptionId: '', marginAssumptionId: '', tier: 'Approved' }],

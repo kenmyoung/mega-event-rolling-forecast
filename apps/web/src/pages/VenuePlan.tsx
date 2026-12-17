@@ -14,6 +14,7 @@ import { useMemo, useState } from 'react';
 import { api, type PlanRow, type VenuePlan } from '../api';
 import { useProgram } from '../components/Shell';
 import { VenueDetailsCard, WindowsCard } from '../components/VenueDetails';
+import { SupplierAssignments } from '../components/SupplierAssignments';
 import { ErrorBox, Kpi, Skeletons } from '../components/ui';
 import { date, money, number, rateStatusLabel } from '../format';
 import { FORECAST_KEYS, useVenuePlan } from '../queries';
@@ -27,7 +28,7 @@ import { DayPlanCard } from '../components/DayPlan';
 
 
 export function VenuePlanPage() {
-  const { programId, preview, program } = useProgram();
+  const { programId, preview, program, can } = useProgram();
   const { venueId } = venuePlanRoute.useParams();
   const q = useVenuePlan(programId, venueId, preview);
   const cur = program?.currency ?? 'USD';
@@ -91,6 +92,8 @@ export function VenuePlanPage() {
       <DayPlanCard plan={plan} programId={programId} />
 
       <QuantitiesCard plan={plan} programId={programId} cur={cur} />
+
+      {can('costs.view') && <SupplierAssignments scope={{ kind: 'venue', venueId: plan.venue.id, venueName: plan.venue.name }} />}
     </>
   );
 }

@@ -12596,71 +12596,76 @@
    "supplier": "Supplier A",
    "itemCode": "LOK-PAN-001",
    "status": "Signed",
-   "rate": 41.5,
-   "share": 1
+   "rate": 41.5
   },
   {
    "supplier": "Supplier A",
    "itemCode": "LOK-PAN-002",
    "status": "Signed",
-   "rate": 50,
-   "share": 0.6
+   "rate": 50
   },
   {
    "supplier": "Supplier B",
    "itemCode": "LOK-PAN-002",
    "status": "Quoted",
-   "rate": 55,
-   "share": 0.4
+   "rate": 55
   },
   {
    "supplier": "Supplier C",
    "itemCode": "LOK-PAN-002",
    "status": "Expired",
-   "rate": 30,
-   "share": 0.5
+   "rate": 30
   },
   {
    "supplier": "Supplier B",
    "itemCode": "LOK-PAN-003",
    "status": "Quoted",
-   "rate": 61.25,
-   "share": 1
+   "rate": 61.25
   },
   {
    "supplier": "Crew Co",
    "itemCode": "LNS-STAF-001",
    "status": "Signed",
-   "rate": 610,
-   "share": 1
+   "rate": 610
   },
   {
    "supplier": "Crew Co",
    "itemCode": "LNS-STAF-002",
    "status": "Quoted",
-   "rate": 700,
-   "share": 1
+   "rate": 700
   },
   {
    "supplier": "Plant Hire",
    "itemCode": "LNS-VEH-001",
    "status": "Signed",
-   "rate": 380,
-   "share": 1
+   "rate": 380
   },
   {
    "supplier": "Supplier A",
    "itemCode": "CMP-SUB-001",
    "status": "Signed",
-   "rate": 22,
-   "share": 1
+   "rate": 22
   },
   {
    "supplier": "Supplier D",
    "itemCode": "CMP-INK-001",
    "status": "Quoted",
-   "rate": 6.4,
-   "share": 1
+   "rate": 6.4
+  }
+ ],
+ "supplierAssignments": [
+  {
+   "itemCode": "LOK-PAN-002",
+   "suppliers": [
+    {
+     "supplier": "Supplier A",
+     "share": 0.6
+    },
+    {
+     "supplier": "Supplier B",
+     "share": 0.4
+    }
+   ]
   }
  ],
  "recipes": [

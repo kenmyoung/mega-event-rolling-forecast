@@ -14,6 +14,7 @@ import { conflict, forbidden, HttpError, notFound } from '../http.js';
 import { checkListPick } from '../rates/catalog.js';
 import { readDayRates } from '../rates/day-rates.js';
 import { readWindows, windowRowCounts } from '../venue-windows.js';
+import { removeAssignmentsAt } from '../rates/assignments.js';
 import { venueScope } from './lines.js';
 
 type VenueRow = typeof venues.$inferSelect;
@@ -429,6 +430,8 @@ export function venueRoutes(app: FastifyInstance, db: Db) {
         .returning();
       if (!after) throw conflict(STALE);
       await audit(tx as Db, { programId, actorId: who.userId, entity: 'venue', entityId: venueId, action: 'delete', before: businessFields(before), after: { reason } });
+      // The supplier assignments made for the venue go with it.
+      await removeAssignmentsAt(tx as Db, programId, { venueId }, who.userId, 'Venue deleted');
       // Its windows go with it, so their names are free again.
       const gone = await tx.select({ id: venueWindows.id }).from(venueWindows).where(and(eq(venueWindows.venueId, venueId), isNull(venueWindows.deletedAt)));
       if (gone.length) {

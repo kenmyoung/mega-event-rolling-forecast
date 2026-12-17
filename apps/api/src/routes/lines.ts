@@ -36,10 +36,11 @@ import { calculateProgram, type LineResult, type PricedRow } from '@rolling-fore
 import { checkAssumptionPick, checkAssumptionPicks, teamMemberIds } from '../assumptions.js';
 import { pickShift } from '../rates/day-rates.js';
 import { assumptionIdFor, checkListPick } from '../rates/catalog.js';
+import { removeAssignmentsAt } from '../rates/assignments.js';
 import { audit, businessFields, type AuditAction } from '../audit.js';
 import { principalFor } from '../auth.js';
 import type { Db } from '../db/client.js';
-import { clientCommitments, contingencyDrawdowns, expenseRows, forecastLines, purchaseOrders, quantityRows, referenceItems, risks, supplierInvoices, venueWindows, venues } from '../db/schema.js';
+import { clientCommitments, contingencyDrawdowns, expenseRows, forecastLines, purchaseOrders, quantityRows, referenceItems, risks, supplierInvoices, suppliers, venueWindows, venues } from '../db/schema.js';
 import { loadProgramInput } from '../forecast/input.js';
 import { lineCheck } from '../forecast/order-records.js';
 import { readForecastData } from '../forecast/lines-data.js';
@@ -143,6 +144,10 @@ const costRow = (p: PricedRow | undefined) => ({
   downsideCost: p?.downsideCost ?? 0,
   upsideCost: p?.upsideCost ?? 0,
   check: p?.check ?? 'OK',
+  // Who the row is costed from, how that was decided (an assignment on the line, the venue or the program, the item's one quote, or its dearest quote), and what is wrong with it, if anything.
+  suppliers: p?.supply?.suppliers ?? [],
+  costedVia: p?.supply?.via ?? 'none',
+  supplyFlag: p?.supply?.flag ?? '',
   ...(p?.dayMix ? { dayMix: p.dayMix } : {}),
   ...(p?.rental ? { rental: p.rental } : {}),
 });
@@ -158,6 +163,27 @@ export async function priced(db: Db, programId: string, set: 'active' | 'preview
   const pricedExpense = new Map(result.expenseRows.map((r) => [r.id, r]));
   return { stored, pricedRow, lineResult, venueName, pricedExpense };
 }
+
+/**
+ * A note for each live purchase order on a line that is with a supplier none
+ * of the line's rows are costed from. The order is not refused or changed: it
+ * is what finance placed. A line with no costed supplier has no notes.
+ */
+async function orderSupplierNotes(db: Db, lineId: string, rowSuppliers: string[][]): Promise<string[]> {
+  const costedFrom = [...new Set(rowSuppliers.flat())].sort((a, b) => a.localeCompare(b));
+  if (!costedFrom.length) return [];
+  const orders = await db
+    .select({ number: purchaseOrders.poNumber, supplier: suppliers.name })
+    .from(purchaseOrders)
+    .innerJoin(suppliers, eq(suppliers.id, purchaseOrders.supplierId))
+    .where(and(eq(purchaseOrders.lineId, lineId), isNull(purchaseOrders.deletedAt), sql`${purchaseOrders.status} <> 'Cancelled'`))
+    .orderBy(purchaseOrders.poNumber);
+  const known = new Set(costedFrom.map((s) => s.trim().toLowerCase()));
+  return orders
+    .filter((o) => !known.has(o.supplier.trim().toLowerCase()))
+    .map((o) => `Purchase order ${o.number} is with ${o.supplier}. This line's rows are costed from ${listed(costedFrom)}.`);
+}
+const listed = (names: string[]) => (names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names[0]!);
 
 /** How a plan the client has is described where it holds a line in place. */
 const HELD_PLAN: Record<string, string> = { submitted: 'submitted to the client', signed_off: 'signed off by the client' };
@@ -325,6 +351,7 @@ export function lineRoutes(app: FastifyInstance, db: Db) {
     const held = stored.heldRows.filter((r) => r.lineId === line.id);
     const approvedFor = new Map(held.map((h) => [h.heldFrom, pricedRow.get(h.id)?.revenue ?? 0]));
     const revised = line.revision && line.model === 'Rate card';
+    const orderNotes = seesCosts ? await orderSupplierNotes(db, line.id, rows.map((r) => pricedRow.get(r.id)?.supply?.suppliers ?? [])) : [];
     return {
       ...lineFields(line, venueName.get(line.venueId) ?? ''),
       ...(seesCosts ? costFigures(line, lineResult.get(line.code)) : clientFigures(lineResult.get(line.code))),
@@ -346,6 +373,8 @@ export function lineRoutes(app: FastifyInstance, db: Db) {
       })),
       ...(seesCosts
         ? {
+            // Purchase orders placed with a supplier the line's rows are not costed from. The order stands: it is what was placed.
+            orderNotes,
             expenseRows: costRows.map((r) => {
               const p = pricedExpense.get(r.id);
               return { ...expenseRowFields(r), appliedUnitCost: p?.unitCost ?? 0, cost: p?.cost ?? 0, downsideCost: p?.downsideCost ?? 0, upsideCost: p?.upsideCost ?? 0 };
@@ -508,6 +537,8 @@ export function lineRoutes(app: FastifyInstance, db: Db) {
         .where(and(eq(forecastLines.id, lineId), eq(forecastLines.version, version)))
         .returning();
       if (!after) throw stale('line');
+      // Only a rate-card line has rows to cost, so supplier assignments made on the line go when it stops being one.
+      if (before.model === 'Rate card' && model !== 'Rate card') await removeAssignmentsAt(tx as Db, programId, { lineId }, who.userId, `The line became ${model === 'Expense' ? 'an Expense' : 'a Fixed'} line`);
       await audit(tx as Db, { programId, actorId: who.userId, entity: 'forecast_line', entityId: lineId, action: 'update', before: businessFields(lineRecord(before)), after: businessFields(after) });
       return { id: after.id, code: after.code, version: after.version };
     });
@@ -549,6 +580,7 @@ export function lineRoutes(app: FastifyInstance, db: Db) {
         .update(expenseRows)
         .set({ deletedAt: new Date(), deletedBy: who.userId, deleteReason: `Line deleted: ${reason}`, version: sql`${expenseRows.version} + 1` })
         .where(and(eq(expenseRows.lineId, lineId), isNull(expenseRows.deletedAt)));
+      await removeAssignmentsAt(tx as Db, programId, { lineId }, who.userId, `Line deleted: ${reason}`);
       await audit(tx as Db, { programId, actorId: who.userId, entity: 'forecast_line', entityId: lineId, action: 'delete', before: businessFields(lineRecord(before)), after: { reason } });
     });
     return { ok: true };

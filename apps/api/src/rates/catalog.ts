@@ -10,7 +10,7 @@ import { and, eq, getTableColumns, inArray, isNull, ne, sql, type SQL } from 'dr
 import { alias, type AnyPgColumn } from 'drizzle-orm/pg-core';
 import { LIST_LABELS, type ReferenceList } from '@rolling-forecast/domain';
 import type { Db } from '../db/client.js';
-import { assumptionDefs, catalogItems, clientRates, mixComponents, mixProfiles, purchaseOrders, quantityRows, recipes, referenceItems, supplierRates, teamPositions } from '../db/schema.js';
+import { assumptionDefs, catalogItems, clientRates, mixComponents, mixProfiles, purchaseOrders, quantityRows, recipes, referenceItems, supplierAssignmentShares, supplierAssignments, supplierRates, teamPositions } from '../db/schema.js';
 import { conflict, HttpError } from '../http.js';
 import { describeUse, type Usage } from '../lists.js';
 
@@ -117,6 +117,7 @@ const VARIANTS: What = ['variant', 'variants'];
 const ROWS: What = ['quantity row', 'quantity rows'];
 const POSITIONS: What = ['team position', 'team positions'];
 const ORDERS: What = ['purchase order', 'purchase orders'];
+const ASSIGNMENTS: What = ['supplier assignment', 'supplier assignments'];
 
 class Counts {
   readonly byId = new Map<string, Usage>();
@@ -133,8 +134,8 @@ const n = sql<number>`count(*)::int`;
 
 /**
  * What uses each item: its rates and quotes, the recipes and mixes it is in,
- * its variants, the quantity rows that link to it and the team positions that
- * name its code.
+ * its variants, the quantity rows that link to it, the team positions that
+ * name its code and the supplier assignments made for it.
  */
 export async function itemUsage(db: Db, programId: string, itemIds?: string[]): Promise<Map<string, Usage>> {
   const out = new Counts();
@@ -145,7 +146,7 @@ export async function itemUsage(db: Db, programId: string, itemIds?: string[]): 
     .where(and(eq(catalogItems.programId, programId), isNull(catalogItems.deletedAt), itemIds ? inArray(catalogItems.id, itemIds) : undefined));
   const idOf = new Map(items.map((i) => [i.code, i.id]));
   const only = (col: AnyPgColumn) => (itemIds ? inArray(col, itemIds) : undefined);
-  const [rates, quotes, asClient, asComponent, inMixes, variants, rows, positions] = await Promise.all([
+  const [rates, quotes, asClient, asComponent, inMixes, variants, rows, positions, assigned] = await Promise.all([
     db.select({ id: clientRates.itemId, n }).from(clientRates).where(and(eq(clientRates.programId, programId), isNull(clientRates.deletedAt), inArray(clientRates.lifecycle, ['Active', 'Proposed']), only(clientRates.itemId))).groupBy(clientRates.itemId),
     db.select({ id: supplierRates.itemId, n }).from(supplierRates).where(and(eq(supplierRates.programId, programId), isNull(supplierRates.deletedAt), only(supplierRates.itemId))).groupBy(supplierRates.itemId),
     db.select({ id: recipes.clientItemId, n }).from(recipes).where(and(eq(recipes.programId, programId), isNull(recipes.deletedAt), only(recipes.clientItemId))).groupBy(recipes.clientItemId),
@@ -160,6 +161,7 @@ export async function itemUsage(db: Db, programId: string, itemIds?: string[]): 
     db.select({ id: quantityRows.itemId, n }).from(quantityRows).where(and(eq(quantityRows.programId, programId), isNull(quantityRows.deletedAt), only(quantityRows.itemId))).groupBy(quantityRows.itemId),
     // Team positions name the item by its code until they link to it.
     db.select({ code: teamPositions.roleCode, n }).from(teamPositions).where(and(eq(teamPositions.programId, programId), isNull(teamPositions.deletedAt))).groupBy(teamPositions.roleCode),
+    db.select({ id: supplierAssignments.itemId, n }).from(supplierAssignments).where(and(eq(supplierAssignments.programId, programId), isNull(supplierAssignments.deletedAt), only(supplierAssignments.itemId))).groupBy(supplierAssignments.itemId),
   ]);
   for (const r of rates) out.add(r.id, CLIENT_RATES, r.n);
   for (const r of quotes) out.add(r.id, QUOTES, r.n);
@@ -168,13 +170,14 @@ export async function itemUsage(db: Db, programId: string, itemIds?: string[]): 
   for (const r of variants) out.add(r.id, VARIANTS, r.n);
   for (const r of rows) out.add(r.id, ROWS, r.n);
   for (const r of positions) out.add(idOf.get(r.code ?? ''), POSITIONS, r.n);
+  for (const r of assigned) out.add(r.id, ASSIGNMENTS, r.n);
   return out.byId;
 }
 
 /** How many of the uses are quantity rows and team positions: the records that take their shape from the item. */
 export const rowUses = (u: Usage | undefined) => (u?.parts ?? []).filter((p) => p.what === ROWS || p.what === POSITIONS).reduce((s, p) => s + p.n, 0);
-export const usesOf = (u: Usage | undefined, kind: 'clientRates' | 'mixes' | 'rows' | 'recipes' | 'quotes' | 'orders') =>
-  (u?.parts ?? []).filter((p) => p.what === { clientRates: CLIENT_RATES, mixes: MIXES, rows: ROWS, recipes: RECIPES, quotes: QUOTES, orders: ORDERS }[kind]).reduce((s, p) => s + p.n, 0);
+export const usesOf = (u: Usage | undefined, kind: 'clientRates' | 'mixes' | 'rows' | 'recipes' | 'quotes' | 'orders' | 'assignments') =>
+  (u?.parts ?? []).filter((p) => p.what === { clientRates: CLIENT_RATES, mixes: MIXES, rows: ROWS, recipes: RECIPES, quotes: QUOTES, orders: ORDERS, assignments: ASSIGNMENTS }[kind]).reduce((s, p) => s + p.n, 0);
 
 /** What uses each mix: the quantity rows that link to it. */
 export async function mixUsage(db: Db, programId: string): Promise<Map<string, Usage>> {
@@ -184,15 +187,22 @@ export async function mixUsage(db: Db, programId: string): Promise<Map<string, U
   return out.byId;
 }
 
-/** What uses each supplier: its quotes, expired ones included, and the purchase orders that link to it. */
+/** What uses each supplier: its quotes, expired ones included, the purchase orders that link to it and the assignments that name it. */
 export async function supplierUsage(db: Db, programId: string): Promise<Map<string, Usage>> {
   const out = new Counts();
-  const [rows, orders] = await Promise.all([
+  const [rows, orders, assigned] = await Promise.all([
     db.select({ id: supplierRates.supplierId, n }).from(supplierRates).where(and(eq(supplierRates.programId, programId), isNull(supplierRates.deletedAt))).groupBy(supplierRates.supplierId),
     db.select({ id: purchaseOrders.supplierId, n }).from(purchaseOrders).where(and(eq(purchaseOrders.programId, programId), isNull(purchaseOrders.deletedAt))).groupBy(purchaseOrders.supplierId),
+    db
+      .select({ id: supplierAssignmentShares.supplierId, n })
+      .from(supplierAssignmentShares)
+      .innerJoin(supplierAssignments, eq(supplierAssignments.id, supplierAssignmentShares.assignmentId))
+      .where(and(eq(supplierAssignments.programId, programId), isNull(supplierAssignments.deletedAt)))
+      .groupBy(supplierAssignmentShares.supplierId),
   ]);
   for (const r of rows) out.add(r.id, QUOTES, r.n);
   for (const r of orders) out.add(r.id, ORDERS, r.n);
+  for (const r of assigned) out.add(r.id, ASSIGNMENTS, r.n);
   return out.byId;
 }
 

@@ -29,7 +29,7 @@ const labor = (over: Partial<CatalogItem> = {}): CatalogItem =>
     ...over,
   }) as CatalogItem;
 
-const quote: SupplierRate = { id: 's1', supplierId: 'x', supplier: 'Crewco', itemId: 'i1', itemCode: 'LAB-001', status: 'Quoted', rate: 700, share: 1, dayPrices: {}, reference: '', version: 2 };
+const quote: SupplierRate = { id: 's1', supplierId: 'x', supplier: 'Crewco', itemId: 'i1', itemCode: 'LAB-001', status: 'Quoted', rate: 700, dayPrices: {}, reference: '', version: 2 };
 
 const edit = (item: CatalogItem, change: (d: ItemDraft) => void, rates: SupplierRate[] = [quote]) => {
   const start = startDraft(item, rates, KEYS);

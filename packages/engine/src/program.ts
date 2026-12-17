@@ -5,9 +5,9 @@
 import { gpBridge } from './compare.js';
 import { computeExpenseLine, computeLine, priceExpenseRows, type LineResult, type PricedExpenseRow } from './lines.js';
 import { priceRows, type PricedRow } from './quantities.js';
-import { assumptionResolver, resolveRates, type RateBook } from './rates.js';
+import { assumptionResolver, resolveRates, SUPPLY_NO_QUOTE, SUPPLY_UNASSIGNED, type RateBook } from './rates.js';
 import { priceTeam, type TeamResult } from './team.js';
-import type { ProgramInput, Risk } from './types.js';
+import type { ForecastLine, ProgramInput, Risk } from './types.js';
 
 export interface Scenario {
   revenue: number;
@@ -82,6 +82,10 @@ export interface ProgramResult {
      * out: their cost comes from pay, and `teamWithoutPay` covers the ones without it.
      */
     fallbackItemsInUse: string[];
+    /** Items on quantity rows that have several live quotes and no supplier assignment reaching the row: costed at the dearest quote. */
+    suppliersUnassigned: string[];
+    /** Items on quantity rows whose assigned supplier has no live quote for them. */
+    suppliersWithoutQuote: string[];
     /** The configured phasing window, first and last month. */
     phasingPeriod: { start: string; end: string };
     /** Rate-card lines still at Allowance that have quantity rows: the estimate is not marked ready, so the rows are not counted. */
@@ -344,7 +348,9 @@ export function calculateProgram(input: ProgramInput): ProgramResult {
         input.assumptions.filter((a) => a.status === 'Proposed').length +
         input.clientRates.filter((r) => r.lifecycle === 'Proposed').length,
       itemsOnFallback: [...rates.items.values()].filter((i) => i.costBasis === 'Estimated').length,
-      fallbackItemsInUse: fallbackItemsInUse(rows, rates, input.mixComponents),
+      fallbackItemsInUse: fallbackItemsInUse(rows, rates, input.mixComponents, input.lines),
+      suppliersUnassigned: supplyFlagged(rows, SUPPLY_UNASSIGNED),
+      suppliersWithoutQuote: supplyFlagged(rows, SUPPLY_NO_QUOTE),
       phasingPeriod: { start: windowMonths[0]!, end: windowMonths[windowMonths.length - 1]! },
       estimatesNotReady: forecastLines.filter((l, i) => input.lines[i]!.model === 'Rate card' && l.tier === 'Allowance' && (rowsByLine.get(l.id)?.length ?? 0) > 0).length,
       linesFlagged: lines.filter((l) => l.check !== 'OK').length,
@@ -362,13 +368,27 @@ export function calculateProgram(input: ProgramInput): ProgramResult {
 }
 
 /** Distinct item codes, sorted, behind quantity rows whose cost rests on a fallback margin. */
-function fallbackItemsInUse(rows: PricedRow[], rates: RateBook, mixComponents: { mixCode: string; itemCode: string }[]): string[] {
+function fallbackItemsInUse(rows: PricedRow[], rates: RateBook, mixComponents: { mixCode: string; itemCode: string }[], lines: ForecastLine[]): string[] {
   const out = new Set<string>();
-  const onFallback = (code: string) => rates.items.get(code)?.costBasis === 'Estimated';
+  const lineOf = new Map(lines.map((l) => [l.id, l]));
   for (const r of rows) {
     if (r.supplierBasis !== 'Estimated' || (r.quantity === 0 && r.cost === 0)) continue;
+    // An item's basis can differ by place, so it is read where the row is.
+    const line = lineOf.get(r.lineId);
+    const at = line ? { lineId: line.id, venue: line.venue } : {};
+    const onFallback = (code: string) => rates.itemAt(code, at)?.costBasis === 'Estimated';
     if (onFallback(r.code)) out.add(r.code);
     else if (rates.mixes.has(r.code)) for (const c of mixComponents) if (c.mixCode === r.code && onFallback(c.itemCode)) out.add(c.itemCode);
+  }
+  return [...out].sort();
+}
+
+/** Distinct item codes, sorted, behind quantity rows whose suppliers carry this flag. */
+function supplyFlagged(rows: PricedRow[], flag: string): string[] {
+  const out = new Set<string>();
+  for (const r of rows) {
+    if (r.supply?.flag !== flag || (r.quantity === 0 && r.cost === 0)) continue;
+    for (const code of r.supply.flagged) out.add(code);
   }
   return [...out].sort();
 }

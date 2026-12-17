@@ -10,6 +10,7 @@ import { programRoutes } from './routes/programs.js';
 import { assumptionRoutes } from './routes/assumptions.js';
 import { cockpitRoutes } from './routes/cockpit.js';
 import { teamRoutes } from './routes/team.js';
+import { assignmentRoutes } from './routes/assignments.js';
 import { commitmentRoutes } from './routes/commitments.js';
 import { importRoutes } from './routes/imports.js';
 import { lineRoutes } from './routes/lines.js';
@@ -67,6 +68,7 @@ export async function buildApp(opts: AppOptions) {
   commitmentRoutes(app, db);
   cockpitRoutes(app, db);
   teamRoutes(app, db);
+  assignmentRoutes(app, db);
 
   // Audit trail for a program, newest first. Program managers and admins only.
   app.get('/programs/:programId/audit', async (req) => {

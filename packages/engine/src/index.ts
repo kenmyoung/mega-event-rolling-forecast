@@ -1,5 +1,5 @@
 export * from './types.js';
-export { resolveRates, assumptionResolver, pickVersion, CLIENT_TIERS, SUPPLIER_TIERS, type RateBook, type ResolvedItem, type ResolvedMix } from './rates.js';
+export { resolveRates, assumptionResolver, pickVersion, mergeSupply, CLIENT_TIERS, SUPPLIER_TIERS, SUPPLY_UNASSIGNED, SUPPLY_NO_QUOTE, SUPPLY_SHARES, type CostPlace, type RateBook, type ResolvedItem, type ResolvedMix, type Supply } from './rates.js';
 export { priceRows, applyRanges, lineTier, type PricedRow, type Discipline, type DayMix, type RentalTrace } from './quantities.js';
 export { computeLine, computeExpenseLine, priceExpenseRows, poCommittedCost, monthSpan, type LineResult, type PricedExpenseRow } from './lines.js';
 export { calculateProgram, pert, type ProgramResult, type Scenario, type Breakdown } from './program.js';

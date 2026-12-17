@@ -242,7 +242,7 @@ describe('suppliers', () => {
     const all = (await send('GET', url('/suppliers'))).json() as any[];
     const harbour = all.find((s) => s.name === 'Harbour Graphics');
     const panel = await item(send, 'PRN-001');
-    const body = { supplierId: harbour.id, itemId: panel.id, status: 'Signed', rate: 42, share: 0.4 };
+    const body = { supplierId: harbour.id, itemId: panel.id, status: 'Signed', rate: 42 };
     const second = await send('POST', url('/supplier-rates'), body);
     expect(second.statusCode).toBe(409);
     expect(second.json().error).toMatch(/already has a live quote/);

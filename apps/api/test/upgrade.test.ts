@@ -1061,3 +1061,106 @@ describe('upgrading purchase orders, invoices, risks and drawdowns from before t
     }
   }, 60_000);
 });
+
+describe('upgrading supplier quotes from before a supplier assignment said who does the work', () => {
+  it('turns the shares on quotes into assignments for the whole program, so every item costs what it did', async () => {
+    const fixture = fixtures.at(-1)!;
+    const client = new PGlite();
+    const db = drizzle(client, { schema }) as unknown as Db;
+    const upTo = async (n: number) => {
+      const m = migrationsUpTo(n);
+      try {
+        await migrate(db as any, { migrationsFolder: m.folder });
+      } finally {
+        m.cleanup();
+      }
+    };
+    await upTo(fixture.migrations.length);
+    await load(client, fixture);
+    // The schema as it stood while a quote still carried its share.
+    await upTo(journal.entries.findIndex((e) => e.tag === '0028_supplier_assignments'));
+    const programId = (fixture.tables.programs as { id: string }[])[0]!.id;
+    const one = async <T>(sql: string, params: unknown[] = [programId]) => (await client.query<T>(sql, params)).rows[0]!;
+    const count = async (table: string) => (await client.query<{ n: number }>(`select count(*)::int as n from ${table}`)).rows[0]!.n;
+
+    const supplierOf = (name: string) => one<{ id: string }>(`insert into suppliers (program_id, name) values ($1, $2) returning id`, [programId, name]);
+    const [a, b, c, gone] = [await supplierOf('Upgrade Split A'), await supplierOf('Upgrade Split B'), await supplierOf('Upgrade Split C'), await supplierOf('Upgrade Split Gone')];
+    await client.query(`update suppliers set deleted_at = now() where id = $1`, [gone.id]);
+    const itemOf = (code: string) => one<{ id: string }>(`insert into catalog_items (program_id, code, description) values ($1, $2, $2) returning id`, [programId, code]);
+    const quote = (item: { id: string }, supplier: { id: string }, rate: number, share: number, status = 'Quoted', deleted = false) =>
+      one<{ id: string }>(
+        `insert into supplier_rates (program_id, supplier_id, item_id, status, rate, share, deleted_at) values ($1, $2, $3, $4, $5, $6, $7) returning id`,
+        [programId, supplier.id, item.id, status, rate, share, deleted ? new Date() : null],
+      );
+    const items = {
+      // Two live quotes split 25 / 75: the blend was 10 × 0.25 + 20 × 0.75 = 17.5.
+      split: await itemOf('UPG10-SPLIT'),
+      // Shares that did not add up to 100% were blended by weight and flagged: (10 × 0.5 + 20 × 0.3) / 0.8 = 13.75.
+      short: await itemOf('UPG10-SHORT'),
+      // One live quote, whatever its share, was the item's rate: it needs no assignment.
+      single: await itemOf('UPG10-SINGLE'),
+      // An Expired quote, a removed quote and a removed supplier's quote never counted.
+      oneLive: await itemOf('UPG10-ONE-LIVE'),
+      // A live quote with no share was left out of the blend.
+      zero: await itemOf('UPG10-ZERO'),
+    };
+    await quote(items.split, a, 10, 0.25);
+    await quote(items.split, b, 20, 0.75, 'Signed');
+    await quote(items.short, a, 10, 0.5);
+    await quote(items.short, b, 20, 0.3);
+    await quote(items.single, a, 30, 0.5);
+    await quote(items.oneLive, a, 40, 1);
+    await quote(items.oneLive, b, 99, 1, 'Expired');
+    await quote(items.oneLive, c, 99, 1, 'Quoted', true);
+    await quote(items.oneLive, gone, 99, 1);
+    await quote(items.zero, a, 50, 1);
+    await quote(items.zero, b, 99, 0);
+
+    const quotesBefore = await count('supplier_rates');
+    try {
+      await migrate(db as any, { migrationsFolder: MIGRATIONS });
+      // No quote is removed and the share each carried is still stored, read by nothing.
+      expect(await count('supplier_rates')).toBe(quotesBefore);
+      expect((await one<{ share: string }>(`select share from supplier_rates where item_id = $1 and supplier_id = $2`, [items.split.id, a.id])).share).toBe('0.25');
+
+      const assigned = async (item: { id: string }) =>
+        (
+          await client.query<{ supplier: string; share: string; venue_id: string | null; line_id: string | null }>(
+            `select s.name as supplier, x.share, a.venue_id, a.line_id from supplier_assignments a join supplier_assignment_shares x on x.assignment_id = a.id join suppliers s on s.id = x.supplier_id
+             where a.item_id = $1 and a.deleted_at is null order by s.name`,
+            [item.id],
+          )
+        ).rows.map((r) => [r.supplier, Number(r.share), r.venue_id, r.line_id]);
+      // The shares are carried as they were stored, for the whole program.
+      expect(await assigned(items.split)).toEqual([['Upgrade Split A', 0.25, null, null], ['Upgrade Split B', 0.75, null, null]]);
+      expect(await assigned(items.short)).toEqual([['Upgrade Split A', 0.5, null, null], ['Upgrade Split B', 0.3, null, null]]);
+      expect(await assigned(items.single)).toEqual([]);
+      expect(await assigned(items.oneLive)).toEqual([]);
+      expect(await assigned(items.zero)).toEqual([['Upgrade Split A', 1, null, null]]);
+
+      // The app costs each item as it did before the upgrade.
+      const app = await buildApp({ db, authMode: 'dev', sessionSecret: 'test-secret' });
+      try {
+        const admin = (await client.query<{ id: string }>(`select id from users where is_system_admin limit 1`)).rows[0]!;
+        const login = await app.inject({ method: 'POST', url: '/auth/dev-login', payload: { userId: admin.id } });
+        const cookies = { rf_session: login.cookies.find((x) => x.name === 'rf_session')!.value };
+        const get = async (path: string) => (await app.inject({ url: `/programs/${programId}${path}`, cookies })).json();
+        const catalog = new Map<string, any>((await get('/catalog')).map((i: { code: string }) => [i.code, i]));
+        expect(catalog.get('UPG10-SPLIT')).toMatchObject({ supplierRate: 17.5, supplierBasis: 'Quoted', costedVia: 'program', costedFrom: ['Upgrade Split A', 'Upgrade Split B'] });
+        expect(catalog.get('UPG10-SHORT').supplierRate).toBeCloseTo(13.75, 9);
+        expect(catalog.get('UPG10-SHORT').check).toBe('Assignment shares ≠ 100%');
+        expect(catalog.get('UPG10-SINGLE')).toMatchObject({ supplierRate: 30, costedVia: 'quote', costedFrom: ['Upgrade Split A'] });
+        expect(catalog.get('UPG10-ONE-LIVE')).toMatchObject({ supplierRate: 40, costedVia: 'quote' });
+        expect(catalog.get('UPG10-ZERO')).toMatchObject({ supplierRate: 50, costedVia: 'program', costedFrom: ['Upgrade Split A'] });
+        const listed = (await get('/supplier-assignments')).filter((x: { item: { code: string } | null }) => x.item?.code.startsWith('UPG10'));
+        expect(listed.map((x: { item: { code: string }; place: string }) => [x.item.code, x.place]).sort()).toEqual([['UPG10-SHORT', 'program'], ['UPG10-SPLIT', 'program'], ['UPG10-ZERO', 'program']]);
+        // A supplier carried onto an assignment is in use: it is retired, not deleted.
+        expect((await get('/suppliers')).find((s: { id: string }) => s.id === b.id)).toMatchObject({ assignments: 2 });
+      } finally {
+        await app.close();
+      }
+    } finally {
+      await client.close();
+    }
+  });
+});
