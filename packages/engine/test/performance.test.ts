@@ -8,7 +8,7 @@ function syntheticProgram(): ProgramInput {
   const tiers = ['Allowance', 'Estimate', 'Approved', 'Actual'];
   const lines = Array.from({ length: 150 }, (_, i) => ({
     id: `L-${i}`, venue: `Venue ${i % 12}`, workstream: `WS ${i % 5}`, category: 'Cat', subcategory: `Sub ${i}`,
-    startMonth: '2027-01', endMonth: '2027-12', model: 'Rate card' as const, revenueAssumptionId: '', marginAssumptionId: 'M',
+    startMonth: '2027-01', endMonth: '2027-12', model: 'Rate card' as const, revenueAssumptionId: '', marginAssumptionId: 'M', tier: ['Estimate', 'Submitted', 'Approved'][i % 3]!,
   }));
   const catalog = Array.from({ length: 1500 }, (_, i) => ({
     code: `I-${i}`, discipline: i % 3 ? 'Print' : 'Labor', unit: i % 3 ? 'm²' : 'man-day', side: 'Sell' as const, minHireDays: 0, fallbackMarginId: 'M',
@@ -26,8 +26,8 @@ function syntheticProgram(): ProgramInput {
     clientRates: catalog.map((c, i) => ({ itemCode: c.code, version: 1, lifecycle: 'Active' as const, agreement: 'Submitted' as const, rate: 50 + (i % 40) })),
     supplierRates: catalog.filter((_, i) => i % 4 === 0).map((c) => ({ supplier: 'S', itemCode: c.code, status: 'Quoted' as const, rate: 30, share: 1 })),
     recipes: [], mixes: [], mixComponents: [],
-    printRows: Array.from({ length: 14000 }, (_, i) => ({ lineId: `L-${i % 150}`, code: `I-${(i * 7) % 1500}`, quantity: 10 + (i % 90), tier: tiers[i % 4]! })),
-    laborRows: Array.from({ length: 6000 }, (_, i) => ({ lineId: `L-${i % 150}`, roleCode: `I-${(i * 3) % 1500}`, crew: 2, days: 5, billable: true, uplift: 0, tier: tiers[i % 4]! })),
+    printRows: Array.from({ length: 14000 }, (_, i) => ({ lineId: `L-${i % 150}`, code: `I-${(i * 7) % 1500}`, quantity: 10 + (i % 90) })),
+    laborRows: Array.from({ length: 6000 }, (_, i) => ({ lineId: `L-${i % 150}`, roleCode: `I-${(i * 3) % 1500}`, crew: 2, days: 5, billable: true, uplift: 0 })),
     equipmentRows: [],
     lines, commitments: [], purchaseOrders: [], risks: [], drawdowns: [],
   };

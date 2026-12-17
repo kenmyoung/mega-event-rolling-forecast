@@ -44,6 +44,10 @@ describe('creating a program', () => {
     // A role the source program made for itself comes across with its rights.
     const own = await admin('POST', `/programs/${ctx.programId}/roles`, { name: 'Copy check', venueAccess: 'assigned', rights: ['program.read', 'risks.manage'] });
     expect(own.statusCode).toBe(201);
+    // So are tier percentages the source program has changed.
+    const source = (await admin('GET', `/programs/${ctx.programId}`)).json();
+    const changed = await admin('PATCH', `/programs/${ctx.programId}`, { version: source.version, bands: { quantity: source.bands.quantity.map((b: any) => (b.tier === 'Estimate' ? { ...b, low: -0.12, high: 0.18 } : b)) } });
+    expect(changed.statusCode, changed.body).toBe(200);
     const res = await admin('POST', '/programs', { ...base, code: 'COPY', copyFrom: { programId: ctx.programId, parts: ['roles', 'bands', 'lists', 'assumptions'] } });
     expect(res.statusCode).toBe(201);
     const id = res.json().id;

@@ -1,4 +1,4 @@
-# Importing purchase orders, invoices and client commitments
+# Importing purchase orders, supplier invoices and client invoices
 
 Finance records reach the forecast in two ways: entered by hand (`/commitments`,
 `/purchase-orders`, `/purchase-orders/:id/invoices`), or imported from a
@@ -46,7 +46,7 @@ The first field listed for each kind is the record's number. The import uses it 
 |---|---|
 | purchase_orders | **poNumber**, **line** (forecast line code), **amount**, supplier, status (Open, Closed, Cancelled; default Open), sellValueCovered, issuedOn, note |
 | supplier_invoices | **invoiceNumber**, **poNumber** (must exist), **amount**, invoicedOn, note |
-| client_commitments | **reference**, **line**, **type** (Budget Approved, Fixed Contract, CO Approved, CO Pending, Invoice), **amount**, date, note |
+| client_commitments | **reference**, **line**, **amount**, date, note. These are client invoices: the only client record. A `type` column is not needed; where a file has one, every row must say Invoice |
 
 ## Rules
 
@@ -95,7 +95,7 @@ Months can be written `2030-04`, or as a date or Excel date cell in that month.
   - an Open PO commits the greater of its value and the amount invoiced;
   - a Closed PO commits what was invoiced;
   - a Cancelled PO commits nothing.
-- Client commitments set the line's revenue basis. On a Fixed-model line a fixed contract sets revenue. Otherwise the order is rate card, then budget approved, then the assumption.
-- The full parity test (`apps/api/test/commitments.test.ts`) stores the v3 reference cases entirely through the database, including commitments and POs. It checks that every line result matches the workbook.
+- Client invoices are actuals. They do not set a line's revenue: the invoiced part of it shows as Actual, and the rest stays at the line's tier. Client budgets, fixed contracts and change orders are no longer recorded; the client's approval is the line reaching Approved (see [VENUE_PLANS.md](VENUE_PLANS.md#line-maturity)).
+- The full parity test (`apps/api/test/commitments.test.ts`) stores the v3 reference cases entirely through the database, including commitments and POs. It checks that every line result matches the reference case.
 
 When the finance system's export format is known, write a mapping for it. No code change is needed.

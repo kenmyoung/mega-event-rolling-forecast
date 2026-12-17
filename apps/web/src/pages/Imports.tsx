@@ -23,7 +23,7 @@ export const KIND_LABELS: Record<ImportKind, string> = {
   rate_card: 'Rate card',
   purchase_orders: 'Purchase orders',
   supplier_invoices: 'Supplier invoices',
-  client_commitments: 'Client commitments',
+  client_commitments: 'Client invoices',
   expense_rows: 'Expense line cost rows',
   one_time_costs: 'One-time team costs',
 };

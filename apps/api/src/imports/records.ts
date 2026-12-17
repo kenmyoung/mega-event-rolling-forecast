@@ -52,7 +52,8 @@ export const RECORD_FIELDS: Record<Kind, Record<string, FieldSpec>> = {
   client_commitments: {
     reference: { type: 'text', required: true },
     line: { type: 'line', required: true },
-    type: { type: 'choice', required: true, choices: COMMITMENT_TYPES },
+    // The only client record is an invoice, so a file need not say so.
+    type: { type: 'choice', choices: COMMITMENT_TYPES, fallback: 'Invoice' },
     amount: { type: 'amount', required: true },
     date: { type: 'date', fallback: null },
     note: { type: 'text', fallback: '' },

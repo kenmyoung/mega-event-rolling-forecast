@@ -96,8 +96,12 @@ export interface RowView extends QtyRow {
   phase: string;
 }
 
-/** A program's live quantity rows in their order, narrowed by `where`. */
-export async function readRows(db: Db, programId: string, where?: SQL): Promise<RowView[]> {
+/**
+ * A program's live quantity rows in their order, narrowed by `where`.
+ * Held rows are the copies of what the client approved, kept while a line is
+ * revised. They are left out unless asked for: 'held' reads only them, 'all' both.
+ */
+export async function readRows(db: Db, programId: string, where?: SQL, which: 'working' | 'held' | 'all' = 'working'): Promise<RowView[]> {
   const rows = await db
     .select({
       row: quantityRows,
@@ -115,7 +119,7 @@ export async function readRows(db: Db, programId: string, where?: SQL): Promise<
     .leftJoin(phaseOf, eq(phaseOf.id, quantityRows.phaseId))
     .leftJoin(venueWindows, eq(venueWindows.id, quantityRows.windowId))
     .leftJoin(windowPhaseOf, eq(windowPhaseOf.id, venueWindows.phaseId))
-    .where(and(eq(quantityRows.programId, programId), isNull(quantityRows.deletedAt), where))
+    .where(and(eq(quantityRows.programId, programId), isNull(quantityRows.deletedAt), which === 'all' ? undefined : eq(quantityRows.held, which === 'held'), where))
     .orderBy(asc(quantityRows.sortOrder), asc(quantityRows.createdAt), asc(quantityRows.id));
   return rows.map((r) => ({
     ...r.row,
@@ -142,7 +146,7 @@ export async function readRow(db: Db, programId: string, rowId: string): Promise
 export function rowFields(q: RowView) {
   const base = {
     id: q.id, shape: q.shape, itemId: q.itemId, mixId: q.mixId, code: q.code, inCatalog: q.inCatalog, pricing: q.pricing, itemDiscipline: q.itemDiscipline,
-    description: q.description, unit: q.unit, tier: q.tier, note: q.note, version: q.version,
+    description: q.description, unit: q.unit, note: q.note, version: q.version,
   };
   if (q.shape === 'quantity') return { ...base, quantity: Number(q.quantity ?? 0) };
   const daily = (q.daily as Daily | null) ?? null;

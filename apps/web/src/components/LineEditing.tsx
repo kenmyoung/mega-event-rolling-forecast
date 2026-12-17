@@ -7,7 +7,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { cloneElement, useId, useState, type FormEvent, type ReactElement } from 'react';
 import { api, type AssumptionRow, type LineDetail, type VenueWindow } from '../api';
-import { LINE_DESCRIPTION_MAX, LINE_PASTE_COLUMNS, LINE_PASTE_MAX, parsePastedLines, QUANTITY_TIERS, ROW_SHAPE_LABELS } from '@rolling-forecast/domain';
+import { LINE_DESCRIPTION_MAX, LINE_PASTE_COLUMNS, LINE_PASTE_MAX, parsePastedLines, ROW_SHAPE_LABELS } from '@rolling-forecast/domain';
 import { listChoices, pastedText, rowTargets, targetBody, type ListChoice } from '../lines-view';
 import { windowChoices } from '../row-windows';
 import { AssumptionSelect } from './AssumptionSelect';
@@ -65,12 +65,14 @@ export interface LineFormValues {
   model: string;
   revenueAssumptionKey: string;
   marginAssumptionKey: string;
+  /** A Fixed line's amount, as typed; '' = none yet. */
+  amount: string;
   note: string;
 }
 
 const EMPTY: LineFormValues = {
   description: '', venueId: '', workstreamId: '', revenueCategoryId: '', expenseCategoryId: '', ownerId: '', startMonth: '', endMonth: '', model: 'Rate card',
-  revenueAssumptionKey: '', marginAssumptionKey: '', note: '',
+  revenueAssumptionKey: '', marginAssumptionKey: '', amount: '', note: '',
 };
 
 export function LineForm({ programId, line, seesCosts, defaults, onDone, onCancel }: { programId: string; line?: LineDetail; seesCosts: boolean; defaults?: Partial<LineFormValues>; onDone: (id: string) => void; onCancel: () => void }) {
@@ -85,7 +87,7 @@ export function LineForm({ programId, line, seesCosts, defaults, onDone, onCance
       ? {
           description: line.description, venueId: line.venueId, workstreamId: line.workstreamId, revenueCategoryId: line.revenueCategoryId ?? '', expenseCategoryId: line.expenseCategoryId ?? '',
           ownerId: line.ownerId ?? '', startMonth: line.startMonth ?? '', endMonth: line.endMonth ?? '', model: line.model, note: line.note,
-          revenueAssumptionKey: line.revenueAssumptionKey ?? '', marginAssumptionKey: line.marginAssumptionKey ?? '',
+          revenueAssumptionKey: line.revenueAssumptionKey ?? '', marginAssumptionKey: line.marginAssumptionKey ?? '', amount: line.amount === null ? '' : String(line.amount),
         }
       : { ...EMPTY, ...defaults },
   );
@@ -96,6 +98,10 @@ export function LineForm({ programId, line, seesCosts, defaults, onDone, onCance
   const leave = useLeaveWithoutAsking();
   const picks = assumptions.data ?? [];
   const expense = v.model === 'Expense';
+  const fixed = v.model === 'Fixed';
+  // The commercial model sets the line's path, so it changes only while the line is still at Allowance.
+  const modelSet = !!line && line.model !== 'Expense' && line.tier !== 'Allowance';
+  const amount = v.amount.trim() === '' ? null : Number(v.amount);
   const people = [...new Map((members.data ?? []).map((m) => [m.userId, m.displayName])).entries()].sort((a, b) => a[1].localeCompare(b[1]));
   const ownerId = line || ownerPicked ? v.ownerId : people.some(([id]) => id === me.data?.id) ? (me.data?.id ?? '') : '';
   const setModel = (model: string) => set(model === 'Expense' ? { model, revenueCategoryId: '', revenueAssumptionKey: '' } : { model });
@@ -109,6 +115,8 @@ export function LineForm({ programId, line, seesCosts, defaults, onDone, onCance
         workstreamId: v.workstreamId, revenueCategoryId: expense ? null : v.revenueCategoryId || null, expenseCategoryId: v.expenseCategoryId || null,
         startMonth: v.startMonth || null, endMonth: v.endMonth || null, model: v.model, note: v.note,
         ...(ownerPicked ? { ownerId: v.ownerId || null } : {}),
+        // Only a Fixed line has an amount; it is sent when it changes, since an approved one changes only in a revision.
+        ...(fixed && amount !== (line?.amount ?? null) ? { amount } : {}),
         ...(seesCosts ? { revenueAssumptionKey: expense ? '' : v.revenueAssumptionKey, marginAssumptionKey: v.marginAssumptionKey } : {}),
       };
       return line
@@ -136,8 +144,19 @@ export function LineForm({ programId, line, seesCosts, defaults, onDone, onCance
         <Field label="Description" hint="Optional. A few words shown beside the line’s code" wide>
           <input value={v.description} onChange={(e) => set({ description: e.target.value })} maxLength={LINE_DESCRIPTION_MAX} autoFocus={!line} />
         </Field>
-        <Field label="Commercial model" hint={expense ? 'Cost only, such as travel or software: cost rows, no revenue' : undefined}>
-          <select value={v.model} onChange={(e) => setModel(e.target.value)}>
+        <Field
+          label="Commercial model"
+          hint={
+            modelSet
+              ? `Set, because the line is at ${line.tier}. The model can change only while a line is at Allowance`
+              : expense
+                ? 'Cost only, such as travel or software: cost rows, no revenue'
+                : fixed
+                  ? 'An amount submitted to the client for approval. No quantity rows'
+                  : 'Quantity rows at client rates'
+          }
+        >
+          <select value={v.model} onChange={(e) => setModel(e.target.value)} disabled={modelSet}>
             <option>Rate card</option>
             <option>Fixed</option>
             {(seesCosts || expense) && <option value="Expense">Expense (cost only)</option>}
@@ -199,13 +218,18 @@ export function LineForm({ programId, line, seesCosts, defaults, onDone, onCance
         </Field>
         {seesCosts && !expense && (
           <>
-            <Field label="Revenue assumption" hint="Used while the line has no quantities. Offers assumptions whose purpose is Revenue estimate">
+            <Field label="Revenue assumption" hint="The allowance: what the forecast counts until the estimate is marked ready. Offers assumptions whose purpose is Revenue estimate">
               <AssumptionSelect rows={picks} use="lineRevenue" value={v.revenueAssumptionKey} onChange={(x) => set({ revenueAssumptionKey: x })} />
             </Field>
             <Field label="Margin assumption" hint="Offers assumptions whose purpose is Margin">
               <AssumptionSelect rows={picks} use="lineMargin" value={v.marginAssumptionKey} onChange={(x) => set({ marginAssumptionKey: x })} />
             </Field>
           </>
+        )}
+        {fixed && (
+          <Field label="Amount" hint={line?.locked ? line.locked : 'What is submitted to the client and approved. Leave empty until it is known'}>
+            <input type="number" min={0} step="any" inputMode="decimal" value={v.amount} onChange={(e) => set({ amount: e.target.value })} disabled={!!line?.locked} />
+          </Field>
         )}
         <Field label="Note" wide>
           <input value={v.note} onChange={(e) => set({ note: e.target.value })} maxLength={1000} />
@@ -227,7 +251,7 @@ export function LineForm({ programId, line, seesCosts, defaults, onDone, onCance
 
 // -------------------------------------------------------------------- add row
 
-export function AddRowForm({ programId, lineId, windows, tiers, currency, onDone }: { programId: string; lineId: string; windows: readonly VenueWindow[] | undefined; tiers: string[]; currency: string; onDone: () => void }) {
+export function AddRowForm({ programId, lineId, windows, currency, onDone }: { programId: string; lineId: string; windows: readonly VenueWindow[] | undefined; currency: string; onDone: () => void }) {
   const qc = useQueryClient();
   const catalog = useCatalog(programId);
   const mixes = useMixes(programId);
@@ -240,8 +264,6 @@ export function AddRowForm({ programId, lineId, windows, tiers, currency, onDone
   const shape = picked?.shape;
   const [a, setA] = useState('1');
   const [b, setB] = useState('1');
-  // A new row starts as an allowance.
-  const [tier, setTier] = useState(tiers.includes(QUANTITY_TIERS[0]) ? QUANTITY_TIERS[0] : (tiers[0] ?? ''));
   const [phaseId, setPhaseId] = useState('');
   // A labor row goes on one of the venue's windows that has a phase, and shows that window's phase.
   const places = windowChoices(windows);
@@ -253,14 +275,15 @@ export function AddRowForm({ programId, lineId, windows, tiers, currency, onDone
   const [pickedShift, setShift] = useState('');
   // Until one is picked, a new labor row is on the standard shift.
   const shift = pickedShift || standardShift(dayRates)?.id || '';
-  const { dirty } = useUnsavedChanges({ target, a, b, tier, phaseId, windowId, billable, shift: pickedShift });
+  const { dirty } = useUnsavedChanges({ target, a, b, phaseId, windowId, billable, shift: pickedShift });
   const leave = useLeaveWithoutAsking();
 
   const save = useMutation({
     mutationFn: () => {
       if (!picked) throw new Error('Pick an item first.');
       const n = (s: string) => Number(s);
-      const base = { ...targetBody(picked), tier };
+      // A row has no tier of its own: every row is at its line's tier.
+      const base = targetBody(picked);
       const body =
         picked.shape === 'quantity'
           ? { ...base, quantity: n(a) }
@@ -348,15 +371,6 @@ export function AddRowForm({ programId, lineId, windows, tiers, currency, onDone
                 <option key={x.id} value={x.id}>
                   {x.name}
                 </option>
-              ))}
-            </select>
-          </Field>
-        )}
-        {shape && (
-          <Field label="Quantity tier">
-            <select value={tier} onChange={(e) => setTier(e.target.value)}>
-              {tiers.map((t) => (
-                <option key={t}>{t}</option>
               ))}
             </select>
           </Field>

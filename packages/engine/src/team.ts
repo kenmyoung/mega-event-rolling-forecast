@@ -650,7 +650,7 @@ export function priceTeam(plan: TeamPlan, book: RateBook, bands: Bands, assumpti
     const tier = String(p.tier);
     const budgetBasis = costEstimated ? SUPPLIER_TIERS[0]! : SUPPLIER_TIERS[1]!;
     const filledRevenue = revenue - unfilledRevenue;
-    const base = { discipline: 'team' as const, lineId: teamLineId(p.area), clientRate, check };
+    const base = { discipline: 'team' as const, lineId: teamLineId(p.area), clientRate, check, counted: true };
     rows.push(
       applyRanges(bands, {
         ...base, code: p.id, quantity: chargedDays - unfilledCharged, tier, costRate: dayCost, revenue: filledRevenue, cost: plannedOwn,
@@ -687,6 +687,7 @@ function teamLine(area: string, ps: TeamPositionResult[], rs: PricedRow[]): Line
   const actualCost = sum(ps, (p) => p.actualCost);
   const cost = plannedCost + actualCost;
   const agreed = sum(rs.filter((r) => r.clientStatus === 'Agreed'), (r) => r.revenue);
+  const atTier = (tier: string) => sum(rs.filter((r) => r.tier === tier), (r) => r.revenue);
   const signed = sum(rs.filter((r) => r.supplierBasis === 'Signed'), (r) => r.cost);
   const quoted = sum(rs.filter((r) => r.supplierBasis === 'Quoted'), (r) => r.cost);
   const dRev = sum(rs, (r) => r.downsideRevenue);
@@ -722,10 +723,11 @@ function teamLine(area: string, ps: TeamPositionResult[], rs: PricedRow[]): Line
     rcRevenueAgreed: agreed,
     rcCostSigned: signed,
     rcCostQuoted: quoted,
-    budgetApproved: 0,
-    fixedContract: 0,
+    tier: '',
+    amount: 0,
     invoiced: 0,
-    pendingCOs: 0,
+    uncountedRevenue: 0,
+    uncountedCost: 0,
     revenueEac: revenue,
     revenueBasis: 'Rate card',
     marginUncommitted: revenue > 0 ? 1 - cost / revenue : 0,
@@ -738,12 +740,13 @@ function teamLine(area: string, ps: TeamPositionResult[], rs: PricedRow[]): Line
     costEac: cost,
     grossProfit: revenue - cost,
     gpPct: revenue ? (revenue - cost) / revenue : 0,
-    revInvoiced: 0,
-    revFixedContract: 0,
-    revRateCardAgreed: agreed,
-    revRateCardNotAgreed: revenue - agreed,
-    revBudgetApproved: 0,
-    revAssumption: 0,
+    // A position's revenue is at the position's tier; its open seats one tier less firm.
+    revActual: atTier('Actual'),
+    revApproved: atTier('Approved'),
+    revSubmitted: atTier('Submitted'),
+    revEstimate: atTier('Estimate'),
+    revAllowance: revenue - atTier('Actual') - atTier('Approved') - atTier('Submitted') - atTier('Estimate'),
+    revRateCard: revenue,
     costActual: actualCost,
     costOpenPO: 0,
     costSigned: signed,

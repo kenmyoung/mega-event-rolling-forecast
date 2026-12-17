@@ -113,7 +113,12 @@ describe.each(fixtures.map((f) => [f.version, f] as const))('upgrading a v%s dat
       expect(pct(now.supplierRate[0]!)).toEqual(pct(was('supplierRate', 'Fallback')));
       expect(pct(now.costCommitment[0]!)).toEqual(pct(was('lumpSum', 'Target margin')));
       expect(pct(now.costCommitment[1]!)).toEqual(pct(was('lumpSum', 'PO issued')));
-      expect(now.revenueCommitment.map(pct)).toEqual(['Assumption', 'Budget approved', 'Fixed contract'].map((t) => pct(was('lumpSum', t))));
+      // The revenue commitment percentages are kept as they were, though nothing reads them since line maturity.
+      const kept = (await client.query<{ tier: string; low: string; high: string }>("select tier, low, high from tier_bands where program_id = $1 and list = 'revenueCommitment'", [p.id])).rows;
+      for (const [now, old] of [['Assumption', 'Assumption'], ['Budget approved', 'Budget approved'], ['Fixed contract', 'Fixed contract']] as const) {
+        const b = kept.find((k) => k.tier === now)!;
+        expect({ low: Number(b.low), high: Number(b.high) }, now).toEqual(pct(was('lumpSum', old)));
+      }
     }
     // Stored tier values were renamed, row for row.
     const oldSecond = (fixture.tables.programs as { bands: { quantity: { tier: string }[] } }[])[0]!.bands.quantity[1]!.tier;
@@ -756,6 +761,139 @@ describe('upgrading lines and quantity rows from before their fields were links'
         expect(made.statusCode, made.body).toBe(201);
         const top = Math.max(0, ...(fixture.tables.forecast_lines as { code: string }[]).map((x) => Number(/^L-(\d+)$/i.exec(x.code)?.[1] ?? 0)));
         expect(made.json().code).toBe(`L-${String(top + 1).padStart(3, '0')}`);
+        expect((await app.inject({ url: `/programs/${programId}/cockpit`, cookies })).statusCode).toBe(200);
+      } finally {
+        await app.close();
+      }
+    } finally {
+      await client.close();
+    }
+  }, 60_000);
+});
+
+describe('upgrading lines from before the tier was on the line', () => {
+  it('gives each line the tier its rows or its venue plan had, turns a fixed contract into the amount, and keeps retired commitments as removed rows', async () => {
+    const fixture = fixtures.at(-1)!;
+    const client = new PGlite();
+    const db = drizzle(client, { schema }) as unknown as Db;
+    const upTo = async (n: number) => {
+      const m = migrationsUpTo(n);
+      try {
+        await migrate(db as any, { migrationsFolder: m.folder });
+      } finally {
+        m.cleanup();
+      }
+    };
+    await upTo(fixture.migrations.length);
+    await load(client, fixture);
+    // The schema as it stood just before line maturity.
+    await upTo(journal.entries.findIndex((e) => e.tag === '0026_line_maturity'));
+    const programId = (fixture.tables.programs as { id: string }[])[0]!.id;
+    const one = async <T>(sql: string, params: unknown[] = [programId]) => (await client.query<T>(sql, params)).rows[0]!;
+    const count = async (table: string) => (await client.query<{ n: number }>(`select count(*)::int as n from ${table}`)).rows[0]!.n;
+
+    const stream = await one<{ id: string }>(`insert into reference_items (program_id, list, value) values ($1, 'workstream', 'Upgrade maturity') returning id`);
+    const category = await one<{ id: string }>(`insert into reference_items (program_id, list, value) values ($1, 'revenue_category', 'Upgrade maturity') returning id`);
+    const item = await one<{ id: string }>(`insert into catalog_items (program_id, code, description, pricing) values ($1, 'UPG8-UNIT', 'Upgrade unit', 'Unit') returning id`);
+    const venueOf = (code: string, status: string, shared = false) =>
+      one<{ id: string }>(`insert into venues (program_id, code, name, plan_status, is_shared) values ($1, $2, $2, $3, $4) returning id`, [programId, code, status, shared]);
+    // The fixture's own program-wide venue stays the one; these are ordinary venues with a plan in each state.
+    const [draft, submitted, signed] = [await venueOf('UPG8-D', 'draft'), await venueOf('UPG8-S', 'submitted'), await venueOf('UPG8-A', 'signed_off')];
+    const shared = await one<{ id: string }>(`select id from venues where program_id = $1 and is_shared and deleted_at is null limit 1`);
+    const line = (code: string, venueId: string, model = 'Rate card') =>
+      one<{ id: string }>(`insert into forecast_lines (program_id, venue_id, code, workstream_id, revenue_category_id, model) values ($1, $2, $3, $4, $5, $6) returning id`, [programId, venueId, code, stream.id, category.id, model]);
+    let order = 500;
+    const row = (lineId: string, tier: string) =>
+      one<{ id: string }>(`insert into quantity_rows (program_id, line_id, item_id, quantity, tier, sort_order) values ($1, $2, $3, 4, $4, $5) returning id`, [programId, lineId, item.id, tier, order++]);
+    const commit = (lineId: string, reference: string, type: string, amount: number) =>
+      one<{ id: string }>(`insert into client_commitments (program_id, reference, line_id, type, amount) values ($1, $2, $3, $4, $5) returning id`, [programId, reference, lineId, type, amount]);
+
+    const lines = {
+      // Rate-card lines at venues with a plan: with rows they are where the plan is, whatever tier each row had.
+      draftRows: await line('UPG8-1', draft.id),
+      submittedRows: await line('UPG8-2', submitted.id),
+      signedRows: await line('UPG8-3', signed.id),
+      // No rows: still an allowance, even on a signed-off plan.
+      signedEmpty: await line('UPG8-4', signed.id),
+      // The program-wide venue has no plan: the line takes its least firm row tier, never below Estimate.
+      sharedMixed: await line('UPG8-5', shared.id),
+      sharedActual: await line('UPG8-6', shared.id),
+      sharedAllowance: await line('UPG8-7', shared.id),
+      // Fixed lines: a contract with its approved change orders is the amount; without one the line is an allowance.
+      fixedContract: await line('UPG8-8', draft.id, 'Fixed'),
+      fixedBudget: await line('UPG8-9', draft.id, 'Fixed'),
+    };
+    await row(lines.draftRows.id, 'Allowance');
+    await row(lines.draftRows.id, 'Approved');
+    await row(lines.submittedRows.id, 'Estimate');
+    await row(lines.signedRows.id, 'Allowance');
+    await row(lines.sharedMixed.id, 'Approved');
+    await row(lines.sharedMixed.id, 'Submitted');
+    await row(lines.sharedActual.id, 'Actual');
+    await row(lines.sharedActual.id, 'Approved');
+    await row(lines.sharedAllowance.id, 'Allowance');
+    // Rows left on a Fixed line stay, and stop counting.
+    const fixedRow = await row(lines.fixedContract.id, 'Estimate');
+    const kept = {
+      contract: await commit(lines.fixedContract.id, 'UPG8-C1', 'Fixed Contract', 50000),
+      changeOrder: await commit(lines.fixedContract.id, 'UPG8-C2', 'CO Approved', 5000),
+      pending: await commit(lines.fixedContract.id, 'UPG8-C3', 'CO Pending', 900),
+      invoice: await commit(lines.fixedContract.id, 'UPG8-C4', 'Invoice', 20000),
+      budget: await commit(lines.fixedBudget.id, 'UPG8-C5', 'Budget Approved', 7000),
+      rateBudget: await commit(lines.draftRows.id, 'UPG8-C6', 'Budget Approved', 100),
+    };
+
+    const tables = ['forecast_lines', 'quantity_rows', 'client_commitments', 'venues'];
+    const counts = async () => Object.fromEntries(await Promise.all(tables.map(async (t) => [t, await count(t)])));
+    const before = await counts();
+    try {
+      await migrate(db as any, { migrationsFolder: MIGRATIONS });
+      // Nothing is removed from the database.
+      expect(await counts()).toEqual(before);
+
+      const l = async (id: string) => {
+        const r = await one<{ tier: string; revision: string | null; amount: string | null }>(`select tier, revision, amount from forecast_lines where id = $1`, [id]);
+        return [r.tier, r.amount === null ? null : Number(r.amount)];
+      };
+      expect(await l(lines.draftRows.id)).toEqual(['Estimate', null]);
+      expect(await l(lines.submittedRows.id)).toEqual(['Submitted', null]);
+      expect(await l(lines.signedRows.id)).toEqual(['Approved', null]);
+      expect(await l(lines.signedEmpty.id)).toEqual(['Allowance', null]);
+      expect(await l(lines.sharedMixed.id)).toEqual(['Submitted', null]);
+      expect(await l(lines.sharedActual.id)).toEqual(['Approved', null]);
+      expect(await l(lines.sharedAllowance.id)).toEqual(['Estimate', null]);
+      expect(await l(lines.fixedContract.id)).toEqual(['Approved', 55000]);
+      expect(await l(lines.fixedBudget.id)).toEqual(['Allowance', null]);
+      expect(await count(`forecast_lines where revision is not null or approved_amount is not null`)).toBe(0);
+      expect(await count(`quantity_rows where held`)).toBe(0);
+
+      // Budgets, contracts and change orders are kept as removed rows with the reason; invoices stay live.
+      const c = (id: string) => one<{ live: boolean; reason: string | null; type: string }>(`select deleted_at is null as live, delete_reason as reason, type from client_commitments where id = $1`, [id]);
+      for (const k of ['contract', 'changeOrder', 'pending', 'budget', 'rateBudget'] as const) {
+        expect(await c(kept[k].id), k).toMatchObject({ live: false, reason: 'Retired with line maturity: the only client record is an invoice.' });
+      }
+      expect(await c(kept.invoice.id)).toEqual({ live: true, reason: null, type: 'Invoice' });
+      await expect(client.query(`update client_commitments set deleted_at = null where id = $1`, [kept.contract.id])).rejects.toThrow(/client_commitments_invoice_only/);
+
+      // The app reads them: the fixed line counts its amount with the invoiced part as Actual, and its old rows are shown but can only be removed.
+      const app = await buildApp({ db, authMode: 'dev', sessionSecret: 'test-secret' });
+      try {
+        const admin = (await client.query<{ id: string }>(`select id from users where is_system_admin limit 1`)).rows[0]!;
+        const login = await app.inject({ method: 'POST', url: '/auth/dev-login', payload: { userId: admin.id } });
+        const cookies = { rf_session: login.cookies.find((x) => x.name === 'rf_session')!.value };
+        const get = async (id: string) => (await app.inject({ url: `/programs/${programId}/lines/${id}`, cookies })).json();
+        const fixed = await get(lines.fixedContract.id);
+        expect(fixed).toMatchObject({ tier: 'Approved', amount: 55000, revenueBasis: 'Amount', revenueEac: 55000, clientInvoiced: 20000, rateCardRevenue: 0 });
+        expect(fixed.rows).toHaveLength(1);
+        const edit = await app.inject({ method: 'PATCH', url: `/programs/${programId}/lines/${lines.fixedContract.id}/rows/${fixedRow.id}`, payload: { quantity: 9, version: fixed.rows[0].version }, cookies });
+        expect(edit.statusCode).toBe(400);
+        const gone = await app.inject({ method: 'DELETE', url: `/programs/${programId}/lines/${lines.fixedContract.id}/rows/${fixedRow.id}`, payload: { reason: 'Fixed lines have no quantity rows', version: fixed.rows[0].version }, cookies });
+        expect(gone.statusCode, gone.body).toBe(200);
+        // A line that had only a client budget counts its revenue assumption again (it has none here).
+        expect(await get(lines.fixedBudget.id)).toMatchObject({ tier: 'Allowance', revenueBasis: 'Assumption', revenueEac: 0 });
+        expect(await get(lines.signedRows.id)).toMatchObject({ tier: 'Approved', onPlan: true, revenueBasis: 'Rate card', steps: [] });
+        expect((await get(lines.sharedMixed.id)).steps.map((s: { step: string }) => s.step)).toEqual(['approve']);
+        expect((await app.inject({ url: `/programs/${programId}/commitments`, cookies })).json().map((x: { reference: string }) => x.reference)).toContain('UPG8-C4');
         expect((await app.inject({ url: `/programs/${programId}/cockpit`, cookies })).statusCode).toBe(200);
       } finally {
         await app.close();

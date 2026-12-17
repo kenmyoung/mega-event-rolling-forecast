@@ -55,18 +55,12 @@ export interface ProgramResult {
     surplus: number;
     openRisks: number;
   };
-  revenueLadder: {
-    invoiced: number;
-    fixedContract: number;
-    rateCardAgreed: number;
-    rateCardNotAgreed: number;
-    budgetApproved: number;
-    assumption: number;
-  };
+  /** Revenue by tier, firmest first. Actual is what the client has been invoiced. */
+  revenueLadder: { actual: number; approved: number; submitted: number; estimate: number; allowance: number };
   costLadder: { actual: number; openPO: number; signed: number; quoted: number; fallback: number };
-  /** Rate-card revenue by quantity tier × client-rate status. */
+  /** Counted rate-card revenue by the line's tier × client-rate status. */
   revenueGrid: Record<string, Record<string, number>>;
-  /** Rate-card cost by quantity tier × supplier basis. */
+  /** Counted rate-card cost by the line's tier × supplier basis. */
   costGrid: Record<string, Record<string, number>>;
   byVenue: Record<string, Breakdown>;
   byWorkstream: Record<string, Breakdown>;
@@ -90,7 +84,8 @@ export interface ProgramResult {
     fallbackItemsInUse: string[];
     /** The configured phasing window, first and last month. */
     phasingPeriod: { start: string; end: string };
-    pendingCOs: number;
+    /** Rate-card lines still at Allowance that have quantity rows: the estimate is not marked ready, so the rows are not counted. */
+    estimatesNotReady: number;
     linesFlagged: number;
     rowsFlagged: number;
     unphasedEac: number;
@@ -157,15 +152,15 @@ function addMonths(ym: string, n: number): string {
 
 const NUMERIC_KEYS = [
   'assumedRevenue', 'rcRevenue', 'rcCost', 'rcDownsideRevenue', 'rcDownsideCost', 'rcUpsideRevenue', 'rcUpsideCost',
-  'rcRevenueAgreed', 'rcCostSigned', 'rcCostQuoted', 'budgetApproved', 'fixedContract', 'invoiced', 'pendingCOs',
+  'rcRevenueAgreed', 'rcCostSigned', 'rcCostQuoted', 'amount', 'invoiced', 'uncountedRevenue', 'uncountedCost',
   'revenueEac', 'committedCost', 'supplierInvoiced', 'sellValueCovered', 'uncommittedRevenue', 'etc', 'costEac',
-  'grossProfit', 'revInvoiced', 'revFixedContract', 'revRateCardAgreed', 'revRateCardNotAgreed', 'revBudgetApproved',
-  'revAssumption', 'costActual', 'costOpenPO', 'costSigned', 'costQuoted', 'costFallback', 'downsideRevenue',
+  'grossProfit', 'revActual', 'revApproved', 'revSubmitted', 'revEstimate', 'revAllowance', 'revRateCard',
+  'costActual', 'costOpenPO', 'costSigned', 'costQuoted', 'costFallback', 'downsideRevenue',
   'downsideCost', 'upsideRevenue', 'upsideCost',
 ] as const;
 
 function totalOf(lines: LineResult[]): LineResult {
-  const t = { id: 'TOTAL', venue: '', workstream: '', category: '', subcategory: '' } as Record<string, unknown>;
+  const t = { id: 'TOTAL', venue: '', workstream: '', category: '', subcategory: '', tier: '' } as Record<string, unknown>;
   for (const k of NUMERIC_KEYS) t[k] = lines.reduce((s, l) => s + l[k], 0);
   const r = t as unknown as LineResult;
   r.gpPct = r.revenueEac === 0 ? 0 : r.grossProfit / r.revenueEac;
@@ -186,7 +181,7 @@ export function calculateProgram(input: ProgramInput): ProgramResult {
   const set = input.settings.assumptionSet;
   const rates = resolveRates({ ...input, assumptionSet: set });
   const lineIds = new Set(input.lines.map((l) => l.id));
-  const rows = priceRows(input, rates, input.bands, lineIds);
+  const rows = priceRows(input, rates, input.bands, input.lines);
   const assumption = assumptionResolver(input.assumptions, set);
 
   const rowsByLine = groupBy(rows, (r) => r.lineId);
@@ -243,7 +238,7 @@ export function calculateProgram(input: ProgramInput): ProgramResult {
   const drawn = input.drawdowns.reduce((s, d) => s + d.amount, 0);
   const remaining = input.settings.contingencyBudget - drawn;
 
-  // Certainty grids over rate-card scope.
+  // Certainty grids over the rate-card scope that counts.
   const qTiers = Object.keys(input.bands.quantity);
   const revenueGrid: Record<string, Record<string, number>> = {};
   const costGrid: Record<string, Record<string, number>> = {};
@@ -252,6 +247,7 @@ export function calculateProgram(input: ProgramInput): ProgramResult {
     costGrid[q] = { Signed: 0, Quoted: 0, Estimated: 0 };
   }
   for (const r of [...rows, ...team.rows]) {
+    if (!r.counted) continue;
     const rg = revenueGrid[r.tier];
     if (rg && r.clientStatus in rg) rg[r.clientStatus]! += r.revenue;
     const cg = costGrid[r.tier];
@@ -323,7 +319,7 @@ export function calculateProgram(input: ProgramInput): ProgramResult {
       gpPct: t.gpPct,
       riskAdjustedGpPct: atCompletion.expected.riskAdjustedGpPct,
       downsideGpPct: atCompletion.downside.riskAdjustedGpPct,
-      pctRevenueRateCard: t.revenueEac ? (t.revRateCardAgreed + t.revRateCardNotAgreed) / t.revenueEac : 0,
+      pctRevenueRateCard: t.revenueEac ? t.revRateCard / t.revenueEac : 0,
       pctCostCommitted: t.costEac ? (t.costActual + t.costOpenPO) / t.costEac : 0,
     },
     atCompletion,
@@ -335,14 +331,7 @@ export function calculateProgram(input: ProgramInput): ProgramResult {
       surplus: remaining - riskExpected,
       openRisks: open.length,
     },
-    revenueLadder: {
-      invoiced: t.revInvoiced,
-      fixedContract: t.revFixedContract,
-      rateCardAgreed: t.revRateCardAgreed,
-      rateCardNotAgreed: t.revRateCardNotAgreed,
-      budgetApproved: t.revBudgetApproved,
-      assumption: t.revAssumption,
-    },
+    revenueLadder: { actual: t.revActual, approved: t.revApproved, submitted: t.revSubmitted, estimate: t.revEstimate, allowance: t.revAllowance },
     costLadder: { actual: t.costActual, openPO: t.costOpenPO, signed: t.costSigned, quoted: t.costQuoted, fallback: t.costFallback },
     revenueGrid,
     costGrid,
@@ -357,7 +346,7 @@ export function calculateProgram(input: ProgramInput): ProgramResult {
       itemsOnFallback: [...rates.items.values()].filter((i) => i.costBasis === 'Estimated').length,
       fallbackItemsInUse: fallbackItemsInUse(rows, rates, input.mixComponents),
       phasingPeriod: { start: windowMonths[0]!, end: windowMonths[windowMonths.length - 1]! },
-      pendingCOs: t.pendingCOs,
+      estimatesNotReady: forecastLines.filter((l, i) => input.lines[i]!.model === 'Rate card' && l.tier === 'Allowance' && (rowsByLine.get(l.id)?.length ?? 0) > 0).length,
       linesFlagged: lines.filter((l) => l.check !== 'OK').length,
       rowsFlagged: [...rows, ...team.rows].filter((r) => r.check !== 'OK').length,
       unphasedEac: Math.abs(unphasedRevenue) + Math.abs(unphasedCost),

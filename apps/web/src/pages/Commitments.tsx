@@ -1,8 +1,9 @@
-// Commitments and purchase orders entered by hand: client commitments
-// (budget approvals, contracts, change orders) and supplier POs with their
-// invoices. Files of them go through Imports. Editing needs commitments.manage.
+// Purchase orders and invoices entered by hand: supplier POs with their
+// invoices, and client invoices, which show on a line as Actual. A client's
+// approval is not entered here: it is a venue plan's sign-off, or the approval
+// recorded on a line. Files go through Imports. Editing needs commitments.manage.
 
-import { COMMITMENT_TYPES, lineTitle, PO_STATUSES } from '@rolling-forecast/domain';
+import { lineTitle, PO_STATUSES } from '@rolling-forecast/domain';
 import { lineCategory } from '../lines-view';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate } from '@tanstack/react-router';
@@ -63,9 +64,9 @@ export function CommitmentsPage() {
     <>
       <header className="page-head">
         <div>
-          <h1>Commitments and POs</h1>
+          <h1>Purchase orders and invoices</h1>
           <p className="sub">
-            Enter client commitments and supplier purchase orders by hand, with invoices against each PO. Files from the finance system go through{' '}
+            Enter supplier purchase orders with their invoices, and client invoices, by hand. Files from the finance system go through{' '}
             <Link to="/p/$programId/imports" params={{ programId }} search={{}}>
               Imports
             </Link>
@@ -77,7 +78,7 @@ export function CommitmentsPage() {
         {(
           [
             ['pos', 'Purchase orders'],
-            ['commitments', 'Client commitments'],
+            ['commitments', 'Client invoices'],
           ] as [CommitmentsTab, string][]
         ).map(([k, l]) => (
           <button key={k} type="button" role="tab" aria-selected={tab === k} onClick={() => navigate({ to: '.', search: (s: Record<string, unknown>) => ({ ...s, tab: k }) })}>
@@ -425,7 +426,7 @@ function InvoiceForm({ po }: { po: PurchaseOrder }) {
   );
 }
 
-// -------------------------------------------------------- client commitments
+// ------------------------------------------------------------ client invoices
 
 function Commitments({ lines }: { lines: Line[] }) {
   const { programId, program, can } = useProgram();
@@ -434,26 +435,25 @@ function Commitments({ lines }: { lines: Line[] }) {
   const rows = useQuery({ queryKey: ['commitments', programId], queryFn: () => api<Commitment[]>(`/programs/${programId}/commitments`) });
   const [q, setQ] = useState('');
   const [lineId, setLineId] = useState('');
-  const [type, setType] = useState('');
   const [editing, setEditing] = useState<string | null>(null);
   const [removing, setRemoving] = useState<Commitment | null>(null);
   const edit = useDiscardGuard();
   const refresh = useRefresh();
-  const ids = { q: useId(), l: useId(), t: useId() };
+  const ids = { q: useId(), l: useId() };
   if (rows.error) return <ErrorBox error={rows.error} />;
   if (!rows.data) return <Skeletons count={1} />;
   const totals = commitmentTotals(rows.data);
-  const shown = filterCommitments(rows.data, q, lineId, type);
+  const shown = filterCommitments(rows.data, q, lineId);
   return (
     <>
-      <section className="grid-4" aria-label="Commitment totals">
-        <Kpi label="Client commitments" value={money(totals.total, cur)} note={`${number(rows.data.length)} entries`} small />
-        {totals.byType.slice(0, 3).map(([k, v]) => (
-          <Kpi key={k} label={k} value={money(v, cur)} small />
-        ))}
+      <section className="grid-4" aria-label="Client invoice totals">
+        <Kpi label="Invoiced to the client" value={money(totals.total, cur)} note={`${number(totals.count)} ${totals.count === 1 ? 'invoice' : 'invoices'} on ${number(totals.lines)} ${totals.lines === 1 ? 'line' : 'lines'}`} small />
       </section>
+      <p className="small" style={{ margin: 0 }}>
+        What the client has been invoiced shows on its line as Actual; the rest of the line stays at its tier. An invoice never changes what a line is worth.
+      </p>
       <UnsavedScope scope={edit.scope}>
-      <section className="card" aria-label="Client commitments">
+      <section className="card" aria-label="Client invoices">
         <div className="toolbar">
           <div className="form-field" style={{ flex: '1 1 200px' }}>
             <label htmlFor={ids.q}>Search</label>
@@ -463,32 +463,22 @@ function Commitments({ lines }: { lines: Line[] }) {
             <label htmlFor={ids.l}>Line</label>
             <LineSelect id={ids.l} lines={lines} value={lineId} onChange={setLineId} allowAll />
           </div>
-          <div className="form-field">
-            <label htmlFor={ids.t}>Type</label>
-            <select id={ids.t} value={type} onChange={(e) => setType(e.target.value)}>
-              <option value="">All</option>
-              {COMMITMENT_TYPES.map((t) => (
-                <option key={t}>{t}</option>
-              ))}
-            </select>
-          </div>
           {manage && (
             <button type="button" className="btn primary small" style={{ alignSelf: 'end' }} onClick={() => void edit.guard(() => setEditing(editing === 'new' ? null : 'new'))} disabled={!lines.length} title={lines.length ? undefined : 'Add a forecast line first'}>
-              {editing === 'new' ? 'Close' : 'New commitment'}
+              {editing === 'new' ? 'Close' : 'New client invoice'}
             </button>
           )}
         </div>
         {editing === 'new' && <CommitmentForm lines={lines} onDone={() => setEditing(null)} />}
         {!shown.length ? (
-          <p className="empty">{rows.data.length ? 'Nothing matches.' : 'No client commitments yet.'}</p>
+          <p className="empty">{rows.data.length ? 'Nothing matches.' : 'No client invoices yet.'}</p>
         ) : (
           <div className="table-wrap">
             <table className="data compact" style={{ minWidth: 860 }}>
               <thead>
                 <tr>
-                  <th>Reference</th>
+                  <th>Invoice</th>
                   <th>Line</th>
-                  <th>Type</th>
                   <th className="num">Amount</th>
                   <th>Date</th>
                   <th>Note</th>
@@ -499,15 +489,15 @@ function Commitments({ lines }: { lines: Line[] }) {
                 {shown.map((c) =>
                   editing === c.id ? (
                     <tr key={c.id}>
-                      <td colSpan={7}>
+                      <td colSpan={6}>
                         <CommitmentForm commitment={c} lines={lines} onDone={() => setEditing(null)} />
                       </td>
                     </tr>
                   ) : removing?.id === c.id ? (
                     <tr key={c.id}>
-                      <td colSpan={7}>
+                      <td colSpan={6}>
                         <DeleteWithReason
-                          what={`commitment ${c.reference}`}
+                          what={`client invoice ${c.reference}`}
                           path={`/programs/${programId}/commitments/${c.id}`}
                           version={c.version}
                           onDone={async () => {
@@ -526,7 +516,6 @@ function Commitments({ lines }: { lines: Line[] }) {
                           {c.lineCode}
                         </Link>
                       </td>
-                      <td>{c.type}</td>
                       <td className="num">{money(c.amount, cur)}</td>
                       <td>{c.date ? date(c.date) : ''}</td>
                       <td>{c.note}</td>
@@ -556,12 +545,12 @@ function Commitments({ lines }: { lines: Line[] }) {
 function CommitmentForm({ commitment, lines, onDone }: { commitment?: Commitment; lines: Line[]; onDone: () => void }) {
   const { programId, program } = useProgram();
   const refresh = useRefresh();
-  const [f, setF] = useState({ reference: commitment?.reference ?? '', lineId: commitment?.lineId ?? '', type: commitment?.type ?? COMMITMENT_TYPES[0], amount: commitment ? String(commitment.amount) : '', date: commitment?.date ?? '', note: commitment?.note ?? '' });
+  const [f, setF] = useState({ reference: commitment?.reference ?? '', lineId: commitment?.lineId ?? '', amount: commitment ? String(commitment.amount) : '', date: commitment?.date ?? '', note: commitment?.note ?? '' });
   const { dirty } = useUnsavedChanges(f);
   const amount = parseAmount(f.amount);
   const save = useMutation({
     mutationFn: () => {
-      const body = { lineId: f.lineId, type: f.type, amount, date: f.date || null, note: f.note.trim() };
+      const body = { lineId: f.lineId, amount, date: f.date || null, note: f.note.trim() };
       return commitment ? api(`/programs/${programId}/commitments/${commitment.id}`, { method: 'PATCH', body: { ...body, version: commitment.version } }) : api(`/programs/${programId}/commitments`, { method: 'POST', body: { ...body, reference: f.reference.trim() } });
     },
     onSuccess: async () => {
@@ -574,25 +563,16 @@ function CommitmentForm({ commitment, lines, onDone }: { commitment?: Commitment
   return (
     <form
       className="inline-form"
-      aria-label={commitment ? `Edit ${commitment.reference}` : 'New commitment'}
+      aria-label={commitment ? `Edit ${commitment.reference}` : 'New client invoice'}
       onSubmit={(e) => {
         e.preventDefault();
         if (valid) save.mutate();
       }}
     >
       <div className="form-grid">
-        {!commitment && <F label="Reference">{(id) => <input id={id} value={f.reference} onChange={set('reference')} required maxLength={64} />}</F>}
+        {!commitment && <F label="Invoice number">{(id) => <input id={id} value={f.reference} onChange={set('reference')} required maxLength={64} />}</F>}
         <F label="Forecast line" wide>
           {(id) => <LineSelect id={id} lines={lines} value={f.lineId} onChange={(v) => setF({ ...f, lineId: v })} />}
-        </F>
-        <F label="Type">
-          {(id) => (
-            <select id={id} value={f.type} onChange={set('type')}>
-              {COMMITMENT_TYPES.map((t) => (
-                <option key={t}>{t}</option>
-              ))}
-            </select>
-          )}
         </F>
         <F label={`Amount (${program?.currency ?? ''})`}>{(id) => <input id={id} inputMode="decimal" value={f.amount} onChange={set('amount')} />}</F>
         <F label="Date">{(id) => <input id={id} type="date" value={f.date} onChange={set('date')} />}</F>
@@ -603,7 +583,7 @@ function CommitmentForm({ commitment, lines, onDone }: { commitment?: Commitment
       {save.error && <ErrorBox error={save.error} />}
       <div className="action-bar" style={{ marginTop: 12 }}>
         <button type="submit" className="btn primary small" disabled={!valid || save.isPending}>
-          {save.isPending ? 'Saving…' : commitment ? 'Save commitment' : 'Add commitment'}
+          {save.isPending ? 'Saving…' : commitment ? 'Save invoice' : 'Add client invoice'}
         </button>
         <button type="button" className="btn small" onClick={onDone}>
           Cancel

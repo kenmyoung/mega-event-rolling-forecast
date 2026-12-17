@@ -40,8 +40,8 @@ describe('forecast lines', () => {
     expect(lineCreateSchema.parse({ ...base, revenueCategoryId: ID(3), code: 'MINE' })).not.toHaveProperty('code');
   });
 
-  it('takes a row for an item or a mix, never both, and starts it as an allowance', () => {
-    expect(quantityRowSchema.parse({ itemId: ID(1), quantity: 5 })).toMatchObject({ tier: 'Allowance', billable: true, windowId: null, phaseId: null });
+  it('takes a row for an item or a mix, never both, with no tier of its own', () => {
+    expect(quantityRowSchema.parse({ itemId: ID(1), quantity: 5 })).toMatchObject({ billable: true, windowId: null, phaseId: null });
     expect(quantityRowSchema.safeParse({ quantity: 5 }).success).toBe(false);
     expect(quantityRowSchema.safeParse({ itemId: ID(1), mixId: ID(2), quantity: 5 }).success).toBe(false);
     // The old per-row uplift is no longer entered; an old row's can only be cleared.

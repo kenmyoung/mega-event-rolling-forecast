@@ -16,27 +16,26 @@ import { loadProgramInput } from '../forecast/input.js';
 import { readForecastData } from '../forecast/lines-data.js';
 import { forbidden } from '../http.js';
 
-/** Revenue firmness, firmest first. Each is a sum of engine revenue-ladder parts. */
+/** Revenue by tier, firmest first: the engine's five-tier split of each line's revenue. */
 const FIRMNESS = [
-  { key: 'locked', parts: ['revInvoiced', 'revFixedContract', 'revRateCardAgreed'] },
-  { key: 'priced', parts: ['revRateCardNotAgreed'] },
-  { key: 'budget', parts: ['revBudgetApproved'] },
-  { key: 'assumption', parts: ['revAssumption'] },
+  { key: 'actual', part: 'revActual' },
+  { key: 'approved', part: 'revApproved' },
+  { key: 'submitted', part: 'revSubmitted' },
+  { key: 'estimate', part: 'revEstimate' },
+  { key: 'allowance', part: 'revAllowance' },
 ] as const;
 
 type FirmnessKey = (typeof FIRMNESS)[number]['key'];
 
 /**
  * Revenue by firmness. While the program is still a pursuit nothing has been
- * awarded, so all of it counts as an assumption whatever its rates' status.
+ * awarded, so all of it counts as an allowance whatever tier its lines are at.
  */
 export function firmness(lines: LineResult[], stage: string): Record<FirmnessKey, number> {
-  const byKey = Object.fromEntries(
-    FIRMNESS.map((f) => [f.key, lines.reduce((s, l) => s + f.parts.reduce((t, p) => t + ((l as unknown as Record<string, number>)[p] ?? 0), 0), 0)]),
-  ) as Record<FirmnessKey, number>;
+  const byKey = Object.fromEntries(FIRMNESS.map((f) => [f.key, lines.reduce((s, l) => s + (l[f.part] ?? 0), 0)])) as Record<FirmnessKey, number>;
   if (stage !== 'Pursuit') return byKey;
   const all = FIRMNESS.reduce((s, f) => s + byKey[f.key], 0);
-  return { locked: 0, priced: 0, budget: 0, assumption: all };
+  return { actual: 0, approved: 0, submitted: 0, estimate: 0, allowance: all };
 }
 
 function totals(lines: LineResult[], stage: string) {
@@ -120,7 +119,9 @@ export function cockpitRoutes(app: FastifyInstance, db: Db) {
         itemsOnFallback: r.health.fallbackItemsInUse.length,
         fallbackItems: r.health.fallbackItemsInUse,
         phasingPeriod: r.health.phasingPeriod,
-        pendingCOs: r.health.pendingCOs,
+        // Rate-card lines with quantities entered that are not in the forecast yet, and approved lines being revised.
+        estimatesNotReady: r.health.estimatesNotReady,
+        revisionsOpen: stored.lines.filter((l) => l.revision).length,
         linesFlagged: r.health.linesFlagged,
         rowsFlagged: r.health.rowsFlagged,
         unphasedEac: r.health.unphasedEac,

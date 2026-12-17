@@ -6,15 +6,24 @@
 import { and, eq, isNull, or, sql } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import {
+  afterLineStep,
   can,
   deleteSchema,
   expenseRowSchema,
+  figureLocked,
   expenseRowUpdateSchema,
   isVenueScoped,
+  LINE_STEP_LABEL,
+  LINE_STEP_RIGHT,
+  LINE_STEPS,
   lineCreateSchema,
   linePasteSchema,
   lineProblem,
+  lineStepProblem,
+  lineSteps,
   lineUpdateSchema,
+  type LineStep,
+  onVenuePlan,
   parsePastedLines,
   quantityRowSchema,
   quantityRowUpdateSchema,
@@ -27,12 +36,13 @@ import { calculateProgram, type LineResult, type PricedRow } from '@rolling-fore
 import { checkAssumptionPick, checkAssumptionPicks, teamMemberIds } from '../assumptions.js';
 import { pickShift } from '../rates/day-rates.js';
 import { assumptionIdFor, checkListPick } from '../rates/catalog.js';
-import { audit, businessFields } from '../audit.js';
+import { audit, businessFields, type AuditAction } from '../audit.js';
 import { principalFor } from '../auth.js';
 import type { Db } from '../db/client.js';
 import { clientCommitments, contingencyDrawdowns, expenseRows, forecastLines, purchaseOrders, quantityRows, referenceItems, risks, supplierInvoices, venueWindows, venues } from '../db/schema.js';
 import { loadProgramInput } from '../forecast/input.js';
-import { ENGINE_ROW_ORDER, readForecastData } from '../forecast/lines-data.js';
+import { readForecastData } from '../forecast/lines-data.js';
+import { assertFigureOpen, holdRows, lineState, releaseHeldRows } from '../forecast/maturity.js';
 import { expenseRowFields, lineRecord, nextLineCodes, pickRowTarget, readCostRows, readLines, readRow, readRows, rowFields, rowRecord, type LineView } from '../forecast/line-records.js';
 import { conflict, forbidden, HttpError, notFound } from '../http.js';
 import { describeUse, type Usage } from '../lists.js';
@@ -60,6 +70,10 @@ function lineFields(l: LineView, venueName: string) {
     // The owner's name stays on the line after they leave the team; ownerLeft says so.
     ownerId: l.ownerId, owner: l.owner, ownerLeft: !!l.ownerId && !l.ownerOnTeam,
     startMonth: l.startMonth, endMonth: l.endMonth, model: l.model, note: l.note, version: l.version,
+    // Where the line is on its path. A revision is open while an approved line is being changed.
+    tier: l.tier, revision: l.revision, tierAt: l.tierAt,
+    // A Fixed line's amount, and while it is revised the amount the client approved, which the forecast still counts.
+    amount: l.amount === null ? null : Number(l.amount), approvedAmount: l.approvedAmount === null ? null : Number(l.approvedAmount),
   };
 }
 
@@ -72,6 +86,12 @@ function clientFigures(r: LineResult | undefined) {
     rateCardRevenueAgreed: r?.rcRevenueAgreed ?? 0,
     downsideRevenue: r?.rcDownsideRevenue ?? 0,
     upsideRevenue: r?.rcUpsideRevenue ?? 0,
+    // The line's revenue range at its tier, whatever its revenue comes from.
+    revenueLow: r?.downsideRevenue ?? 0,
+    revenueHigh: r?.upsideRevenue ?? 0,
+    // Quantity rows priced but not in the forecast: the estimate is not marked ready, or they are a revision the client has not approved.
+    uncountedRevenue: r?.uncountedRevenue ?? 0,
+    clientInvoiced: r?.invoiced ?? 0,
   };
 }
 
@@ -86,10 +106,7 @@ function costFigures(l: LineView, r: LineResult | undefined) {
     downsideCost: r?.rcDownsideCost ?? 0,
     upsideCost: r?.rcUpsideCost ?? 0,
     marginSource: r?.marginSource ?? 'Margin assumption',
-    budgetApproved: r?.budgetApproved ?? 0,
-    fixedContract: r?.fixedContract ?? 0,
-    clientInvoiced: r?.invoiced ?? 0,
-    pendingCOs: r?.pendingCOs ?? 0,
+    uncountedCost: r?.uncountedCost ?? 0,
     uncommittedRevenue: r?.uncommittedRevenue ?? 0,
     committedCost: r?.committedCost ?? 0,
     supplierInvoiced: r?.supplierInvoiced ?? 0,
@@ -130,19 +147,12 @@ const costRow = (p: PricedRow | undefined) => ({
 export async function priced(db: Db, programId: string, set: 'active' | 'preview') {
   const [input, stored] = await Promise.all([loadProgramInput(db, programId, set), readForecastData(db, programId)]);
   const result = calculateProgram(input);
-  // The engine prices plain quantity rows, then labor rows, then rental rows, each in their stored order.
-  const ordered = ENGINE_ROW_ORDER.flatMap((shape) => stored.rows.filter((r) => r.shape === shape));
-  const pricedRow = new Map(ordered.map((r, i) => [r.id, result.rows[i]]));
+  // The engine prices the rows in the order they were handed over, held copies included.
+  const pricedRow = new Map(stored.engineRows.map((r, i) => [r.id, result.rows[i]]));
   const lineResult = new Map(result.lines.map((l) => [l.id, l]));
   const venueName = new Map(stored.venues.map((v) => [v.id, v.name]));
   const pricedExpense = new Map(result.expenseRows.map((r) => [r.id, r]));
   return { stored, pricedRow, lineResult, venueName, pricedExpense };
-}
-
-/** A signed-off venue plan is frozen: changes need a new plan version. */
-export async function assertPlanOpen(db: Db, venueId: string) {
-  const [v] = await db.select({ planStatus: venues.planStatus }).from(venues).where(eq(venues.id, venueId));
-  if (v?.planStatus === 'signed_off') throw conflict("This venue's plan is signed off by the client. Start a new plan version to change its quantities.");
 }
 
 /** How a plan the client has is described where it holds a line in place. */
@@ -153,6 +163,8 @@ const SHAPE_NEEDS: Record<RowShape, string> = {
   labor: 'is a Labor item, so its row takes a crew and a number of days',
   rental: 'is a Rental item, so its row takes a number of units and a number of days',
 };
+
+const STEP_AUDIT: Record<LineStep, AuditAction> = { ready: 'line_ready', unready: 'line_unready', submit: 'line_submit', approve: 'line_approve', revise: 'line_revise' };
 
 export function lineRoutes(app: FastifyInstance, db: Db) {
   async function requireLine(programId: string, lineId: string, who: Principal) {
@@ -281,10 +293,15 @@ export function lineRoutes(app: FastifyInstance, db: Db) {
     const scope = await venueScope(db, who, programId);
     const seesCosts = can(who, 'costs.view');
     const { stored, lineResult, venueName } = await priced(db, programId, set === 'preview' ? 'preview' : 'active');
+    const shared = new Set(stored.venues.filter((v) => v.isShared).map((v) => v.id));
     return stored.lines
       .filter((l) => (!scope || (scope.has(l.venueId) && l.model !== 'Expense')) && (!venueId || l.venueId === venueId))
       .sort((a, b) => a.code.localeCompare(b.code, undefined, { numeric: true }))
-      .map((l) => ({ ...lineFields(l, venueName.get(l.venueId) ?? ''), ...(seesCosts ? costFigures(l, lineResult.get(l.code)) : clientFigures(lineResult.get(l.code))) }));
+      .map((l) => ({
+        ...lineFields(l, venueName.get(l.venueId) ?? ''),
+        onPlan: onVenuePlan(l.model, shared.has(l.venueId)),
+        ...(seesCosts ? costFigures(l, lineResult.get(l.code)) : clientFigures(lineResult.get(l.code))),
+      }));
   });
 
   /** One line with its priced quantity rows. */
@@ -297,12 +314,32 @@ export function lineRoutes(app: FastifyInstance, db: Db) {
     const { stored, pricedRow, lineResult, venueName, pricedExpense } = await priced(db, programId, set === 'preview' ? 'preview' : 'active');
     const rows = stored.rows.filter((r) => r.lineId === line.id);
     const costRows = stored.expenseRows.filter((r) => r.lineId === line.id);
-    const planStatus = stored.venues.find((v) => v.id === line.venueId)?.planStatus ?? 'draft';
+    const venue = stored.venues.find((v) => v.id === line.venueId);
+    const planStatus = venue?.planStatus ?? 'draft';
+    const state = await lineState(db, line, venue);
+    // While a revision is open, each row shows what the client approved for it; a row added in the revision has no approved figure.
+    const held = stored.heldRows.filter((r) => r.lineId === line.id);
+    const approvedFor = new Map(held.map((h) => [h.heldFrom, pricedRow.get(h.id)?.revenue ?? 0]));
+    const revised = line.revision && line.model === 'Rate card';
     return {
       ...lineFields(line, venueName.get(line.venueId) ?? ''),
       ...(seesCosts ? costFigures(line, lineResult.get(line.code)) : clientFigures(lineResult.get(line.code))),
       planStatus,
-      rows: rows.map((r) => ({ ...rowFields(r), ...(seesCosts ? costRow(pricedRow.get(r.id)) : clientRow(pricedRow.get(r.id))) })),
+      onPlan: state.onPlan,
+      // The steps this person can take on the line now.
+      steps: lineSteps(state).filter((step) => can(who, LINE_STEP_RIGHT[step])).map((step) => ({ step, label: LINE_STEP_LABEL[step] })),
+      // Why the estimate cannot be marked ready yet, when that is the next step.
+      readyProblem: line.model !== 'Expense' && line.tier === 'Allowance' ? lineStepProblem('ready', state) : null,
+      // Why the line's quantity rows or amount cannot be changed now, or null when they can.
+      locked: figureLocked(state),
+      ...(revised ? { revisionRows: { approved: held.length, removed: held.filter((h) => !rows.some((r) => r.id === h.heldFrom)).length } } : {}),
+      rows: rows.map((r) => ({
+        ...rowFields(r),
+        // Every row of a line is at the line's tier.
+        tier: line.tier,
+        ...(seesCosts ? costRow(pricedRow.get(r.id)) : clientRow(pricedRow.get(r.id))),
+        ...(revised ? { approvedRevenue: approvedFor.get(r.id) ?? null } : {}),
+      })),
       ...(seesCosts
         ? {
             expenseRows: costRows.map((r) => {
@@ -318,13 +355,14 @@ export function lineRoutes(app: FastifyInstance, db: Db) {
     const { programId } = req.params as { programId: string };
     const who = await principalFor(db, req, programId);
     if (!can(who, 'lines.manage')) throw forbidden();
-    const { revenueAssumptionKey, marginAssumptionKey, ownerId, ...fields } = lineCreateSchema.parse(req.body);
+    const { revenueAssumptionKey, marginAssumptionKey, ownerId, amount, ...fields } = lineCreateSchema.parse(req.body);
     const venueId = fields.venueId ?? (await sharedVenue(programId, who.userId));
     await checkLineRefs(programId, { ...fields, venueId, ownerId, revenueAssumptionKey, marginAssumptionKey });
     const links = {
       ownerId: ownerId === undefined ? await defaultOwner(programId, who.userId) : ownerId,
       revenueAssumptionId: await assumptionIdFor(db, programId, revenueAssumptionKey),
       marginAssumptionId: await assumptionIdFor(db, programId, marginAssumptionKey),
+      amount: amount === null ? null : String(amount),
     };
     const created = await db.transaction(async (tx) => {
       // The app gives the line its code.
@@ -392,16 +430,28 @@ export function lineRoutes(app: FastifyInstance, db: Db) {
     const { programId, lineId } = req.params as { programId: string; lineId: string };
     const who = await principalFor(db, req, programId);
     if (!can(who, 'lines.manage')) throw forbidden();
-    const { version, revenueAssumptionKey, marginAssumptionKey, ...changes } = lineUpdateSchema.parse(req.body);
+    const { version, revenueAssumptionKey, marginAssumptionKey, amount, ...changes } = lineUpdateSchema.parse(req.body);
     const before = await requireLine(programId, lineId, who);
     await checkLineRefs(programId, { ...changes, revenueAssumptionKey, marginAssumptionKey }, before);
     const model = changes.model ?? before.model;
     const toExpense = model === 'Expense' && before.model !== 'Expense';
-    if ((model === 'Expense') !== (before.model === 'Expense')) {
-      const table = before.model === 'Expense' ? expenseRows : quantityRows;
-      const [has] = await db.select({ id: table.id }).from(table).where(and(eq(table.lineId, lineId), isNull(table.deletedAt))).limit(1);
-      if (has) throw badRequest(before.model === 'Expense' ? 'Remove the cost rows before making this a rate-card line.' : 'Remove the quantity rows before making this an expense line.');
+    if (model !== before.model) {
+      // The commercial model sets the line's one path, so it changes only before the line has started along it.
+      if (before.tier !== 'Allowance') throw conflict(`${before.code} is at ${before.tier}, so its commercial model is set. The model can change only while a line is at Allowance.`);
+      // Only a rate-card line has quantity rows, and only an Expense line has cost rows.
+      if (before.model === 'Expense') {
+        const [has] = await db.select({ id: expenseRows.id }).from(expenseRows).where(and(eq(expenseRows.lineId, lineId), isNull(expenseRows.deletedAt))).limit(1);
+        if (has) throw badRequest(`Remove the cost rows before making this a ${model === 'Fixed' ? 'fixed' : 'rate-card'} line.`);
+      } else if (model !== 'Rate card') {
+        const [has] = await db.select({ id: quantityRows.id }).from(quantityRows).where(and(eq(quantityRows.lineId, lineId), isNull(quantityRows.deletedAt))).limit(1);
+        if (has) throw badRequest(`Remove the quantity rows before making this ${model === 'Expense' ? 'an expense' : 'a fixed'} line.`);
+      }
     }
+    // The amount is a Fixed line's figure: it goes when the line stops being Fixed, and an approved one changes only in a revision.
+    const nextAmount = model !== 'Fixed' ? null : amount !== undefined ? amount : before.amount === null ? null : Number(before.amount);
+    const amountChanged = nextAmount !== (before.amount === null ? null : Number(before.amount));
+    if (amount != null && model !== 'Fixed') throw badRequest('Only a Fixed line has an amount.');
+    if (amountChanged && model === 'Fixed' && before.model === 'Fixed') await assertFigureOpen(db, before);
     // A line that becomes an Expense line gives up its revenue category and its revenue assumption, unless the same change says otherwise.
     const next = {
       model: model as 'Rate card' | 'Fixed' | 'Expense',
@@ -424,8 +474,12 @@ export function lineRoutes(app: FastifyInstance, db: Db) {
       if (placed && placed.n > 0) {
         throw badRequest(`${placed.n === 1 ? '1 labor row on this line is' : `${placed.n} labor rows on this line are`} placed on a window at its venue. Take ${placed.n === 1 ? 'it' : 'them'} off the window before moving the line.`);
       }
-      // A plan the client has holds its lines, and takes no new ones. Expense lines are not on a venue plan.
-      if (before.model !== 'Expense') {
+      // A line the client has, or has approved, stays where it is.
+      if (before.tier === 'Submitted' || before.tier === 'Approved') {
+        throw conflict(`${before.code} is ${before.tier === 'Submitted' ? 'submitted to the client' : 'approved by the client'}, so it stays at its venue.`);
+      }
+      // A plan the client has holds its lines, and takes no new ones. Only rate-card lines are on a venue plan.
+      if (before.model === 'Rate card') {
         const from = await heldPlan(before.venueId);
         if (from) throw conflict(`The plan for ${from.name} is ${from.state}, so its lines stay where they are. The line can move once that plan is a draft again.`);
         const to = await heldPlan(changes.venueId);
@@ -436,6 +490,7 @@ export function lineRoutes(app: FastifyInstance, db: Db) {
       ...(next.revenueCategoryId !== before.revenueCategoryId ? { revenueCategoryId: next.revenueCategoryId } : {}),
       ...(next.revenueAssumptionKey !== before.revenueAssumptionKey ? { revenueAssumptionId: await assumptionIdFor(db, programId, next.revenueAssumptionKey) } : {}),
       ...(marginAssumptionKey !== undefined && marginAssumptionKey !== before.marginAssumptionKey ? { marginAssumptionId: await assumptionIdFor(db, programId, marginAssumptionKey) } : {}),
+      ...(amountChanged ? { amount: nextAmount === null ? null : String(nextAmount) } : {}),
     };
     return db.transaction(async (tx) => {
       const [after] = await tx
@@ -462,7 +517,11 @@ export function lineRoutes(app: FastifyInstance, db: Db) {
     const before = await requireLine(programId, lineId, who);
     const used = await lineUsage(lineId);
     if (used.total) throw conflict(`${before.code} has ${describeUse(used)}, so it cannot be deleted. Remove ${used.total === 1 ? 'that' : 'those'} first, or move ${used.total === 1 ? 'it' : 'them'} to another line.`);
-    if (before.model !== 'Expense') {
+    // What the client has been sent, or has approved, stays in the forecast.
+    if (before.tier === 'Submitted' || before.tier === 'Approved') {
+      throw conflict(`${before.code} is ${before.tier === 'Submitted' ? 'submitted to the client' : 'approved by the client'}, so it stays.`);
+    }
+    if (before.model === 'Rate card') {
       const held = await heldPlan(before.venueId);
       if (held) throw conflict(`The plan for ${held.name} is ${held.state}, so its lines stay. ${before.code} can be deleted once that plan is a draft again.`);
     }
@@ -486,6 +545,50 @@ export function lineRoutes(app: FastifyInstance, db: Db) {
     return { ok: true };
   });
 
+  // ------------------------------------------------------------ line steps
+
+  /**
+   * A line's own steps along the tiers. Anyone who can change lines marks an
+   * estimate ready or takes it back. Submitting, approving and revising belong
+   * to lines with no venue plan, and use the plan's two rights.
+   */
+  app.post('/programs/:programId/lines/:lineId/steps/:step', async (req) => {
+    const { programId, lineId, step } = req.params as { programId: string; lineId: string; step: LineStep };
+    if (!LINE_STEPS.includes(step)) throw notFound('Unknown step');
+    const who = await principalFor(db, req, programId);
+    if (!can(who, LINE_STEP_RIGHT[step])) throw forbidden();
+    const { version } = deleteSchema.pick({ version: true }).parse(req.body);
+    const before = await requireLine(programId, lineId, who);
+    const state = await lineState(db, before);
+    const problem = lineStepProblem(step, state);
+    if (problem) throw conflict(problem);
+    const next = afterLineStep(step, before);
+    const fixed = before.model === 'Fixed';
+    return db.transaction(async (tx) => {
+      const t = tx as Db;
+      const [after] = await tx
+        .update(forecastLines)
+        .set({
+          tier: next.tier, revision: next.revision, tierAt: new Date(), tierBy: who.userId,
+          // A Fixed line's approved amount is kept beside the one being revised, and dropped when the revision is approved.
+          ...(fixed && step === 'revise' ? { approvedAmount: before.amount } : {}),
+          ...(step === 'approve' ? { approvedAmount: null } : {}),
+          version: sql`${forecastLines.version} + 1`, updatedAt: new Date(), updatedBy: who.userId,
+        })
+        .where(and(eq(forecastLines.id, lineId), eq(forecastLines.version, version)))
+        .returning();
+      if (!after) throw stale('line');
+      // A rate-card line's approved rows are copied when a revision starts, and the copies go when it is approved.
+      const rows = fixed ? 0 : step === 'revise' ? await holdRows(t, [lineId], who.userId) : step === 'approve' && before.revision ? await releaseHeldRows(t, [lineId], who.userId, 'Revision approved by the client') : 0;
+      await audit(t, {
+        programId, actorId: who.userId, entity: 'forecast_line', entityId: lineId, action: STEP_AUDIT[step],
+        before: { tier: before.tier, revision: before.revision },
+        after: { tier: after.tier, revision: after.revision, ...(fixed ? { amount: after.amount } : {}), ...(rows ? { approvedRowsKept: step === 'revise' ? rows : undefined, approvedRowsReplaced: step === 'approve' ? rows : undefined } : {}) },
+      });
+      return { id: after.id, code: after.code, tier: after.tier, revision: after.revision, version: after.version };
+    });
+  });
+
   // ----------------------------------------------------------- quantity rows
 
   app.post('/programs/:programId/lines/:lineId/rows', async (req, reply) => {
@@ -494,7 +597,8 @@ export function lineRoutes(app: FastifyInstance, db: Db) {
     if (!can(who, 'quantities.edit')) throw forbidden();
     const line = await requireLine(programId, lineId, who);
     if (line.model === 'Expense') throw badRequest('An expense line takes cost rows, not quantities.');
-    await assertPlanOpen(db, line.venueId);
+    if (line.model === 'Fixed') throw badRequest('A fixed line has an amount, not quantity rows. Enter the amount on the line.');
+    await assertFigureOpen(db, line);
     const body = quantityRowSchema.parse(req.body);
     // The item's pricing model gives the row its shape, and the shape says which figures it takes.
     const target = await pickRowTarget(db, programId, body);
@@ -526,7 +630,7 @@ export function lineRoutes(app: FastifyInstance, db: Db) {
         .where(eq(quantityRows.lineId, line.id))) as [{ next: number }];
       const [row] = await tx
         .insert(quantityRows)
-        .values({ programId, lineId: line.id, itemId: target.itemId, mixId: target.mixId, tier: body.tier, note: body.note, ...values, sortOrder: next, createdBy: who.userId, updatedBy: who.userId })
+        .values({ programId, lineId: line.id, itemId: target.itemId, mixId: target.mixId, note: body.note, ...values, sortOrder: next, createdBy: who.userId, updatedBy: who.userId })
         .returning();
       await audit(tx as Db, { programId, actorId: who.userId, entity: 'quantity_row', entityId: row!.id, action: 'create', after: businessFields(row!) });
       return row!;
@@ -540,7 +644,8 @@ export function lineRoutes(app: FastifyInstance, db: Db) {
     const who = await principalFor(db, req, programId);
     if (!can(who, 'quantities.edit')) throw forbidden();
     const line = await requireLine(programId, lineId, who);
-    await assertPlanOpen(db, line.venueId);
+    if (line.model === 'Fixed') throw badRequest('A fixed line takes its revenue from its amount, so its quantity rows are not counted. They can only be removed.');
+    await assertFigureOpen(db, line);
     const { version, itemId, mixId, quantity, crew, units, days, uplift, phaseId, windowId, shiftId, billable, ...plain } = quantityRowUpdateSchema.parse(req.body);
     const [before] = await readRows(db, programId, and(eq(quantityRows.id, rowId), eq(quantityRows.lineId, line.id)));
     if (!before) throw notFound('Row not found');
@@ -600,10 +705,11 @@ export function lineRoutes(app: FastifyInstance, db: Db) {
     const who = await principalFor(db, req, programId);
     if (!can(who, 'quantities.edit')) throw forbidden();
     const line = await requireLine(programId, lineId, who);
-    await assertPlanOpen(db, line.venueId);
+    // Rows left on a Fixed line from before are not counted, so they can always be removed.
+    if (line.model !== 'Fixed') await assertFigureOpen(db, line);
     const { reason, version } = deleteSchema.parse(req.body);
     await db.transaction(async (tx) => {
-      const [before] = await tx.select().from(quantityRows).where(and(eq(quantityRows.id, rowId), eq(quantityRows.lineId, line.id), isNull(quantityRows.deletedAt)));
+      const [before] = await tx.select().from(quantityRows).where(and(eq(quantityRows.id, rowId), eq(quantityRows.lineId, line.id), isNull(quantityRows.deletedAt), eq(quantityRows.held, false)));
       if (!before) throw notFound('Row not found');
       const [after] = await tx
         .update(quantityRows)

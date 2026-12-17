@@ -3,7 +3,7 @@
 // columns with a reason (NFR-04). Every write is recorded in audit_events (NFR-03).
 
 import { sql } from 'drizzle-orm';
-import { ASSUMPTION_PURPOSES, ASSUMPTION_STATUSES, CLIENT_RATE_TIERS, COMMERCIAL_MODELS, ITEM_SIDES, PRICING_MODELS, PLAN_STATUSES, PROGRAM_STAGES, PURPOSE_VALUE_TYPE, QUANTITY_TIERS, RATE_LIFECYCLES, REFERENCE_LISTS, RIGHTS, SUPPLIER_RATE_STATUSES, SUPPLIER_RATE_TIERS, TIER_LISTS, VALUE_TYPES, VENUE_ACCESS } from '@rolling-forecast/domain';
+import { ASSUMPTION_PURPOSES, ASSUMPTION_STATUSES, CLIENT_RATE_TIERS, COMMERCIAL_MODELS, ITEM_SIDES, PRICING_MODELS, PLAN_STATUSES, PROGRAM_STAGES, PURPOSE_VALUE_TYPE, LINE_TIERS, QUANTITY_TIERS, RATE_LIFECYCLES, REFERENCE_LISTS, RETIRED_TIER_LISTS, REVISION_STATES, RIGHTS, SUPPLIER_RATE_STATUSES, SUPPLIER_RATE_TIERS, TIER_LISTS, VALUE_TYPES, VENUE_ACCESS } from '@rolling-forecast/domain';
 import {
   type AnyPgColumn,
   bigserial,
@@ -98,7 +98,8 @@ export const tierBands = pgTable(
     check(
       'tier_bands_tier_listed',
       sql.join(
-        (Object.keys(TIER_LISTS) as (keyof typeof TIER_LISTS)[]).map((list) => sql`(${t.list} = ${sql.raw(`'${list}'`)} and ${t.tier} in (${oneOf(TIER_LISTS[list])}))`),
+        // A retired list's stored percentages stay valid: they are kept and read by nothing.
+        Object.entries({ ...TIER_LISTS, ...RETIRED_TIER_LISTS }).map(([list, tiers]) => sql`(${t.list} = ${sql.raw(`'${list}'`)} and ${t.tier} in (${oneOf(tiers)}))`),
         sql` or `,
       ),
     ),
@@ -645,10 +646,30 @@ export const forecastLines = pgTable(
     /** The line's revenue estimate and margin: links to assumptions with those purposes. */
     revenueAssumptionId: uuid('revenue_assumption_id').references(() => assumptionDefs.id),
     marginAssumptionId: uuid('margin_assumption_id').references(() => assumptionDefs.id),
+    /**
+     * How far the line has matured: Allowance, Estimate, Submitted or Approved. At Allowance the forecast counts the
+     * revenue assumption; from Estimate on, a rate-card line's quantity rows or a Fixed line's amount. An Expense line
+     * has no revenue and stays at Allowance.
+     */
+    tier: text('tier').notNull().default('Allowance'),
+    /** An open revision of an approved line: draft, or submitted to the client. The approved figure stays in the forecast until the revision is approved. */
+    revision: text('revision'),
+    /** When the tier or the revision last moved, and who moved it. */
+    tierAt: timestamp('tier_at', { withTimezone: true }),
+    tierBy: uuid('tier_by').references(() => users.id),
+    /** A Fixed line's amount: what is submitted to the client and approved. No other line has one. */
+    amount: numeric('amount'),
+    /** While a Fixed line is revised: the amount the client approved, which the forecast still counts. */
+    approvedAmount: numeric('approved_amount'),
     note: text('note').notNull().default(''),
     ...audited(),
   },
   (t) => [
+    check('forecast_lines_tier_listed', sql`${t.tier} in (${oneOf(LINE_TIERS)})`),
+    check('forecast_lines_revision_listed', sql`${t.revision} is null or (${t.revision} in (${oneOf(REVISION_STATES)}) and ${t.tier} = 'Approved')`),
+    check('forecast_lines_expense_no_tier', sql`${t.model} <> 'Expense' or ${t.tier} = 'Allowance'`),
+    check('forecast_lines_amount_fixed', sql`${t.amount} is null or ${t.model} = 'Fixed'`),
+    check('forecast_lines_approved_amount_revision', sql`${t.approvedAmount} is null or ${t.revision} is not null`),
     // Codes are compared ignoring capitals and spaces at the ends.
     uniqueIndex('forecast_lines_code_live').on(t.programId, sql`lower(btrim(${t.code}))`).where(sql`${t.deletedAt} is null`),
     index('forecast_lines_venue').on(t.venueId),
@@ -677,7 +698,15 @@ export const quantityRows = pgTable(
     mixId: uuid('mix_id').references(() => mixProfiles.id),
     /** Only on rows from before rows linked to the catalog, whose code matched nothing: that code, kept as text. */
     legacyCode: text('legacy_code'),
-    tier: text('tier').notNull(),
+    /** No longer read or written: a row is at its line's tier. Kept for rows from before lines had one. */
+    tier: text('tier').notNull().default('Allowance'),
+    /**
+     * A copy of a row as the client approved it, kept while its line is revised. The forecast counts a line's held
+     * rows; the rows beside them are the revision, which replace them when the client approves it.
+     */
+    held: boolean('held').notNull().default(false),
+    /** The row a held copy was taken from. */
+    heldFrom: uuid('held_from').references((): AnyPgColumn => quantityRows.id),
     /** A plain quantity row: quantity in the item's unit. */
     quantity: numeric('quantity'),
     /** Labor: crew size; rental: units. */
@@ -752,7 +781,7 @@ export const clientCommitments = pgTable(
     programId: uuid('program_id').notNull().references(() => programs.id),
     reference: text('reference').notNull(),
     lineId: uuid('line_id').notNull().references(() => forecastLines.id),
-    type: text('type').notNull(), // Budget Approved | Fixed Contract | CO Approved | CO Pending | Invoice
+    type: text('type').notNull().default('Invoice'),
     amount: numeric('amount').notNull(),
     date: date('date'),
     note: text('note').notNull().default(''),
@@ -761,6 +790,8 @@ export const clientCommitments = pgTable(
   (t) => [
     uniqueIndex('client_commitments_ref_live').on(t.programId, t.reference).where(sql`${t.deletedAt} is null`),
     index('client_commitments_line').on(t.lineId),
+    // The only client record is an invoice. Budgets, contracts and change orders from before are kept as removed rows.
+    check('client_commitments_invoice_only', sql`${t.type} = 'Invoice' or ${t.deletedAt} is not null`),
   ],
 );
 

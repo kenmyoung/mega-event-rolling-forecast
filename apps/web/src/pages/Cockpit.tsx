@@ -165,7 +165,7 @@ function CockpitBody({ c, base, currency, programId, preview, proposals }: { c: 
 
 function FirmnessCard({ c, currency, programId, preview }: { c: Cockpit; currency: string; programId: string; preview: boolean }) {
   const pursuit = c.stage === 'Pursuit';
-  const [sel, setSel] = useState<FirmnessKey>(pursuit ? 'assumption' : 'locked');
+  const [sel, setSel] = useState<FirmnessKey>(pursuit ? 'allowance' : 'approved');
   const share = firmnessShares(c.firmness);
   const total = FIRMNESS.reduce((s, t) => s + c.firmness[t.key], 0);
   const picked = FIRMNESS.find((t) => t.key === sel)!;
@@ -177,7 +177,7 @@ function FirmnessCard({ c, currency, programId, preview }: { c: Cockpit; currenc
       </div>
       {pursuit && (
         <p className="hint" role="note" style={{ margin: '0 0 8px' }}>
-          This program is still a pursuit, so all revenue counts as an assumption whatever its rate status. Move it to Awarded in{' '}
+          This program is still a pursuit, so all revenue counts as an allowance whatever tier its lines are at. Move it to Awarded in{' '}
           <Link to="/p/$programId/settings" params={{ programId }}>
             Program settings
           </Link>{' '}
@@ -416,7 +416,10 @@ function Attention({ c, programId, preview, proposals, currency, base }: { c: Co
   if (a.venuesWithoutOwner) items.push({ tone: 'warn', to: 'venues', text: <><strong>{n(a.venuesWithoutOwner, 'venue', 'venues')}</strong> with no Venue Owner yet</> });
   if (a.rowsFlagged > 0) items.push({ tone: 'warn', to: 'lines', text: <><strong>{a.rowsFlagged} quantity rows</strong> could not be fully priced</> });
   if (a.overInvoicedPOs > 0) items.push({ tone: 'warn', text: <><strong>{a.overInvoicedPOs} purchase orders</strong> invoiced beyond their value</> });
-  if (a.pendingCOs > 0) items.push({ tone: 'warn', text: <><strong>{money(a.pendingCOs, currency)}</strong> in pending change orders, not in revenue EAC</> });
+  if (a.estimatesNotReady)
+    items.push({ tone: 'warn', to: 'lines', text: <><strong>{n(a.estimatesNotReady, 'line has', 'lines have')}</strong> quantities that are not in the forecast yet: mark the estimate ready when they are</> });
+  if (a.revisionsOpen)
+    items.push({ tone: 'warn', to: 'lines', text: <><strong>{n(a.revisionsOpen, 'approved line is', 'approved lines are')}</strong> being revised: the approved figure counts until the client approves the change</> });
   if (Math.abs(a.unphasedEac) > 0.5)
     items.push({
       tone: 'warn',

@@ -36,7 +36,7 @@ describe('expense lines', () => {
     r = await director('POST', url(`/lines/${lineId}/expense-rows`), { description: 'Licences', quantity: 20, unitId: user, unitCost: 600, basis: 'Signed', month: '2029-05' });
     expect(r.statusCode, r.body).toBe(201);
     expect((await director('POST', url(`/lines/${lineId}/expense-rows`), { description: 'Bad', quantity: 1, unitCostAssumptionKey: 'NOPE' })).statusCode).toBe(400);
-    expect((await director('POST', url(`/lines/${lineId}/rows`), { ...(await ctx.pick('PRN-001')), tier: 'Approved', quantity: 1 })).json().error).toBe('An expense line takes cost rows, not quantities.');
+    expect((await director('POST', url(`/lines/${lineId}/rows`), { ...(await ctx.pick('PRN-001')), quantity: 1 })).json().error).toBe('An expense line takes cost rows, not quantities.');
 
     const line = (await director('GET', url(`/lines/${lineId}`))).json();
     expect(line.model).toBe('Expense');

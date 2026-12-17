@@ -27,6 +27,9 @@ describe('cockpit', () => {
     expect(c.atCompletion.downside.grossProfit).toBeLessThanOrEqual(c.atCompletion.expected.grossProfit);
     expect(c.phasing.months).toHaveLength(c.phasing.revenue.length);
     expect(c.attention).toHaveProperty('itemsOnFallback');
+    // The firmness bars are the engine's five-tier ladder.
+    expect(c.firmness).toEqual({ actual: c.revenueLadder.actual, approved: c.revenueLadder.approved, submitted: c.revenueLadder.submitted, estimate: c.revenueLadder.estimate, allowance: c.revenueLadder.allowance });
+    expect(c.attention).toMatchObject({ estimatesNotReady: 0, revisionsOpen: 0 });
     // The count is the items the forecast uses, and the link carries their codes.
     expect(c.attention.fallbackItems).toHaveLength(c.attention.itemsOnFallback);
     expect(c.attention.phasingPeriod.start).toBe(c.phasing.months[0]);
@@ -43,11 +46,12 @@ describe('cockpit', () => {
     expect(preview.kpis).not.toEqual(active.kpis);
   });
 
-  it('counts all revenue as an assumption while the program is a pursuit', async () => {
+  it('counts all revenue as an allowance while the program is a pursuit', async () => {
     const director = await ctx.as('director@example.com');
     const before = (await director('GET', url('/cockpit'))).json();
     expect(before.stage).toBe('Contracted');
-    expect(before.firmness.locked + before.firmness.priced + before.firmness.budget).toBeGreaterThan(0);
+    expect(Object.keys(before.firmness)).toEqual(['actual', 'approved', 'submitted', 'estimate', 'allowance']);
+    expect(before.firmness.estimate).toBeGreaterThan(0);
 
     const program = (await director('GET', url(''))).json();
     const patched = await director('PATCH', url(''), { version: program.version, stage: 'Pursuit' });
@@ -57,9 +61,9 @@ describe('cockpit', () => {
     const pursuit = (await director('GET', url('/cockpit'))).json();
     expect(pursuit.stage).toBe('Pursuit');
     expect(pursuit.kpis).toEqual(before.kpis);
-    expect(pursuit.firmness).toEqual({ locked: 0, priced: 0, budget: 0, assumption: expect.closeTo(sum(Object.values(before.firmness) as number[]), 6) });
-    for (const v of pursuit.venues) expect(v.firmness.assumption).toBeCloseTo(v.revenueEac, 6);
-    for (const w of pursuit.workstreams) expect(w.firmness.locked + w.firmness.priced + w.firmness.budget).toBe(0);
+    expect(pursuit.firmness).toEqual({ actual: 0, approved: 0, submitted: 0, estimate: 0, allowance: expect.closeTo(sum(Object.values(before.firmness) as number[]), 6) });
+    for (const v of pursuit.venues) expect(v.firmness.allowance).toBeCloseTo(v.revenueEac, 6);
+    for (const w of pursuit.workstreams) expect(w.firmness.actual + w.firmness.approved + w.firmness.submitted + w.firmness.estimate).toBe(0);
 
     expect((await director('PATCH', url(''), { version: patched.json().version, stage: 'Won' })).statusCode).toBe(400);
     await director('PATCH', url(''), { version: patched.json().version, stage: 'Awarded' });
