@@ -9,6 +9,7 @@ or behaviour and PATCH for fixes.
 
 ## Unreleased
 
+- **Line page: quantity rows use the full width.** The rows table sat in a narrow column beside the trace panel, which cut off its Rate, Revenue and Cost columns and the remove button. It now runs the full width of the page under the certainty grid, and a row's crew, days, shift and window sit on one line where there is room. Clicking a row's name opens **where its numbers come from** directly under that row, and clicking again closes it.
 - **Line maturity: one path per line.** Every line that earns revenue now has one **tier**, shown on the line and in the Forecast lines list: Allowance, Estimate, Submitted, Approved, and Actual as the client is invoiced. The tier belongs to the line, so a quantity row no longer has a tier of its own and there is no tier to pick when adding a row.
 - **Allowance until the estimate is ready.** A new line counts its revenue assumption. Quantity rows entered so far are priced and shown, marked as not counted. **Mark estimate ready** (for anyone who can create and change lines) moves the line to Estimate, and from then the forecast counts the rows. It can be taken back until the line or its venue plan is submitted.
 - **Fixed lines have an Amount.** A Fixed line no longer takes quantity rows. It has an **Amount**: what is submitted to the client and approved. It can go from Allowance straight to Submitted. Its range comes from the percentages of its tier, and its cost from its margin assumption until purchase orders cover it.

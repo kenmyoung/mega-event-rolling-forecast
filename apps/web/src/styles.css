@@ -186,6 +186,16 @@ a.attention:hover { background: var(--bg); color: var(--ink); }
 /* Trace */
 .trace { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
 .trace li { display: grid; grid-template-columns: 28px 1fr; gap: 10px; padding-bottom: 14px; font-size: 13px; line-height: 1.5; }
+/* A row's trace opened under the row: its steps sit side by side where there is room. */
+.trace.across { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 12px 28px; margin-top: 10px; }
+.trace.across li { padding-bottom: 0; }
+.row-trace { max-width: 1160px; }
+.row-trace .callout { margin-top: 12px; }
+table.data tbody tr.detail-row:hover { background: none; }
+/* Quantity rows on the line page: what is typed on a row runs along one line and wraps when the table is narrow. */
+.rows-table { min-width: 760px; }
+.row-entry { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.row-entry .shift-select { margin-top: 0; max-width: 240px; }
 .step { width: 24px; height: 24px; border-radius: 12px; background: var(--blue-50); color: var(--blue-900); font-size: 12px; font-weight: 700; display: flex; align-items: center; justify-content: center; }
 
 /* Chart */
