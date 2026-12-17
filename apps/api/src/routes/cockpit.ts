@@ -121,6 +121,9 @@ export function cockpitRoutes(app: FastifyInstance, db: Db) {
       attention: {
         itemsOnFallback: r.health.fallbackItemsInUse.length,
         fallbackItems: r.health.fallbackItemsInUse,
+        // Items in use that have several quotes and nobody assigned (costed at the dearest), and items whose assigned supplier has no quote.
+        suppliersUnassigned: r.health.suppliersUnassigned,
+        suppliersWithoutQuote: r.health.suppliersWithoutQuote,
         phasingPeriod: r.health.phasingPeriod,
         // Rate-card lines with quantities entered that are not in the forecast yet, and approved lines being revised.
         estimatesNotReady: r.health.estimatesNotReady,

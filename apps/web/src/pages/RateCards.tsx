@@ -1,6 +1,7 @@
 // Rate cards: the catalog with client rates (versioned: propose, adopt, mark
-// agreed), what each item costs and on what basis, supplier rates, the
-// suppliers themselves, and the history of rate changes. Two rights split the
+// agreed), what each item costs and on what basis, supplier rates, who does
+// the work (supplier assignments), the suppliers themselves, and the history
+// of rate changes. Two rights split the
 // work: catalog.manage covers items, supplier quotes and suppliers;
 // client_rates.manage covers client prices and their status. Costs need
 // costs.view. The API checks each right on its own.
@@ -15,6 +16,8 @@ import { Fragment, useId, useState, type ReactNode } from 'react';
 import { api, type CatalogItem, type DayRates, type ClientRateVersion, type RateChange, type Supplier, type SupplierRate } from '../api';
 import { AssumptionSelect, useAssumptionRows } from '../components/AssumptionSelect';
 import { DeleteWithReason } from '../components/LineEditing';
+import { SupplierAssignments } from '../components/SupplierAssignments';
+import { costedFromText } from '../assignments-view';
 import { ItemEditor, ListSelect, PRICING_HINT, PRICING_LABEL, SIDE_HINT } from '../components/ItemEditor';
 import { RentalView } from '../components/RentalSetup';
 import { rentalSummary } from '../rental-view';
@@ -29,7 +32,7 @@ import { ratesRoute, type RatesTab } from '../router';
 
 const AGREEMENT_CHIP: Record<string, string> = { Agreed: 'good', Submitted: 'blue', Proposed: '', None: 'risk' };
 const STATUS_CHIP: Record<string, string> = { Signed: 'good', Quoted: 'blue', Expired: '' };
-const RATE_KEYS = ['catalog', 'supplier-rates', 'suppliers', 'mixes', 'reference', 'rate-changes', 'client-rate-history', 'team', 'team-staffing', ...FORECAST_KEYS];
+const RATE_KEYS = ['catalog', 'supplier-rates', 'supplier-assignments', 'suppliers', 'mixes', 'reference', 'rate-changes', 'client-rate-history', 'team', 'team-staffing', ...FORECAST_KEYS];
 const sideLabel = (side: string) => SIDE_LABELS[side as ItemSide] ?? side;
 const pricingLabel = (pricing: string) => PRICING_LABELS[pricing as keyof typeof PRICING_LABELS] ?? pricing;
 
@@ -45,7 +48,7 @@ export function RateCardsPage() {
   const costs = can('costs.view');
   const tabs: { key: RatesTab; label: string }[] = [
     { key: 'catalog', label: 'Catalog and client rates' },
-    ...(costs ? [{ key: 'suppliers' as const, label: 'Supplier rates' }, { key: 'supplier-list' as const, label: 'Suppliers' }] : []),
+    ...(costs ? [{ key: 'suppliers' as const, label: 'Supplier rates' }, { key: 'assignments' as const, label: 'Assignments' }, { key: 'supplier-list' as const, label: 'Suppliers' }] : []),
     { key: 'changes', label: 'Change history' },
   ];
   const catalog = useQuery({ queryKey: ['catalog', programId, preview], queryFn: () => api<CatalogItem[]>(`/programs/${programId}/catalog${setParam(preview)}`), placeholderData: (p) => p });
@@ -64,7 +67,7 @@ export function RateCardsPage() {
           </p>
         </div>
       </header>
-      <div className="tabs" role="tablist" aria-label="Rate cards" style={{ maxWidth: 760 }}>
+      <div className="tabs" role="tablist" aria-label="Rate cards" style={{ maxWidth: 900 }}>
         {tabs.map((t) => (
           <button key={t.key} type="button" role="tab" aria-selected={t.key === tab} onClick={() => navigate({ to: '.', search: (s: Record<string, unknown>) => ({ ...s, tab: t.key }) })}>
             {t.label}
@@ -77,6 +80,8 @@ export function RateCardsPage() {
         <Skeletons count={2} />
       ) : tab === 'suppliers' && costs ? (
         <SupplierRates items={catalog.data} />
+      ) : tab === 'assignments' && costs ? (
+        <SupplierAssignments scope={{ kind: 'program' }} />
       ) : tab === 'supplier-list' && costs ? (
         <Suppliers />
       ) : tab === 'changes' ? (
@@ -559,12 +564,25 @@ function ItemDetail({ item, onClose }: { item: CatalogItem; onClose: () => void 
               {mine.map((s) => (
                 <li key={s.id}>
                   <span className={`chip ${STATUS_CHIP[s.status]}`}>{s.status}</span> {s.supplier}: {money(s.rate, cur)}
-                  {s.share < 1 && ` for ${pct(s.share, 0)} of volume`}
                 </li>
               ))}
             </ul>
           ) : (
             <p className="hint">None. The cost is estimated from {item.fallbackMarginKey ? `the ${item.fallbackMarginKey} margin` : 'the estimated cost margin, once one is picked'}.</p>
+          )}
+          {costedFromText(item.costedFrom, item.costedVia) && (
+            <p className="hint">
+              {costedFromText(item.costedFrom, item.costedVia)}.{' '}
+              {item.costedVia === 'dearest' && (
+                <>
+                  <Link to="/p/$programId/rates" params={{ programId }} search={{ tab: 'assignments' }}>
+                    Assign a supplier
+                  </Link>
+                  .{' '}
+                </>
+              )}
+              A venue or a line with its own assignment can differ.
+            </p>
           )}
           <dl className="facts">
             <dt>Cost</dt>
@@ -769,7 +787,6 @@ function SupplierRates({ items }: { items: CatalogItem[] }) {
                 <th>Code</th>
                 <th>Description</th>
                 <th className="num">Rate</th>
-                <th className="num">Share</th>
                 <th>Status</th>
                 <th>Reference</th>
               </tr>
@@ -781,7 +798,6 @@ function SupplierRates({ items }: { items: CatalogItem[] }) {
                   <td className="mono">{r.itemCode}</td>
                   <td>{desc.get(r.itemId) ?? ''}</td>
                   <td className="num">{money(r.rate, cur)}</td>
-                  <td className="num">{pct(r.share, 0)}</td>
                   <td>
                     {manage ? (
                       <select className={`field status-select ${STATUS_CHIP[r.status]}`} value={r.status} onChange={(e) => setStatus.mutate({ r, status: e.target.value })} aria-label={`Status of ${r.supplier} rate for ${r.itemCode}`}>
@@ -808,13 +824,13 @@ function SupplierRateForm({ items, rates, onDone }: { items: CatalogItem[]; rate
   const { programId } = useProgram();
   const refresh = useRefresh();
   const suppliers = useQuery({ queryKey: ['suppliers', programId], queryFn: () => api<Supplier[]>(`/programs/${programId}/suppliers`) });
-  const [f, setF] = useState({ supplierId: '', newSupplier: '', itemId: '', status: 'Quoted', rate: '', share: '100', reference: '', replace: false });
+  const [f, setF] = useState({ supplierId: '', newSupplier: '', itemId: '', status: 'Quoted', rate: '', reference: '', replace: false });
   // A supplier has one live quote for an item: a new one replaces it, and the old one is kept as Expired.
   const live = rates.find((r) => r.supplierId === f.supplierId && r.itemId === f.itemId && r.status !== 'Expired');
   const save = useMutation({
     mutationFn: async () => {
       const supplierId = f.supplierId === 'new' ? (await api<Supplier>(`/programs/${programId}/suppliers`, { method: 'POST', body: { name: f.newSupplier.trim() } })).id : f.supplierId;
-      return api(`/programs/${programId}/supplier-rates`, { method: 'POST', body: { supplierId, itemId: f.itemId, status: f.status, rate: Number(f.rate), share: Number(f.share) / 100, reference: f.reference.trim(), replace: !!live && f.replace } });
+      return api(`/programs/${programId}/supplier-rates`, { method: 'POST', body: { supplierId, itemId: f.itemId, status: f.status, rate: Number(f.rate), reference: f.reference.trim(), replace: !!live && f.replace } });
     },
     onSuccess: async () => {
       await refresh();
@@ -823,7 +839,7 @@ function SupplierRateForm({ items, rates, onDone }: { items: CatalogItem[]; rate
   });
   const set = (k: Exclude<keyof typeof f, 'replace'>) => (e: { target: { value: string } }) => setF({ ...f, [k]: e.target.value });
   const { dirty } = useUnsavedChanges(f);
-  const valid = (f.supplierId === 'new' ? f.newSupplier.trim() : f.supplierId) && f.itemId && f.rate.trim() && Number(f.rate) >= 0 && Number(f.share) > 0 && Number(f.share) <= 100 && (!live || f.replace);
+  const valid = (f.supplierId === 'new' ? f.newSupplier.trim() : f.supplierId) && f.itemId && f.rate.trim() && Number(f.rate) >= 0 && (!live || f.replace);
   return (
     <form
       className="inline-form"
@@ -871,7 +887,6 @@ function SupplierRateForm({ items, rates, onDone }: { items: CatalogItem[]; rate
           )}
         </F>
         <F label="Rate">{(id) => <input id={id} inputMode="decimal" value={f.rate} onChange={set('rate')} />}</F>
-        <F label="Share of volume (%)">{(id) => <input id={id} inputMode="decimal" value={f.share} onChange={set('share')} />}</F>
         <F label="Reference">{(id) => <input id={id} value={f.reference} onChange={set('reference')} maxLength={200} placeholder="Quote or contract number" />}</F>
       </div>
       {live && (
@@ -923,7 +938,7 @@ function Suppliers() {
     <section className="card" aria-label="Suppliers">
       <div className="card-head">
         <h2>Suppliers</h2>
-        <span className="hint">Who the program buys from. Supplier quotes and purchase orders pick from this list.</span>
+        <span className="hint">Who the program buys from. Supplier quotes, assignments and purchase orders pick from this list.</span>
       </div>
       <div className="toolbar">
         <div className="form-field" style={{ flex: '1 1 220px' }}>
@@ -954,6 +969,7 @@ function Suppliers() {
                 <th>Description</th>
                 <th>Address</th>
                 <th className="num">Quotes</th>
+                <th className="num">Assignments</th>
                 <th className="num">Purchase orders</th>
                 <th>Status</th>
                 {manage && <th />}
@@ -967,6 +983,7 @@ function Suppliers() {
                     <td>{s.description}</td>
                     <td style={{ whiteSpace: 'pre-line' }}>{s.address}</td>
                     <td className="num">{number(s.quotes)}</td>
+                    <td className="num">{number(s.assignments ?? 0)}</td>
                     <td className="num">{number(s.orders)}</td>
                     <td>
                       <span className={`chip ${s.retired ? '' : 'good'}`}>{s.retired ? 'Retired' : 'Active'}</span>
@@ -979,7 +996,7 @@ function Suppliers() {
                         <button type="button" className="link-button" aria-label={`${s.retired ? 'Restore' : 'Retire'} ${s.name}`} disabled={retire.isPending} onClick={() => retire.mutate(s)}>
                           {s.retired ? 'Restore' : 'Retire'}
                         </button>{' '}
-                        {s.quotes === 0 && s.orders === 0 && (
+                        {s.quotes === 0 && s.orders === 0 && !s.assignments && (
                           <button type="button" className="link-button" aria-label={`Delete ${s.name}`} onClick={() => void form.guard(() => (setOpen(null), setRemoving(removing === s.id ? null : s.id)))}>
                             Delete
                           </button>
@@ -989,7 +1006,7 @@ function Suppliers() {
                   </tr>
                   {open === s.id && (
                     <tr className="detail-row">
-                      <td colSpan={7}>
+                      <td colSpan={8}>
                         <UnsavedScope scope={form.scope}>
                           <SupplierForm supplier={s} all={suppliers.data} onDone={() => setOpen(null)} />
                         </UnsavedScope>
@@ -998,7 +1015,7 @@ function Suppliers() {
                   )}
                   {removing === s.id && (
                     <tr className="detail-row">
-                      <td colSpan={7}>
+                      <td colSpan={8}>
                         <DeleteWithReason
                           what={`supplier ${s.name}`}
                           path={`/programs/${programId}/suppliers/${s.id}`}
@@ -1019,7 +1036,7 @@ function Suppliers() {
         </div>
       )}
       <p className="hint" style={{ marginTop: 12 }}>
-        A supplier with quotes or purchase orders cannot be deleted. Retiring it stops it being offered for new quotes and new orders, and keeps the ones it has.
+        A supplier with quotes, assignments or purchase orders cannot be deleted. Retiring it stops it being offered for new quotes, new assignments and new orders, and keeps the ones it has.
       </p>
     </section>
   );

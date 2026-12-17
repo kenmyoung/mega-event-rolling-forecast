@@ -15,6 +15,8 @@ import { ErrorBox, Kpi, Skeletons } from '../components/ui';
 import { AddRowForm, DeleteWithReason, LineForm } from '../components/LineEditing';
 import { ExpenseLineBody } from '../components/ExpenseRows';
 import { AmountCard, MaturityCard, TierChip } from '../components/Maturity';
+import { SupplierAssignments } from '../components/SupplierAssignments';
+import { costedFromText } from '../assignments-view';
 import { ItemSelect, PhaseSelect, QtyInput, ShiftSelect, WindowSelect } from '../components/QtyInput';
 import { lineCategory, ownerText, rowGroups, SHAPE_FIELDS } from '../lines-view';
 import { NOT_PLACED, windowText } from '../row-windows';
@@ -417,6 +419,9 @@ export function LineDetailPage() {
             </div>
         </>
       )}
+      {seesCosts && line.model === 'Rate card' && (
+        <SupplierAssignments scope={{ kind: 'line', lineId: line.id, lineCode: line.code, venueId: line.venueId, venueName: line.venue }} notes={line.orderNotes} />
+      )}
       </>
       )}
     </>
@@ -536,6 +541,18 @@ function Trace({ r, currency, seesCosts, bands, programId, lineId, canEdit }: { 
               <span className="muted">
                 Supplier basis {r.supplierBasis || 'none'}
                 {r.check && r.check !== 'OK' ? ` · check: ${r.check}` : ''}
+                {costedFromText(r.suppliers, r.costedVia) && (
+                  <>
+                    <br />
+                    {costedFromText(r.suppliers, r.costedVia)}
+                  </>
+                )}
+                {r.supplyFlag && (
+                  <>
+                    <br />
+                    <span className="chip risk">{r.supplyFlag}</span>
+                  </>
+                )}
               </span>
             </div>
           </li>

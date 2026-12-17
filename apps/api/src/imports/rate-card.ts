@@ -11,7 +11,7 @@ export interface CurrentRates {
   activeClient: Map<string, number>;
   proposedClient: Map<string, number>;
   /** Live, non-expired supplier rates keyed by "supplier|code". */
-  supplierRates: Map<string, { id: string; rate: number; status: string; share: number; dayPrices?: Record<string, number>; rental?: RentalTermsInput }[]>;
+  supplierRates: Map<string, { id: string; rate: number; status: string; dayPrices?: Record<string, number>; rental?: RentalTermsInput }[]>;
   suppliers: Set<string>;
   /** Supplier names as stored, by name key (capitals and end spaces ignored), so a card's spelling finds the supplier it means. */
   supplierNames?: Map<string, string>;
@@ -94,7 +94,6 @@ export interface PlannedSupplierRate {
   code: string;
   rate: number;
   status: 'Quoted' | 'Signed';
-  share: number;
   /** Existing rows from the same supplier for the item, to mark Expired. */
   replaces: string[];
   dayPrices?: Record<string, number>;
@@ -196,7 +195,6 @@ export function planRateCard(sheets: Sheet[], mapping: RateCardMapping, current:
     const cDescs = m.columns.description.map(col);
     const cUnit = col(m.columns.unit);
     const cDisc = col(m.columns.discipline);
-    const cShare = col(m.columns.share);
     const cTier = col(m.columns.tier);
     // Day-type columns must name the program's day types or shifts.
     const unknownDayTypes = new Set<string>();
@@ -369,16 +367,14 @@ export function planRateCard(sheets: Sheet[], mapping: RateCardMapping, current:
             log.push({ level: 'warning', type: 'unknown_item', sheet: label, row: rowNo, code: finalCode, message: `${finalCode} is not in the catalog – supplier rate not loaded` });
             continue;
           }
-          const share = cShare >= 0 ? readPrice(row[cShare]) : { kind: 'empty' as const };
-          const shareValue = share.kind === 'number' ? (share.value > 1 ? share.value / 100 : share.value) : 1;
           const supplier = spelled(supplierSpelling, m.supplier);
           const existing = current.supplierRates.get(`${supplier}|${finalCode}`) ?? [];
-          if (existing.length === 1 && same(existing[0]!.rate, rate) && existing[0]!.status === m.supplierStatus && same(existing[0]!.share, shareValue) && (!mapsDays || sameDays(existing[0]!.dayPrices, days)) && (!mapsRental || sameRental(existing[0]!.rental, hire))) {
+          if (existing.length === 1 && same(existing[0]!.rate, rate) && existing[0]!.status === m.supplierStatus && (!mapsDays || sameDays(existing[0]!.dayPrices, days)) && (!mapsRental || sameRental(existing[0]!.rental, hire))) {
             unchanged++;
             continue;
           }
           if (!current.suppliers.has(supplier)) newSuppliers.add(supplier);
-          supplierRates.push({ supplier, code: finalCode, rate, status: m.supplierStatus, share: shareValue, replaces: existing.map((e) => e.id), ...(mapsDays ? (days ? { dayPrices: days } : {}) : nonEmpty(existing[0]?.dayPrices) ? { dayPrices: existing[0]!.dayPrices! } : {}), ...(mapsRental ? (hire ? { rental: hire } : {}) : hasRental(existing[0]?.rental) ? { rental: existing[0]!.rental! } : {}) });
+          supplierRates.push({ supplier, code: finalCode, rate, status: m.supplierStatus, replaces: existing.map((e) => e.id), ...(mapsDays ? (days ? { dayPrices: days } : {}) : nonEmpty(existing[0]?.dayPrices) ? { dayPrices: existing[0]!.dayPrices! } : {}), ...(mapsRental ? (hire ? { rental: hire } : {}) : hasRental(existing[0]?.rental) ? { rental: existing[0]!.rental! } : {}) });
           continue;
         }
 

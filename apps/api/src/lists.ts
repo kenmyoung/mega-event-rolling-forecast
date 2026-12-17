@@ -14,7 +14,7 @@ import { and, asc, eq, isNull, sql } from 'drizzle-orm';
 import type { AnyPgColumn, PgTable } from 'drizzle-orm/pg-core';
 import { listKey, LIST_LABELS, REFERENCE_LISTS, STARTER_LIST_VALUES, type ReferenceList } from '@rolling-forecast/domain';
 import type { Db } from './db/client.js';
-import { assumptionDefs, catalogItems, expenseRows, forecastLines, mixProfiles, quantityRows, referenceItems, teamPositions, venueWindows, venues } from './db/schema.js';
+import { assumptionDefs, catalogItems, expenseRows, forecastLines, mixProfiles, quantityRows, referenceItems, supplierAssignments, teamPositions, venueWindows, venues } from './db/schema.js';
 
 export type ListRow = typeof referenceItems.$inferSelect;
 
@@ -48,6 +48,7 @@ const VENUES: [string, string] = ['venue', 'venues'];
 const WINDOWS: [string, string] = ['venue window', 'venue windows'];
 const ASSUMPTIONS: [string, string] = ['assumption', 'assumptions'];
 const ITEMS: [string, string] = ['catalog item', 'catalog items'];
+const ASSIGNMENTS: [string, string] = ['supplier assignment', 'supplier assignments'];
 const MIX_PROFILES: [string, string] = ['mix profile', 'mix profiles'];
 
 export interface Usage {
@@ -101,7 +102,10 @@ export async function listUsage(db: Db, programId: string, lists: readonly Refer
     await linked('unit', mixProfiles, mixProfiles.unitId, MIX_PROFILES);
     await linked('unit', assumptionDefs, assumptionDefs.perUnitId, ASSUMPTIONS);
   }
-  if (lists.includes('discipline')) await linked('discipline', catalogItems, catalogItems.disciplineId, ITEMS);
+  if (lists.includes('discipline')) {
+    await linked('discipline', catalogItems, catalogItems.disciplineId, ITEMS);
+    await linked('discipline', supplierAssignments, supplierAssignments.disciplineId, ASSIGNMENTS);
+  }
   if (lists.includes('cluster')) await linked('cluster', venues, venues.clusterId, VENUES);
   if (lists.includes('phase')) {
     await linked('phase', venueWindows, venueWindows.phaseId, WINDOWS);

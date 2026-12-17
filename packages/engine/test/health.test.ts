@@ -58,7 +58,7 @@ describe('items on a fallback margin', () => {
         ...base.clientRates,
         ...['PRN-1', 'PRN-2', 'PRN-3', 'PRN-SIGNED'].map((itemCode) => ({ itemCode, version: 1, lifecycle: 'Active' as const, agreement: 'Agreed' as const, rate: 10 })),
       ],
-      supplierRates: [{ itemCode: 'PRN-SIGNED', supplier: 'S', status: 'Signed', rate: 6, share: 1 }],
+      supplierRates: [{ itemCode: 'PRN-SIGNED', supplier: 'S', status: 'Signed', rate: 6 }],
       mixes: [{ code: 'MIX', unit: 'm2' }],
       mixComponents: [
         { mixCode: 'MIX', itemCode: 'PRN-2', share: 0.5 },

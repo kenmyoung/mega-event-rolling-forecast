@@ -357,7 +357,7 @@ interface StoredSheet {
   kind?: 'client' | 'supplier';
   supplier?: string;
   supplierStatus?: 'Quoted' | 'Signed';
-  columns: { code: string; description?: string | string[]; unit?: string; discipline?: string; share?: string; tier?: string };
+  columns: { code: string; description?: string | string[]; unit?: string; discipline?: string; tier?: string };
   rates: StoredRate[];
   [k: string]: unknown;
 }
@@ -385,7 +385,6 @@ export function picksFromSheetMapping(m: StoredSheet, letters: string[]): SheetP
     return true;
   };
   const c = m.columns;
-  if (c.share) return null;
   const descriptions = c.description === undefined ? [] : Array.isArray(c.description) ? c.description : [c.description];
   let ok = put(c.code, { role: 'code' }) && descriptions.every((d) => put(d, { role: 'description' })) && put(c.unit, { role: 'unit' }) && put(c.discipline, { role: 'discipline' }) && put(c.tier, { role: 'tier' });
   let mainSeen = false;

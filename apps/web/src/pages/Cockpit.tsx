@@ -357,7 +357,7 @@ function BreakdownTable({ rows, currency, programId, preview, nameLabel }: { row
 
 function Attention({ c, programId, preview, proposals, currency, base }: { c: Cockpit; programId: string; preview: boolean; proposals: number; currency: string; base?: Cockpit }) {
   const a = c.attention;
-  const items: { tone: 'risk' | 'warn'; text: React.ReactNode; to?: 'lines' | 'assumptions' | 'team' | 'rates' | 'phasing' | 'venues' }[] = [];
+  const items: { tone: 'risk' | 'warn'; text: React.ReactNode; to?: 'lines' | 'assumptions' | 'team' | 'rates' | 'assignments' | 'phasing' | 'venues' }[] = [];
   if (proposals > 0) {
     items.push({
       tone: 'risk',
@@ -387,6 +387,31 @@ function Attention({ c, programId, preview, proposals, currency, base }: { c: Co
             {a.itemsOnFallback} rate-card item{a.itemsOnFallback === 1 ? '' : 's'}
           </strong>{' '}
           in the forecast still costed on an estimated cost margin
+        </>
+      ),
+    });
+  // Up to three item codes, then how many more.
+  const codes = (list: string[]) => (list.length > 3 ? `${list.slice(0, 3).join(', ')} and ${list.length - 3} more` : list.join(', '));
+  const count = (k: number, one: string, many: string) => `${k} ${k === 1 ? one : many}`;
+  const unassigned = a.suppliersUnassigned ?? [];
+  if (unassigned.length > 0)
+    items.push({
+      tone: 'risk',
+      to: 'assignments',
+      text: (
+        <>
+          <strong>{count(unassigned.length, 'item has', 'items have')}</strong> several supplier quotes and no supplier assigned ({codes(unassigned)}): costed at the dearest quote until someone is
+        </>
+      ),
+    });
+  const unquoted = a.suppliersWithoutQuote ?? [];
+  if (unquoted.length > 0)
+    items.push({
+      tone: 'risk',
+      to: 'assignments',
+      text: (
+        <>
+          <strong>{count(unquoted.length, 'item is', 'items are')}</strong> assigned to a supplier with no quote for {unquoted.length === 1 ? 'it' : 'them'} ({codes(unquoted)}): costed from the estimated cost margin
         </>
       ),
     });
@@ -449,6 +474,11 @@ function Attention({ c, programId, preview, proposals, currency, base }: { c: Co
         items.map((it, i) =>
           it.to === 'rates' ? (
             <Link key={i} className="attention" to="/p/$programId/rates" params={{ programId }} search={{ ...(preview ? { preview: true } : {}), tab: 'catalog', items: (a.fallbackItems ?? []).join(',') || undefined }}>
+              <span className={`dot${it.tone === 'warn' ? ' warn' : ''}`} aria-hidden="true" />
+              <span>{it.text}</span>
+            </Link>
+          ) : it.to === 'assignments' ? (
+            <Link key={i} className="attention" to="/p/$programId/rates" params={{ programId }} search={{ ...(preview ? { preview: true } : {}), tab: 'assignments' }}>
               <span className={`dot${it.tone === 'warn' ? ' warn' : ''}`} aria-hidden="true" />
               <span>{it.text}</span>
             </Link>

@@ -25,7 +25,7 @@ function input(lines: ForecastLine[], extra: Partial<ProgramInput> = {}): Progra
     ],
     catalog: [{ code: 'PANEL', discipline: 'Print', unit: 'm2', side: 'Both', minHireDays: 0, fallbackMarginId: 'MAR' }],
     clientRates: [{ itemCode: 'PANEL', version: 1, lifecycle: 'Active', agreement: 'Submitted', rate: 100 }],
-    supplierRates: [{ supplier: 'S', itemCode: 'PANEL', status: 'Signed', rate: 55, share: 1 }],
+    supplierRates: [{ supplier: 'S', itemCode: 'PANEL', status: 'Signed', rate: 55 }],
     recipes: [], mixes: [], mixComponents: [],
     // 800 m2 at 100 = 80,000 revenue; at 55 = 44,000 cost.
     printRows: [{ lineId: 'L1', code: 'PANEL', quantity: 800 }],

@@ -6,7 +6,7 @@
 // unless the row is part of a revision the client has not approved yet. Rows
 // that do not count are still priced, so they can be shown.
 
-import { CLIENT_TIERS, SUPPLIER_TIERS, type RateBook } from './rates.js';
+import { CLIENT_TIERS, SUPPLIER_TIERS, type CostPlace, type RateBook, type Supply } from './rates.js';
 import { BASE_DAY, dayTypesActive, priceFor, splitByDayType, type DayRateSettings } from './daytypes.js';
 import { chargedUnitDays, hiresOf, priceHires, type HirePrice, type MixPart } from './rental.js';
 import { LINE_TIERS, type Band, type Bands, type EquipmentRow, type ForecastLine, type LaborRow, type LineTier, type PrintRow } from './types.js';
@@ -38,6 +38,8 @@ export interface PricedRow {
   dayMix?: DayMix[];
   /** Rental rows: the hire periods and charges behind the amounts. */
   rental?: RentalTrace;
+  /** Quantity rows of a known item or mix: the suppliers behind the cost, as picked for the row's line and venue. */
+  supply?: Supply;
 }
 
 export interface RentalTrace {
@@ -99,17 +101,19 @@ export function priceRows(
   const place = (r: { lineId: string; pending?: boolean }) => {
     const line = lineOf.get(r.lineId);
     const tier = line ? lineTier(line) : '';
-    return { known: !!line, tier, counted: !!line && line.model === 'Rate card' && tier !== 'Allowance' && !r.pending };
+    const at: CostPlace = line ? { lineId: line.id, venue: line.venue } : {};
+    return { known: !!line, tier, counted: !!line && line.model === 'Rate card' && tier !== 'Allowance' && !r.pending, at };
   };
 
   for (const r of input.printRows) {
-    const item = book.items.get(r.code);
-    const mix = item ? undefined : book.mixes.get(r.code);
+    const at = place(r);
+    const item = book.itemAt(r.code, at.at);
+    const mix = item ? undefined : book.mixAt(r.code, at.at);
+    const supply = (item ?? mix)?.supply;
     const clientRate = item?.clientRate ?? mix?.clientRate ?? 0;
     const costRate = item?.cost ?? mix?.cost ?? 0;
     const cRank = item?.clientRank ?? mix?.clientRank ?? 0;
     const sRank = item?.costRank ?? mix?.costRank ?? 0;
-    const at = place(r);
     out.push(
       applyRanges(bands, {
         discipline: 'print',
@@ -125,6 +129,7 @@ export function priceRows(
         clientStatus: !r.code ? '' : clientRate === 0 ? 'Missing' : CLIENT_TIERS[cRank]!,
         supplierBasis: !r.code ? '' : SUPPLIER_TIERS[sRank]!,
         check: rowCheck(at.known, clientRate, 'code'),
+        ...(supply ? { supply } : {}),
       }),
     );
   }
@@ -132,7 +137,8 @@ export function priceRows(
   // Once the program has day types, they replace the old per-row uplift.
   const retireUplift = dayTypesActive(input.dayRates);
   for (const r of input.laborRows) {
-    const item = book.items.get(r.roleCode);
+    const at = place(r);
+    const item = book.itemAt(r.roleCode, at.at);
     const manDays = r.crew * r.days;
     const baseClient = item?.clientRate ?? 0;
     const baseCost = item?.cost ?? 0;
@@ -148,7 +154,6 @@ export function priceRows(
       mix.push({ dayType, quantity: q, clientRate: c, costRate: k });
     }
     const plain = mix.length === 1 && mix[0]!.dayType === BASE_DAY && mix[0]!.clientRate === baseClient && mix[0]!.costRate === baseCost;
-    const at = place(r);
     out.push(
       applyRanges(bands, {
         discipline: 'labor',
@@ -166,13 +171,14 @@ export function priceRows(
         supplierBasis: !r.roleCode ? '' : SUPPLIER_TIERS[item?.costRank ?? 0]!,
         check: rowCheck(at.known, baseClient, 'role'),
         ...(plain ? {} : { dayMix: mix }),
+        ...(item ? { supply: item.supply } : {}),
       }),
     );
   }
 
   for (const r of input.equipmentRows) {
-    const item = book.items.get(r.code);
     const at = place(r);
+    const item = book.itemAt(r.code, at.at);
     if (item?.rental) {
       out.push(applyRanges(bands, rentalRow(r, item, at)));
       continue;
@@ -196,6 +202,7 @@ export function priceRows(
         clientStatus: !r.code ? '' : clientRate === 0 ? 'Missing' : CLIENT_TIERS[item?.clientRank ?? 0]!,
         supplierBasis: !r.code ? '' : SUPPLIER_TIERS[item?.costRank ?? 0]!,
         check: rowCheck(at.known, clientRate, 'code'),
+        ...(item ? { supply: item.supply } : {}),
       }),
     );
   }
@@ -243,6 +250,7 @@ function rentalRow(r: EquipmentRow, item: ResolvedItem, at: { known: boolean; ti
     clientStatus: item.clientRate === 0 ? 'Missing' : CLIENT_TIERS[item.clientRank]!,
     supplierBasis: SUPPLIER_TIERS[item.costRank]!,
     check: rowCheck(at.known, item.clientRate, 'code'),
+    supply: item.supply,
     rental: {
       unitDays,
       client: { hire: client.hire, charges: client.charges, mix: client.mix },

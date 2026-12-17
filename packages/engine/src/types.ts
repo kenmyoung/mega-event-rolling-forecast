@@ -107,12 +107,37 @@ export interface SupplierRate {
   itemCode: string;
   status: SupplierRateStatus;
   rate: number;
-  /** Volume share, 0–1. Shares per item should total 1. */
-  share: number;
   /** Prices by day type code or 'overnight', where the quote gives them. */
   dayPrices?: Record<string, number>;
   /** Hire periods and charges, for Rental items. The base rate is the one-day price. */
   rental?: RentalTerms;
+}
+
+/** One supplier's part of an assignment. */
+export interface SupplierSplit {
+  supplier: string;
+  /** Weight of the work this supplier gets, 0–1. One supplier alone has 1; a split should total 1. */
+  share: number;
+}
+
+/**
+ * Who does the work. A supplier quote says only what a supplier charges; an
+ * assignment says which supplier's quote costs a quantity row.
+ *
+ * Where it applies: one line (`lineId`), one venue (`venue`, as a line names
+ * its venue), or the whole program (neither). The closest wins: the row's
+ * line, then its venue, then the program.
+ *
+ * What it covers: one catalog item (`itemCode`), every item of one discipline
+ * (`discipline`), or everything (neither). At the same place an item wins over
+ * a discipline, and a discipline over everything.
+ */
+export interface SupplierAssignment {
+  lineId?: string;
+  venue?: string;
+  itemCode?: string;
+  discipline?: string;
+  suppliers: SupplierSplit[];
 }
 
 export interface Recipe {
@@ -267,6 +292,8 @@ export interface ProgramInput {
   catalog: CatalogItem[];
   clientRates: ClientRate[];
   supplierRates: SupplierRate[];
+  /** Which supplier does which work. Absent or empty = no assignments. */
+  supplierAssignments?: SupplierAssignment[];
   recipes: Recipe[];
   mixes: MixProfile[];
   mixComponents: MixComponent[];

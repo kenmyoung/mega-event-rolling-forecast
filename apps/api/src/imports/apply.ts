@@ -22,7 +22,7 @@ export async function currentRates(db: Db, programId: string): Promise<CurrentRa
     if (r.status === 'Expired') continue;
     const key = `${nameOf.get(r.supplierId)}|${codeOf.get(r.itemId)}`;
     const list = supplierRateMap.get(key) ?? [];
-    list.push({ id: r.id, rate: Number(r.rate), status: r.status, share: Number(r.share), dayPrices: dayPrices.supplier.get(r.id) ?? {}, rental: (r.rental ?? {}) as RentalTermsInput });
+    list.push({ id: r.id, rate: Number(r.rate), status: r.status, dayPrices: dayPrices.supplier.get(r.id) ?? {}, rental: (r.rental ?? {}) as RentalTermsInput });
     supplierRateMap.set(key, list);
   }
   return {
@@ -147,7 +147,7 @@ export async function applyPlan(
     }
     const made = await tx
       .insert(supplierRates)
-      .values(plan.supplierRates.map((r) => ({ programId, supplierId: supplierId.get(r.supplier)!, itemId: idOf.get(r.code)!, status: r.status, rate: String(r.rate), share: String(r.share), rental: r.rental ?? {}, ...by })))
+      .values(plan.supplierRates.map((r) => ({ programId, supplierId: supplierId.get(r.supplier)!, itemId: idOf.get(r.code)!, status: r.status, rate: String(r.rate), rental: r.rental ?? {}, ...by })))
       .returning({ id: supplierRates.id });
     await insertDayPrices(tx, programId, 'supplier', await priceKinds(tx, programId), made.map((m, j) => ({ id: m.id, dayPrices: plan.supplierRates[j]!.dayPrices })));
   }

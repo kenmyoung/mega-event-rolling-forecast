@@ -197,6 +197,13 @@
       "when": 1797519342148,
       "tag": "0027_order_risk_links",
       "breakpoints": true
+    },
+    {
+      "idx": 28,
+      "version": "7",
+      "when": 1797523217147,
+      "tag": "0028_supplier_assignments",
+      "breakpoints": true
     }
   ]
 }

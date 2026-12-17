@@ -440,8 +440,8 @@ export const supplierRates = pgTable(
     /** Quoted, Signed or Expired: a system list. */
     status: text('status').notNull(),
     rate: numeric('rate').notNull(),
-    /** Volume share, 0 to 1. */
-    share: numeric('share').notNull(),
+    /** No longer read: who does the work is a supplier assignment. Kept so earlier data is not dropped. */
+    share: numeric('share').notNull().default('1'),
     /** Rental items: hire periods and drop-off / pick-up charges (the rate is the one-day price). */
     rental: jsonb('rental').notNull().default({}),
     reference: text('reference').notNull().default(''),
@@ -454,6 +454,46 @@ export const supplierRates = pgTable(
     uniqueIndex('supplier_rates_one_live').on(t.supplierId, t.itemId).where(sql`${t.status} <> 'Expired' and ${t.deletedAt} is null`),
     check('supplier_rates_status_listed', sql`${t.status} in (${oneOf(SUPPLIER_RATE_STATUSES)})`),
   ],
+);
+
+/**
+ * Who does the work. A quote says what a supplier charges; an assignment says
+ * which supplier, or which split of suppliers, a row's cost is taken from.
+ *
+ * Where it applies: one line, one venue, or (both empty) the whole program.
+ * What it covers: one catalog item, every item of one discipline, or (both
+ * empty) everything. There is one live assignment for each place and cover.
+ */
+export const supplierAssignments = pgTable(
+  'supplier_assignments',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    programId: uuid('program_id').notNull().references(() => programs.id),
+    venueId: uuid('venue_id').references((): AnyPgColumn => venues.id),
+    lineId: uuid('line_id').references((): AnyPgColumn => forecastLines.id),
+    itemId: uuid('item_id').references(() => catalogItems.id),
+    disciplineId: uuid('discipline_id').references(() => referenceItems.id),
+    ...audited(),
+  },
+  (t) => [
+    index('supplier_assignments_program').on(t.programId),
+    uniqueIndex('supplier_assignments_one_live')
+      .on(t.programId, sql`coalesce(${t.venueId}, '00000000-0000-0000-0000-000000000000')`, sql`coalesce(${t.lineId}, '00000000-0000-0000-0000-000000000000')`, sql`coalesce(${t.itemId}, '00000000-0000-0000-0000-000000000000')`, sql`coalesce(${t.disciplineId}, '00000000-0000-0000-0000-000000000000')`)
+      .where(sql`${t.deletedAt} is null`),
+    check('supplier_assignments_one_place', sql`${t.venueId} is null or ${t.lineId} is null`),
+    check('supplier_assignments_one_cover', sql`${t.itemId} is null or ${t.disciplineId} is null`),
+  ],
+);
+
+/** The suppliers of an assignment: one with the whole of it, or several with a share each (0 to 1). */
+export const supplierAssignmentShares = pgTable(
+  'supplier_assignment_shares',
+  {
+    assignmentId: uuid('assignment_id').notNull().references(() => supplierAssignments.id, { onDelete: 'cascade' }),
+    supplierId: uuid('supplier_id').notNull().references(() => suppliers.id),
+    share: numeric('share').notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.assignmentId, t.supplierId] }), index('supplier_assignment_shares_supplier').on(t.supplierId), check('supplier_assignment_shares_positive', sql`${t.share} > 0`)],
 );
 
 /**

@@ -18,7 +18,7 @@ function input(rows: EquipmentRow[], extra: Partial<ProgramInput> = {}): Program
       { itemCode: 'VAN', version: 1, lifecycle: 'Active', agreement: 'Agreed', rate: 120, rental: { periods: [{ name: 'Week', days: 7, price: 600 }, { name: '4 weeks', days: 28, price: 1800 }], dropOff: 75, pickUp: 75 } },
       { itemCode: 'CONE', version: 1, lifecycle: 'Active', agreement: 'Agreed', rate: 4 },
     ],
-    supplierRates: [{ supplier: 'Fleet Co', itemCode: 'VAN', status: 'Signed', rate: 90, share: 1, rental: { periods: [{ name: 'Week', days: 7, price: 420 }], dropOff: 50, pickUp: 50 } }],
+    supplierRates: [{ supplier: 'Fleet Co', itemCode: 'VAN', status: 'Signed', rate: 90, rental: { periods: [{ name: 'Week', days: 7, price: 420 }], dropOff: 50, pickUp: 50 } }],
     recipes: [], mixes: [], mixComponents: [], printRows: [], laborRows: [],
     equipmentRows: rows,
     lines: [{ id: 'L1', venue: 'Venue A', workstream: 'Transport', category: 'Vehicles', subcategory: '', startMonth: '2030-06', endMonth: '2030-06', model: 'Rate card', revenueAssumptionId: '', marginAssumptionId: '' }],
@@ -83,7 +83,7 @@ describe('rental rows in the forecast', () => {
     const r = calculateProgram(input([{ lineId: 'L1', code: 'VAN', units: 1, days: 2 }], {
       catalog: [{ code: 'VAN', discipline: 'vehicle', unit: 'vehicle', side: 'Both', minHireDays: 3, fallbackMarginId: 'FM', pricing: 'Rental' }],
       clientRates: [{ itemCode: 'VAN', version: 1, lifecycle: 'Active', agreement: 'Agreed', rate: 120 }],
-      supplierRates: [{ supplier: 'Fleet Co', itemCode: 'VAN', status: 'Signed', rate: 90, share: 1, rental: { minHireDays: 5 } }],
+      supplierRates: [{ supplier: 'Fleet Co', itemCode: 'VAN', status: 'Signed', rate: 90, rental: { minHireDays: 5 } }],
     }));
     const row = r.rows.find((x) => x.code === 'VAN')!;
     expect(row.revenue).toBe(360);

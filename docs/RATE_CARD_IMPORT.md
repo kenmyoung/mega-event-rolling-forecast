@@ -65,7 +65,7 @@ Per file: `agreement`, `onDuplicate` (`suffix` loads a repeated code with differ
 Per sheet:
 
 - `sheet`, `file` (when several files hold a sheet of that name), `label` (shown in the log), `headerRow`, `kind` (`client` or `supplier`; supplier sheets need `supplier` and `supplierStatus`).
-- `columns`: `code`, `description` (one or more columns, joined with " – "), `unit`, `discipline`, `share` (supplier volume share), `tier` (quantity band, used in the log).
+- `columns`: `code`, `description` (one or more columns, joined with " – "), `unit`, `discipline`, `tier` (quantity band, used in the log). A `share` column in a mapping saved before supplier assignments is ignored: a quote carries no share, and who does the work is set under Rate cards › Assignments.
 - `rates`: one or more price columns. Each extra column is a linked variant item, coded with its `suffix` (e.g. `-RENT`) and named by `variant`. Options: `unit`, `fallbackMarginKey`, `onlyIfDifferent` (skip where equal to the row's main price), `orColumn` (use another column where this one is empty).
 - `codePattern`: only matching text in the code column counts as an item; anything else is a heading.
 - `exclude`: matching codes are skipped and noted.

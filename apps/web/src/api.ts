@@ -130,6 +130,9 @@ export interface Cockpit {
     itemsOnFallback: number;
     /** Their codes. Absent from older servers. */
     fallbackItems?: string[];
+    /** Codes of items in use that have several quotes and no supplier assigned, and of items whose assigned supplier has no quote. */
+    suppliersUnassigned?: string[];
+    suppliersWithoutQuote?: string[];
     /** The program's phasing window, for the unphased item. Absent from older servers. */
     phasingPeriod?: { start: string; end: string };
     /** Rate-card lines with quantities that are not in the forecast yet, and approved lines being revised. */
@@ -279,6 +282,10 @@ export interface LineRow {
   supplierBasis?: string;
   cost?: number;
   check?: string;
+  /** Who the row is costed from, how that was decided, and what is wrong with it, if anything. For roles that see costs. */
+  suppliers?: string[];
+  costedVia?: CostedVia;
+  supplyFlag?: string;
 }
 
 export interface LineDetail extends Line {
@@ -296,6 +303,8 @@ export interface LineDetail extends Line {
   rows: (LineRow & { version: number })[];
   /** Expense lines only, costs.view only. */
   expenseRows?: ExpenseRow[];
+  /** Purchase orders on the line that are with a supplier its rows are not costed from. For roles that see costs. */
+  orderNotes?: string[];
 }
 
 /** A cost row on an Expense line. */
@@ -427,8 +436,10 @@ export interface CatalogItem {
   fallbackMarginKey?: string;
   fallbackMargin?: number;
   supplierRate?: number;
-  supplierShare?: number;
   supplierBasis?: string;
+  /** Who the item is costed from as the whole program's assignments have it, and how that was decided. A row with an assignment on its venue or line can differ. */
+  costedFrom?: string[];
+  costedVia?: CostedVia;
   recipeRows?: number;
   recipeCost?: number;
   cost?: number;
@@ -461,7 +472,33 @@ export interface Supplier {
   quotes: number;
   /** How many purchase orders link to it. */
   orders: number;
+  /** How many supplier assignments name it. */
+  assignments: number;
   version: number;
+}
+
+/**
+ * How a row's or an item's supplier was decided: an assignment on the line,
+ * for the venue or for the whole program; the item's one quote; its dearest
+ * quote because it has several and nobody is assigned; no quote at all; or
+ * several of these, for a mix.
+ */
+export type CostedVia = 'line' | 'venue' | 'program' | 'quote' | 'dearest' | 'none' | 'several';
+
+/** Who does the work: where it applies, what it covers and the supplier, or the split of suppliers, that gets it. */
+export interface SupplierAssignment {
+  id: string;
+  version: number;
+  place: 'program' | 'venue' | 'line';
+  venue: { id: string; code: string; name: string } | null;
+  line: { id: string; code: string; description: string; venueId: string } | null;
+  cover: 'everything' | 'discipline' | 'item';
+  item: { id: string; code: string; description: string } | null;
+  discipline: { id: string; name: string } | null;
+  /** Shares are fractions that add up to 1. */
+  suppliers: { supplierId: string; supplier: string; retired: boolean; share: number }[];
+  /** For an assignment that names an item: its suppliers with no live quote for that item. */
+  withoutQuote: string[];
 }
 
 export interface SupplierRate {
@@ -472,7 +509,6 @@ export interface SupplierRate {
   itemCode: string;
   status: 'Quoted' | 'Signed' | 'Expired';
   rate: number;
-  share: number;
   dayPrices: Record<string, number>;
   rental?: RentalTerms;
   reference: string;
