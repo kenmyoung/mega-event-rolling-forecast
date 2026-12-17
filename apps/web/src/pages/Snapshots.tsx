@@ -109,7 +109,10 @@ export function SnapshotsPage() {
                 </div>
                 <div className="card-head">
                   <h2>Gross-profit bridge by workstream</h2>
-                  <span className="hint" style={{ marginLeft: 12 }}>Expense lines and the team's one-time costs have steps of their own</span>
+                  <span className="hint" style={{ marginLeft: 12 }}>
+                  Expense lines and the team's one-time costs have steps of their own.{' '}
+                  {cmp.data.matchedBy === 'name' ? 'One side is a snapshot from before links were kept, so workstreams and venues are matched by name.' : 'Workstreams and venues are matched by link and shown by their names today.'}
+                </span>
                 </div>
                 <BridgeChart bridge={cmp.data.bridge} from={cmp.data.from.label} to={to === 'live' ? 'Now' : cmp.data.to.label} currency={cur} />
               </>

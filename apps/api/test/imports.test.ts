@@ -209,10 +209,20 @@ describe('planning an import', () => {
   });
 
   it('names the units and disciplines the program\'s lists do not have yet', async () => {
-    const plan = planRateCard(await allSheets(), mapping(), { ...empty(), units: new Set(['m²', 'MAN-DAY'.toLowerCase()]), disciplines: new Set(['print']) });
+    const lists = { units: new Map([['m²', 'm²'], ['man-day', 'MAN-DAY'], ['ea', 'Ea']]), disciplines: new Map([['print', 'Print'], ['crew', 'Crew']]) };
+    const plan = planRateCard(await allSheets(), mapping(), { ...empty(), ...lists });
     expect(plan.newListValues).toEqual({ unit: ['each'], discipline: ['Labor'] });
     // With no lists to compare against, every value on a new item is new, each named once.
     expect(planRateCard(await allSheets(), mapping(), empty()).newListValues).toEqual({ unit: ['m²', 'each', 'man-day'], discipline: ['Print', 'Labor'] });
+
+    // A value picked from the list in the preview settles it: nothing is added and the items take the pick.
+    const picked = planRateCard(await allSheets(), { ...mapping(), listPicks: { unit: { each: 'ea' }, discipline: { labor: 'CREW' } } }, { ...empty(), ...lists });
+    expect(picked.newListValues).toEqual({ unit: [], discipline: [] });
+    expect(picked.pickedListValues).toEqual({ unit: [{ value: 'each', to: 'Ea' }], discipline: [{ value: 'Labor', to: 'Crew' }] });
+    expect(picked.newItems.some((i) => i.unit === 'each' || i.discipline === 'Labor')).toBe(false);
+    // Someone who may not maintain lists cannot load a value the list lacks: the load log says to pick one.
+    const refused = planRateCard(await allSheets(), mapping(), { ...empty(), ...lists, mayAddListValues: false });
+    expect(refused.log.filter((l) => l.level === 'error').map((l) => l.code)).toEqual(['each', 'Labor']);
   });
 
   it('loads a new item without a fallback margin when the mapping names an assumption that is not a live margin', async () => {
@@ -330,20 +340,23 @@ describe('import API', () => {
     const finance = await ctx.as('finance@example.com');
     const lists = async (list: string) => (await finance('GET', url(`/reference?list=${list}`))).json().map((r: any) => r.value);
     const card = { rows: [['Code', 'Item', 'Unit', 'Price'], ['RIG-001', 'Truss section', 'Linear metre', 40], ['RIG-002', 'Chain hoist', 'EACH', 90], ['RIG-003', 'Shackle', 'linear metre', 5]] as Row[] };
-    const imp = (await upload('finance@example.com', await workbook({ Rigging: card }), 'rigging.xlsx')).json();
+    const imp = (await upload('director@example.com', await workbook({ Rigging: card }), 'rigging.xlsx')).json();
     const m = rateCardMappingSchema.parse({
       agreement: 'Submitted',
       sheets: [{ file: 'rigging.xlsx', sheet: 'Rigging', headerRow: 1, columns: { code: 'A', description: 'B', unit: 'C' }, defaults: { discipline: 'Rigging' }, rates: [{ column: 'D' }] }],
     });
-    const p = (await finance('POST', url(`/imports/${imp.id}/preview`), m)).json();
+    const director = await ctx.as('director@example.com');
+    // Without the right to maintain lists, each new value must be picked from its list.
+    const asFinance = (await finance('POST', url(`/imports/${imp.id}/preview`), m)).json();
+    expect(asFinance.summary.errors).toBe(2);
+    const p = (await director('POST', url(`/imports/${imp.id}/preview`), m)).json();
     // "EACH" is the list's "each"; the two spellings of linear metre are one new value.
     expect(p.newListValues).toEqual({ unit: ['Linear metre'], discipline: ['Rigging'] });
     expect(await lists('unit')).not.toContain('Linear metre');
 
     // Adding one of them by hand in the meantime does not make the preview stale.
-    const director = await ctx.as('director@example.com');
     expect((await director('POST', url('/reference'), { list: 'discipline', value: 'rigging' })).statusCode).toBe(201);
-    expect((await finance('POST', url(`/imports/${imp.id}/commit`), { version: p.version })).statusCode).toBe(200);
+    expect((await director('POST', url(`/imports/${imp.id}/commit`), { version: p.version })).statusCode).toBe(200);
     expect((await lists('unit')).at(-1)).toBe('Linear metre');
     expect((await lists('discipline')).filter((v: string) => v.toLowerCase() === 'rigging')).toEqual(['rigging']);
   });
@@ -525,8 +538,8 @@ describe('upload templates', () => {
     rows.forEach((r, i) => r.forEach((v, j) => (ws.getCell(6 + i, j + 1).value = v)));
     return Buffer.from(await wb.xlsx.writeBuffer());
   }
-  async function upload(file: Buffer) {
-    return ctx.app.inject({ method: 'POST', url: url('/imports/rate-card?fileName=filled.xlsx'), headers: { 'content-type': XLSX }, payload: file, cookies: { rf_session: await ctx.cookie('finance@example.com') } });
+  async function upload(file: Buffer, as = 'finance@example.com') {
+    return ctx.app.inject({ method: 'POST', url: url('/imports/rate-card?fileName=filled.xlsx'), headers: { 'content-type': XLSX }, payload: file, cookies: { rf_session: await ctx.cookie(as) } });
   }
 
   it('builds labor templates from the program day types and refuses unknown models and other roles', async () => {
@@ -554,7 +567,14 @@ describe('upload templates', () => {
 
   it('goes straight to the preview when a filled-in template is uploaded', async () => {
     const blank = (await download('finance@example.com', 'rental')).rawPayload;
-    const res = await upload(await fill(blank, [['TPL-VAN', 'Cargo van', 'vehicle', 'Vehicles', 150, 700, 2000, 80, 80], ['TPL-LIFT', 'Forklift', 'each', 'Plant', null, 900, null, 'No Bid', null]]));
+    const filled = await fill(blank, [['TPL-VAN', 'Cargo van', 'vehicle', 'Vehicles', 150, 700, 2000, 80, 80], ['TPL-LIFT', 'Forklift', 'each', 'Plant', null, 900, null, 'No Bid', null]]);
+    // Someone who may not maintain the lists is asked to pick a unit and a discipline the lists have.
+    const held = (await upload(filled)).json();
+    expect(held.canAddListValues).toBe(false);
+    expect(held.listChoices.unit.length).toBeGreaterThan(0);
+    expect(held.log.filter((l: any) => l.level === 'error').map((l: any) => l.message)).toEqual(expect.arrayContaining([expect.stringMatching(/^vehicle is not in the Units list\. Pick a unit/), expect.stringMatching(/^Plant is not in the Disciplines list/)]));
+    // The director may, so the same file loads and adds them.
+    const res = await upload(filled, 'director@example.com');
     expect(res.statusCode).toBe(201);
     const d = res.json();
     expect(d.status).toBe('previewed');
@@ -565,7 +585,8 @@ describe('upload templates', () => {
       expect.objectContaining({ code: 'TPL-LIFT', rate: 0, rental: { periods: [{ name: 'Week', days: 7, price: 900 }] } }),
     ]);
     expect(d.log.some((l: any) => l.type === 'no_bid' && l.code === 'TPL-LIFT')).toBe(true);
-    const commit = await (await ctx.as('finance@example.com'))('POST', url(`/imports/${d.id}/commit`), { version: d.version });
+    expect(d.canAddListValues).toBe(true);
+    const commit = await (await ctx.as('director@example.com'))('POST', url(`/imports/${d.id}/commit`), { version: d.version });
     expect(commit.statusCode).toBe(200);
   });
 

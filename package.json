@@ -9,6 +9,8 @@
     "db:migrate": "pnpm --filter @rolling-forecast/api db:migrate",
     "db:seed": "pnpm --filter @rolling-forecast/api db:seed",
     "db:reset": "pnpm --filter @rolling-forecast/api db:reset",
+    "db:check": "pnpm --filter @rolling-forecast/api db:check",
+    "db:dictionary": "pnpm --filter @rolling-forecast/api db:dictionary",
     "setup": "pnpm db:up && pnpm db:migrate && pnpm db:seed",
     "dev": "pnpm db:migrate && pnpm --parallel --filter @rolling-forecast/api --filter @rolling-forecast/web dev",
     "build": "pnpm --filter @rolling-forecast/web build",

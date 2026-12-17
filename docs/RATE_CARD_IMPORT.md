@@ -13,11 +13,17 @@ Lists sheet with the program's units and disciplines for the dropdowns.
 The dropdowns offer the program's Units and Disciplines lists in their own order, without retired
 values, followed by any other unit or discipline its catalog items already use.
 
-**New units and disciplines.** When a file (template or mapped) creates an item whose unit or
-discipline is not in the program's Units or Disciplines list, the preview names it under **New list
-values**. Committing adds those names to the end of the lists, in the same recorded change. Names
-are matched ignoring capitals and end spaces, and a retired value counts as being in the list. If a
-name is a misspelling, fix the file and upload it again before committing.
+**Units and disciplines not in the lists.** A new item's unit and discipline, from the file or from
+the mapping's defaults and rules (a saved layout included), are matched to the program's Units and
+Disciplines lists ignoring capitals and end spaces; a retired value counts as being in the list. A
+value the list lacks is shown in the preview under **Units and disciplines not in the lists**, each
+with a picker:
+
+- pick the list value it means (a misspelling, or a value renamed since the layout was saved): the
+  new items take that value, and the pick is kept in the mapping (`listPicks`);
+- or leave it to be **added to the list** on commit, at the end of the list, in the same recorded
+  change. Adding needs the right to maintain the lists (`reference.manage`). For anyone else the load
+  log has an error for each value until it is picked, so the import cannot be committed.
 
 | Template | Headings |
 |---|---|
@@ -53,7 +59,7 @@ Needs `catalog.manage`. A card with any client sheet also needs `client_rates.ma
 
 ## What a commit writes
 
-- **New items** for codes not in the catalog, with the mapping's defaults (discipline, unit, side, estimated cost margin), overridable by code-pattern rules and per price column. Codes are matched to the catalog ignoring capitals and end spaces. Unit and discipline are linked to the program's lists (a name the list lacks is added on commit). A new item with no description takes its code as the description. A code that belongs to a mix is refused.
+- **New items** for codes not in the catalog, with the mapping's defaults (discipline, unit, side, estimated cost margin), overridable by code-pattern rules and per price column. Codes are matched to the catalog ignoring capitals and end spaces. Unit and discipline are linked to the program's lists (a name the list lacks is picked in the preview, or added on commit by someone who may maintain the lists). A new item with no description takes its code as the description. A code that belongs to a mix is refused.
 - **New suppliers** for supplier names the program lacks, each audited. Names are matched ignoring capitals and end spaces. A sheet for a retired supplier is an error: restore the supplier first.
 - **Client rates**: an item with no Active rate gets an Active version with the mapping's agreement status (e.g. Submitted). A different price for an item that has one becomes a **Proposed** version, so nothing changes in the forecast until it is adopted. Equal prices are left alone.
 - **Supplier rates** (supplier sheets): a new row per changed price; the supplier's previous live quote for that item is marked Expired, so a supplier never has two live quotes for one item.

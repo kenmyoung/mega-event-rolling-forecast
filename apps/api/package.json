@@ -10,6 +10,8 @@
     "db:migrate": "tsx src/db/migrate.ts",
     "db:seed": "tsx src/db/seed.ts",
     "db:reset": "tsx src/db/reset.ts",
+    "db:check": "tsx src/db/check.ts",
+    "db:dictionary": "tsx src/db/dictionary.ts write",
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
     "db:backup": "tsx src/db/backup.ts backup",

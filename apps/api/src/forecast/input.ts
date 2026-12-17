@@ -12,6 +12,7 @@ import { readDayRates } from '../rates/day-rates.js';
 import { readCommitmentData } from './commitments-data.js';
 import { readForecastData } from './lines-data.js';
 import { readRiskData } from './risks-data.js';
+import { namesToday, type LineLinks } from './snapshot-links.js';
 import { readTeamData } from './team-data.js';
 
 export async function loadProgramInput(db: Db, programId: string, set: AssumptionSet): Promise<ProgramInput> {
@@ -26,8 +27,15 @@ export async function loadProgramInput(db: Db, programId: string, set: Assumptio
     readTeamData(db, programId),
     readDayRates(db, programId),
     // The latest snapshot is the base for the cockpit's gross-profit bridge (RPT-06).
-    db.select({ result: snapshots.result }).from(snapshots).where(eq(snapshots.programId, programId)).orderBy(desc(snapshots.takenAt)).limit(1),
+    db.select({ result: snapshots.result, links: snapshots.links }).from(snapshots).where(eq(snapshots.programId, programId)).orderBy(desc(snapshots.takenAt)).limit(1),
   ]);
+  // A snapshot that keeps links bridges each workstream under the name it has today, so a rename is no movement.
+  const priorLinks = (prior?.links ?? null) as LineLinks | null;
+  const today = priorLinks ? (await namesToday(db, programId)).workstream : null;
+  const workstreamNow = (lineId: string, stored: string) => {
+    const id = priorLinks?.[lineId]?.workstreamId;
+    return (id && today?.get(id)?.name) || stored;
+  };
   return {
     settings: {
       name: p.name,
@@ -49,7 +57,7 @@ export async function loadProgramInput(db: Db, programId: string, set: Assumptio
     ...(team.positions.length ? { team } : {}),
     ...(prior
       ? { priorSnapshot: { lines: (prior.result as { lines: { id: string; workstream: string; revenueEac: number; costEac: number; expense?: boolean; oneTimeCost?: number }[] }).lines.map((l) => ({
-          lineId: l.id, workstream: l.workstream, revenueEac: l.revenueEac, costEac: l.costEac,
+          lineId: l.id, workstream: workstreamNow(l.id, l.workstream), revenueEac: l.revenueEac, costEac: l.costEac,
           ...(l.expense ? { expense: true } : {}), ...(l.oneTimeCost ? { oneTimeCost: l.oneTimeCost } : {}),
         })) } }
       : {}),

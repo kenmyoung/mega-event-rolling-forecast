@@ -82,7 +82,8 @@ describe('fields that hold a tier', () => {
     await expect(ctx.client.query(`update forecast_lines set tier = 'Design estimate' where id = $1`, [line.id])).rejects.toThrow(/forecast_lines_tier_listed/);
     await expect(ctx.client.query(`update forecast_lines set tier = 'Actual' where id = $1`, [line.id])).rejects.toThrow(/forecast_lines_tier_listed/);
     await expect(ctx.client.query(`update forecast_lines set revision = 'draft' where id = $1 and tier <> 'Approved'`, [line.id])).rejects.toThrow(/forecast_lines_revision_listed/);
-    await expect(ctx.client.query(`update quantity_rows set tier = 'Design estimate' where id = $1`, [ok.json().id])).rejects.toThrow(/quantity_rows_tier_listed/);
+    // A row is at its line's tier: it has none of its own.
+    await expect(ctx.client.query(`update quantity_rows set tier = 'Design estimate' where id = $1`, [ok.json().id])).rejects.toThrow(/column "tier"/);
     await expect(ctx.client.query(`update client_rates set agreement = 'Proposed'`)).rejects.toThrow(/client_rates_agreement_listed/);
     await expect(ctx.client.query(`insert into expense_rows (program_id, line_id, description, quantity, basis) values ($1, $2, 'x', 1, 'Fallback')`, [ctx.programId, line.id])).rejects.toThrow(/expense_rows_basis_listed/);
     // A workstream's team holds the tier its positions are at.

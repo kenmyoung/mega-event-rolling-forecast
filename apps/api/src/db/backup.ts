@@ -154,6 +154,16 @@ async function main() {
       const { safety } = await restore(config.databaseUrl, arg!);
       console.log(`Restored ${basename(arg!)}. The state before the restore is saved as ${basename(safety)}.`);
       console.log('Start the app with pnpm dev; it brings an older backup up to date automatically.');
+      // List anything the restored database cannot check itself. A backup from before the latest update is checked again once pnpm dev brings it up to date.
+      const [{ createDb }, { describeReport, integrityCheck }] = await Promise.all([import('./client.js'), import('./integrity.js')]);
+      const { db, close } = createDb(config.databaseUrl);
+      try {
+        for (const line of describeReport(await integrityCheck(db))) console.log(line);
+      } catch {
+        console.log('The integrity check runs once pnpm dev has brought the database up to date.');
+      } finally {
+        await close();
+      }
     } else {
       console.log('Usage: pnpm backup [label] | pnpm restore [file]');
     }

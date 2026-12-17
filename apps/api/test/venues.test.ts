@@ -226,7 +226,7 @@ describe('venue windows and the rows placed on them', () => {
     expect((await windowsOf('HST')).find((w) => w.label === 'Install court two')!.rows).toBe(1);
     // Only a labor row is placed on a window.
     await expect(
-      ctx.client.query(`insert into quantity_rows (program_id, line_id, legacy_code, tier, quantity, window_id) values ($1, $2, 'PRN-001', 'Estimate', 1, $3)`, [ctx.programId, line.id, byName('Install court two').id]),
+      ctx.client.query(`insert into quantity_rows (program_id, line_id, legacy_code, quantity, window_id) values ($1, $2, 'PRN-001', 1, $3)`, [ctx.programId, line.id, byName('Install court two').id]),
     ).rejects.toThrow(/quantity_rows_labor_window/);
   });
 

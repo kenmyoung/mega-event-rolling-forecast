@@ -47,11 +47,11 @@ The first field listed for each kind is the record's number. The import uses it 
 |---|---|
 | purchase_orders | **poNumber**, **line** (forecast line code), **amount**, supplier (a supplier's name; needed on a new order), description (at most 120 characters), status (Open, Closed, Cancelled; default Open), sellValueCovered (shown as Revenue covered), issuedOn, note |
 | supplier_invoices | **invoiceNumber**, **poNumber** (must exist), **amount**, invoicedOn, note |
-| client_commitments | **reference** (the invoice number), **line** (a Rate card or Fixed line), **amount**, date, note. These are client invoices: the only client record, shown as Client invoices. There is no type; a `type` column or default in a layout saved earlier is ignored |
+| client_commitments | **reference** (the invoice number), line (a Rate card or Fixed line) or workstream (a workstream with a team on the team plan), one of the two on each row, **amount**, date, note. These are client invoices: the only client record, shown as Client invoices. There is no type; a `type` column or default in a layout saved earlier is ignored |
 
 ## Rules
 
-- **Matching.** Each row is matched by its number, ignoring capitals and end spaces; a record keeps the spelling it has. A supplier invoice is matched by its invoice number within its PO.
+- **Matching.** Each row is matched by its number, ignoring capitals and end spaces; a record keeps the spelling it has. A supplier invoice is matched by its invoice number within its PO. Line codes are matched the same way, and a workstream by its name ignoring capitals.
   - A new number creates a record.
   - An existing number with different values updates the record. Only the fields the mapping supplies are changed, so a note added by hand stays.
   - Identical rows are counted as unchanged.
@@ -87,10 +87,12 @@ The same flow loads two more kinds, with their own permissions:
   line must already exist and be an expense line.
 - **`one_time_costs`**: people's one-time team costs. Needs `team.staff` and `pay.view`
   (Program Director, Finance lead, HR). Fields: `person` (their name on the team plan),
-  `rule` (the one-time cost's name), `override` (the person's own amount; blank = the
-  rule's), `actual` (the amount paid), `actualMonth` (`YYYY-MM`) and `note`. A row is
-  matched by person and rule. Two people with the same name can't be told apart, so
-  such a row is refused until one is renamed.
+  `position` (their position's code, such as P-004; needed only when the name is on more
+  than one position, as after a Move), `rule` (the one-time cost's name), `override` (the
+  person's own amount; blank = the rule's), `actual` (the amount paid), `actualMonth`
+  (`YYYY-MM`) and `note`. A row is matched by person, position and rule. Two people with
+  the same name on the same position can't be told apart, so such a row is refused until
+  one is renamed.
 
 Months can be written `2030-04`, or as a date or Excel date cell in that month.
 

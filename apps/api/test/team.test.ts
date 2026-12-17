@@ -446,7 +446,7 @@ describe('one-time team costs', () => {
     expect(preview.log.map((l: any) => l.message).join('\n')).toMatch(/no one called Nobody[\s\S]*no one-time cost called Visas/);
     const ok = await upload(csv.split('\n').slice(0, 2).join('\n'));
     const p2 = (await hr('POST', url(`/imports/${ok.json().id}/preview`), mapping)).json();
-    expect(p2.records[0]).toMatchObject({ key: 'Person P|IT equipment', action: 'create' });
+    expect(p2.records[0]).toMatchObject({ key: expect.stringMatching(/^Person P\|P-\d{3}\|IT equipment$/), action: 'create' });
     expect((await hr('POST', url(`/imports/${ok.json().id}/commit`), { version: p2.version })).json()).toMatchObject({ status: 'committed' });
     const director = await ctx.as('director@example.com');
     const p = find((await director('GET', url('/team'))).json());

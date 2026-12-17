@@ -23,6 +23,7 @@ import { audit, businessFields } from '../audit.js';
 import { principalFor, requireUser } from '../auth.js';
 import type { Db } from '../db/client.js';
 import { programMembers, programs, roleRights, roles, users } from '../db/schema.js';
+import { integrityCheck } from '../db/integrity.js';
 import { conflict, forbidden, notFound } from '../http.js';
 import { copyAssumptions } from '../assumptions.js';
 import { copyDaySettings, seedShifts } from '../rates/day-rates.js';
@@ -72,6 +73,13 @@ const roleAudit = (r: { name: string; venueAccess: string; rights: readonly stri
 const versionSchema = z.object({ version: z.number().int() });
 
 export function programRoutes(app: FastifyInstance, db: Db) {
+  /** The integrity check (pnpm db:check), for the notice system admins see on the programs page while it finds anything. */
+  app.get('/admin/integrity', async (req) => {
+    const user = requireUser(req);
+    if (!user.isSystemAdmin) throw forbidden('Only a system admin can run the integrity check');
+    return integrityCheck(db);
+  });
+
   // Programs the user belongs to (all of them for a system admin).
   app.get('/programs', async (req) => {
     const user = requireUser(req);

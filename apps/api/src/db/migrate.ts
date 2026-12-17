@@ -5,6 +5,7 @@ import { migrate } from 'drizzle-orm/node-postgres/migrator';
 import { config } from '../config.js';
 import { backup } from './backup.js';
 import { createDb, type Db } from './client.js';
+import { describeReport, integrityCheck } from './integrity.js';
 
 // Brings the database up to date. Safe to run every time: applied migrations
 // are skipped. pnpm dev runs it before starting. When there are new
@@ -36,6 +37,14 @@ try {
   }
   await migrate(db as any, { migrationsFolder: folder });
   console.log('Database is up to date.');
+  // After an update, list anything the database cannot check itself. It never stops the update.
+  if (pending !== 0) {
+    try {
+      for (const line of describeReport(await integrityCheck(db))) console.log(line);
+    } catch (e) {
+      console.error(`Couldn't run the integrity check. ${e instanceof Error ? e.message : e}`);
+    }
+  }
 } catch (err) {
   const code = (err as { code?: string; cause?: { code?: string } }).code ?? (err as { cause?: { code?: string } }).cause?.code;
   if (code === 'ECONNREFUSED' || code === 'ENOTFOUND') {
