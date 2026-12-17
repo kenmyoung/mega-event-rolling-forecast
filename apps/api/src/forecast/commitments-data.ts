@@ -23,8 +23,9 @@ export async function readCommitmentData(db: Db, programId: string) {
   for (const i of invoices) invoiced.set(i.purchaseOrderId, (invoiced.get(i.purchaseOrderId) ?? 0) + Number(i.amount));
   const data = {
     commitments: commitments
-      .filter((c) => lineCode.has(c.lineId))
-      .map((c): ClientCommitment => ({ id: c.reference, lineId: lineCode.get(c.lineId)!, type: c.type as ClientCommitment['type'], amount: Number(c.amount) })),
+      // An invoice on a workstream's team reaches the engine with the team plan.
+      .filter((c) => c.lineId && lineCode.has(c.lineId))
+      .map((c): ClientCommitment => ({ id: c.reference, lineId: lineCode.get(c.lineId!)!, type: c.type as ClientCommitment['type'], amount: Number(c.amount) })),
     purchaseOrders: pos
       .filter((p) => lineCode.has(p.lineId))
       .map((p): PurchaseOrder => ({

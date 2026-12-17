@@ -135,16 +135,11 @@ const n = sql<number>`count(*)::int`;
 /**
  * What uses each item: its rates and quotes, the recipes and mixes it is in,
  * its variants, the quantity rows that link to it, the team positions that
- * name its code and the supplier assignments made for it.
+ * have it as their charge-out role and the supplier assignments made for it.
  */
 export async function itemUsage(db: Db, programId: string, itemIds?: string[]): Promise<Map<string, Usage>> {
   const out = new Counts();
   if (itemIds && !itemIds.length) return out.byId;
-  const items = await db
-    .select({ id: catalogItems.id, code: catalogItems.code })
-    .from(catalogItems)
-    .where(and(eq(catalogItems.programId, programId), isNull(catalogItems.deletedAt), itemIds ? inArray(catalogItems.id, itemIds) : undefined));
-  const idOf = new Map(items.map((i) => [i.code, i.id]));
   const only = (col: AnyPgColumn) => (itemIds ? inArray(col, itemIds) : undefined);
   const [rates, quotes, asClient, asComponent, inMixes, variants, rows, positions, assigned] = await Promise.all([
     db.select({ id: clientRates.itemId, n }).from(clientRates).where(and(eq(clientRates.programId, programId), isNull(clientRates.deletedAt), inArray(clientRates.lifecycle, ['Active', 'Proposed']), only(clientRates.itemId))).groupBy(clientRates.itemId),
@@ -159,8 +154,7 @@ export async function itemUsage(db: Db, programId: string, itemIds?: string[]): 
       .groupBy(mixComponents.itemId),
     db.select({ id: catalogItems.parentId, n }).from(catalogItems).where(and(eq(catalogItems.programId, programId), isNull(catalogItems.deletedAt), only(catalogItems.parentId))).groupBy(catalogItems.parentId),
     db.select({ id: quantityRows.itemId, n }).from(quantityRows).where(and(eq(quantityRows.programId, programId), isNull(quantityRows.deletedAt), only(quantityRows.itemId))).groupBy(quantityRows.itemId),
-    // Team positions name the item by its code until they link to it.
-    db.select({ code: teamPositions.roleCode, n }).from(teamPositions).where(and(eq(teamPositions.programId, programId), isNull(teamPositions.deletedAt))).groupBy(teamPositions.roleCode),
+    db.select({ id: teamPositions.roleItemId, n }).from(teamPositions).where(and(eq(teamPositions.programId, programId), isNull(teamPositions.deletedAt), only(teamPositions.roleItemId))).groupBy(teamPositions.roleItemId),
     db.select({ id: supplierAssignments.itemId, n }).from(supplierAssignments).where(and(eq(supplierAssignments.programId, programId), isNull(supplierAssignments.deletedAt), only(supplierAssignments.itemId))).groupBy(supplierAssignments.itemId),
   ]);
   for (const r of rates) out.add(r.id, CLIENT_RATES, r.n);
@@ -169,7 +163,7 @@ export async function itemUsage(db: Db, programId: string, itemIds?: string[]): 
   for (const r of inMixes) out.add(r.id, MIXES, r.n);
   for (const r of variants) out.add(r.id, VARIANTS, r.n);
   for (const r of rows) out.add(r.id, ROWS, r.n);
-  for (const r of positions) out.add(idOf.get(r.code ?? ''), POSITIONS, r.n);
+  for (const r of positions) out.add(r.id, POSITIONS, r.n);
   for (const r of assigned) out.add(r.id, ASSIGNMENTS, r.n);
   return out.byId;
 }

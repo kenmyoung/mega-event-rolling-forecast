@@ -7,7 +7,9 @@ import { auditEvents } from './db/schema.js';
 export type AuditAction =
   | 'create' | 'update' | 'delete' | 'add_member' | 'remove_member' | 'plan_submit' | 'plan_sign_off' | 'plan_reopen'
   // A line's own steps along the tiers.
-  | 'line_ready' | 'line_unready' | 'line_submit' | 'line_approve' | 'line_revise';
+  | 'line_ready' | 'line_unready' | 'line_submit' | 'line_approve' | 'line_revise'
+  // A workstream team's steps, and a person moved to another position.
+  | 'team_ready' | 'team_unready' | 'team_submit' | 'team_approve' | 'team_revise' | 'person_move';
 
 export async function audit(
   tx: Db,

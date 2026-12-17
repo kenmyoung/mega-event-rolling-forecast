@@ -1,25 +1,30 @@
 // The program team plan: positions with a weekly headcount, costed from pay
 // and charged at client day rates. Individual pay shows only with pay.view;
 // changes need team.manage. A staffing sheet laid out as a weekly grid can
-// be imported.
+// be imported. A position picks its workstream from the Workstreams list and
+// its charge-out role from the catalog's Labor items; its code is given by the
+// app. Each workstream's team has one tier, moved by its steps.
 
 import { EMPLOYMENT_TYPES } from '@rolling-forecast/domain';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from '@tanstack/react-router';
 import { Fragment, useId, useMemo, useState, type ReactNode } from 'react';
 import { AssumptionSelect } from '../components/AssumptionSelect';
-import { api, upload, type AssumptionRow, type CatalogItem, type TeamActual, type TeamPlan, type TeamPosition, type TeamSheet, type TeamStaffing } from '../api';
+import { api, upload, type AssumptionRow, type CatalogItem, type SheetWorkstream, type TeamActual, type TeamPlan, type TeamPosition, type TeamSheet, type TeamStaffing } from '../api';
+import { TierChip } from '../components/Maturity';
+import { TeamMaturity } from '../components/TeamMaturity';
+import { listChoices } from '../lines-view';
 import { DeleteWithReason } from '../components/LineEditing';
 import { UnsavedNote, UnsavedScope, useDiscardGuard, useLeaveWithoutAsking, useUnsavedChanges } from '../components/Unsaved';
 import { PreviewToggle, useProgram } from '../components/Shell';
 import { ErrorBox, Kpi, Skeletons } from '../components/ui';
 import { date, money, month, number, pct, rateStatusLabel } from '../format';
-import { FORECAST_KEYS, useCatalog } from '../queries';
+import { FORECAST_KEYS, useCatalog, useReference } from '../queries';
 import { pickable } from '../rate-cards-view';
 import { teamRoute, type TeamTab } from '../router';
 import { OneTimeCosts } from './TeamOneTime';
 import { PeoplePanel, SeatChip, Staffing } from './TeamPeople';
-import { averageHeadcount, chargeRule, editingWeeks, fillWeeks, matchRole, monthSpan, nextCodes, tidyCase, weeksByMonth } from '../team-plan-view';
+import { averageHeadcount, chargeRule, chargeRoles, editingWeeks, fillWeeks, matchRole, monthSpan, tidyCase, weeksByMonth } from '../team-plan-view';
 
 const KEYS = ['team', 'team-staffing', 'team-actuals', ...FORECAST_KEYS, 'snapshots'];
 
@@ -134,6 +139,7 @@ export function TeamPlanPage() {
 // ------------------------------------------------------------------- plan
 
 function Plan({ team }: { team: TeamPlan }) {
+  const { programId } = useProgram();
   const m = (v: number) => money(v, team.currency);
   const [area, setArea] = useState('');
   const [adding, setAdding] = useState(false);
@@ -192,6 +198,8 @@ function Plan({ team }: { team: TeamPlan }) {
 
       {team.canManage && <Settings team={team} />}
 
+      <TeamMaturity team={team} programId={programId} />
+
       <section className="card" aria-label="Positions">
         <div className="toolbar">
           <div className="form-field" style={{ flex: '0 1 260px' }}>
@@ -240,7 +248,7 @@ function Plan({ team }: { team: TeamPlan }) {
                     <Fragment key={g}>
                       <tr className="group-row">
                         <th className="pin" scope="rowgroup">
-                          {g} <span className="hint">{a.positions} positions</span>
+                          {g} <TierChip line={a} /> <span className="hint">{a.positions} {a.positions === 1 ? 'position' : 'positions'}</span>
                         </th>
                         {team.canSeePeople && <td />}
                         <td className="nowrap">{number(a.days)} days</td>
@@ -266,6 +274,16 @@ function Plan({ team }: { team: TeamPlan }) {
                                   <div className="position-tags">
                                     <span className={`chip ${p.chargedShare <= 0 ? 'risk' : p.chargedShare < 1 || p.unchargedWindows.length ? 'amber' : 'blue'}`}>{chargeRule(p)}</span>
                                     {p.employment === 'Contractor' && <span className="chip">Contractor</span>}
+                                    {p.pending && (
+                                      <span className="chip amber" title="Added in the open revision: it costs money and earns nothing until the client approves">
+                                        New in revision
+                                      </span>
+                                    )}
+                                    {!p.roleInCatalog && (
+                                      <span className="chip risk" title="A charge-out role code from before roles were picked from the catalog. It earns nothing until a role is picked.">
+                                        {p.roleCode} not in catalog
+                                      </span>
+                                    )}
                                     {p.check !== 'OK' && (
                                       <span className="chip risk wrap alert" role="status">
                                         <span aria-hidden="true">⚠</span> {p.check}
@@ -436,12 +454,13 @@ function PositionDetail({ team, p, onClose }: { team: TeamPlan; p: TeamPosition;
       />
     );
   const months = Object.keys(p.months).sort();
+  const locked = team.areas.find((a) => a.workstreamId === p.workstreamId)?.locked ?? null;
   return (
     <>
     {team.canSeePeople && (
       <PeoplePanel
         p={p}
-        access={{ currency: team.currency, asOfDate: team.asOfDate, canStaff: team.canStaff, canManage: team.canManage, canSeePay: team.canSeePay }}
+        access={{ currency: team.currency, asOfDate: team.asOfDate, canStaff: team.canStaff, canManage: team.canManage, canSeePay: team.canSeePay, positions: team.positions }}
       />
     )}
     <div className="item-detail">
@@ -489,7 +508,13 @@ function PositionDetail({ team, p, onClose }: { team: TeamPlan; p: TeamPosition;
           <dt>Employment</dt>
           <dd>{p.employment}</dd>
           <dt>Charge-out role</dt>
-          <dd>{p.roleCode ? `${p.roleCode} at ${m(p.clientRate)} a day (${rateStatusLabel(p.clientStatus)})` : 'None'}</dd>
+          <dd>
+            {!p.roleInCatalog
+              ? `${p.roleCode}: not in the catalog, so it earns nothing. Pick a charge-out role.`
+              : p.roleCode
+                ? `${p.roleCode} at ${m(p.clientRate)} a day (${rateStatusLabel(p.clientStatus)})`
+                : 'None'}
+          </dd>
           <dt>Charging</dt>
           <dd>
             {chargeRule(p)}
@@ -500,7 +525,9 @@ function PositionDetail({ team, p, onClose }: { team: TeamPlan; p: TeamPosition;
             ))}
           </dd>
           <dt>Tier</dt>
-          <dd>{p.tier}</dd>
+          <dd>
+            {p.tier} <span className="hint">(the {p.area} team’s; open seats one step less firm)</span>
+          </dd>
           {team.canSeePay && (
             <>
               <dt>Budget pay</dt>
@@ -551,9 +578,10 @@ function PositionDetail({ team, p, onClose }: { team: TeamPlan; p: TeamPosition;
             <button type="button" className="btn small" onClick={() => setMode('edit')}>
               Edit position
             </button>
-            <button type="button" className="btn small" onClick={() => setMode('remove')}>
+            <button type="button" className="btn small" onClick={() => setMode('remove')} disabled={!!locked} title={locked ?? undefined}>
               Remove
             </button>
+            {locked && <span className="hint">{locked}</span>}
           </div>
         )}
       </div>
@@ -570,20 +598,13 @@ function PositionForm({ team, p, onDone }: { team: TeamPlan; p?: TeamPosition; o
     queryKey: ['assumptions', programId],
     queryFn: () => api<AssumptionRow[]>(`/programs/${programId}/assumptions`),
   });
-  const tiers = program?.bands.quantity.map((b) => b.tier) ?? [];
+  const reference = useReference(programId);
   const firstWeek = Object.keys(team.positions[0]?.weeks ?? {}).sort()[0] ?? mondayOnOrAfter(new Date().toISOString().slice(0, 10));
   const [f, setF] = useState({
-    code:
-      p?.code ??
-      nextCodes(
-        team.positions.map((x) => x.code),
-        1,
-      )[0]!,
-    area: p?.area ?? '',
+    workstreamId: p?.workstreamId ?? '',
     title: p?.title ?? '',
     employment: p?.employment ?? 'Employee',
-    roleCode: p?.roleCode ?? '',
-    tier: p?.tier ?? tiers[0] ?? '',
+    roleItemId: p?.roleItemId ?? '',
     annualSalary: p?.annualSalary ? String(p.annualSalary) : '',
     dayCost: p?.dayCost ? String(p.dayCost) : '',
     benefitsAssumptionKey: p?.benefitsAssumptionKey ?? '',
@@ -601,11 +622,10 @@ function PositionForm({ team, p, onDone }: { team: TeamPlan; p?: TeamPosition; o
   const save = useMutation({
     mutationFn: () => {
       const body = {
-        area: f.area.trim(),
+        workstreamId: f.workstreamId,
         title: f.title.trim(),
         employment: f.employment,
-        roleCode: f.roleCode,
-        tier: f.tier,
+        roleItemId: f.roleItemId || null,
         benefitsAssumptionKey: f.benefitsAssumptionKey,
         bonusAssumptionKey: f.bonusAssumptionKey,
         bonusMonth: f.bonusMonth || null,
@@ -618,11 +638,12 @@ function PositionForm({ team, p, onDone }: { team: TeamPlan; p?: TeamPosition; o
       return p
         ? api(`/programs/${programId}/team/positions/${p.id}`, {
             method: 'PATCH',
-            body: { ...body, code: f.code.trim(), version: p.version },
+            // A locked team takes back what the client approved unchanged; only a change to it is refused.
+            body: { ...body, version: p.version },
           })
         : api(`/programs/${programId}/team/positions`, {
             method: 'POST',
-            body: { ...body, code: f.code.trim() },
+            body,
           });
     },
     onSuccess: async () => {
@@ -631,10 +652,13 @@ function PositionForm({ team, p, onDone }: { team: TeamPlan; p?: TeamPosition; o
     },
   });
   const set = (k: keyof typeof f) => (e: { target: { value: string } }) => setF({ ...f, [k]: e.target.value });
-  const valid = f.code.trim() && f.area.trim() && f.title.trim() && f.tier && share !== null && share >= 0 && share <= 100 && salary !== null && dayCost !== null;
+  const valid = f.workstreamId && f.title.trim() && share !== null && share >= 0 && share <= 100 && salary !== null && dayCost !== null;
   const rates = assumptions.data ?? [];
-  const areas = [...new Set(team.positions.map((x) => x.area))];
-  const roles = pickable(catalog.data, p?.roleCode ?? '').filter((c: CatalogItem) => c.side !== 'Cost');
+  const roles = chargeRoles(catalog.data, p?.roleItemId);
+  const area = team.areas.find((a) => a.workstreamId === (p?.workstreamId ?? f.workstreamId));
+  // While its team is approved with no revision open, what the client approved is shown and not changed here.
+  const locked = p ? (team.areas.find((a) => a.workstreamId === p.workstreamId)?.locked ?? null) : null;
+  const held = p ? !!team.areas.find((a) => a.workstreamId === p.workstreamId)?.held : false;
 
   return (
     <form
@@ -645,55 +669,58 @@ function PositionForm({ team, p, onDone }: { team: TeamPlan; p?: TeamPosition; o
         if (valid) save.mutate();
       }}
     >
+      {locked && (
+        <div className="callout" role="status">
+          {locked} Headcount, charge-out role, charged share and uncharged dates are locked; title, pay and assumptions can still change.
+        </div>
+      )}
       <div className="form-grid">
-        <F label="Code">{(id) => <input id={id} value={f.code} onChange={set('code')} required maxLength={64} />}</F>
+        {p && (
+          <F label="Code" hint="Given by the app">
+            {(id) => <input id={id} value={p.code} readOnly className="mono" />}
+          </F>
+        )}
         <F label="Position" wide>
           {(id) => <input id={id} value={f.title} onChange={set('title')} required maxLength={200} />}
         </F>
-        <F label="Workstream">
+        <F label="Workstream" hint={held ? 'Its team is with the client or approved, so the position stays in it' : area && !p ? `Team at ${area.tier}` : 'From the Workstreams list'}>
           {(id) => (
-            <>
-              <input id={id} list={`${id}-areas`} value={f.area} onChange={set('area')} required maxLength={120} />
-              <datalist id={`${id}-areas`}>
-                {areas.map((a) => (
-                  <option key={a} value={a} />
-                ))}
-              </datalist>
-            </>
+            <select id={id} value={f.workstreamId} onChange={set('workstreamId')} required disabled={held}>
+              <option value="" disabled>
+                Choose…
+              </option>
+              {listChoices(reference.data, 'workstream', p?.workstreamId).map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.text}
+                </option>
+              ))}
+            </select>
           )}
         </F>
-        <F label="Employment">
+        <F label="Employment" hint={p && p.people?.length ? 'Fixed while the position has people' : undefined}>
           {(id) => (
-            <select id={id} value={f.employment} onChange={set('employment')}>
+            <select id={id} value={f.employment} onChange={set('employment')} disabled={!!p?.people?.length}>
               {EMPLOYMENT_TYPES.map((t) => (
                 <option key={t}>{t}</option>
               ))}
             </select>
           )}
         </F>
-        <F label="Tier">
+        <F label="Charge-out role" wide hint={p && !p.roleInCatalog ? `Was ${p.roleCode}, which is not in the catalog. Pick the role it should be.` : 'A catalog item priced as Labor. Its client rate is the day rate charged'}>
           {(id) => (
-            <select id={id} value={f.tier} onChange={set('tier')}>
-              {tiers.map((t) => (
-                <option key={t}>{t}</option>
-              ))}
-            </select>
-          )}
-        </F>
-        <F label="Charge-out role" wide hint="Its client rate is the day rate charged">
-          {(id) => (
-            <select id={id} value={f.roleCode} onChange={set('roleCode')}>
+            <select id={id} value={f.roleItemId} onChange={set('roleItemId')} disabled={!!locked}>
               <option value="">None</option>
               {roles.map((c) => (
-                <option key={c.code} value={c.code}>
+                <option key={c.id} value={c.id}>
                   {c.code} · {c.description} {c.clientRate ? `(${money(c.clientRate, team.currency, { compact: false })})` : '(no client rate)'}
+                  {c.retired ? ' (retired)' : ''}
                 </option>
               ))}
             </select>
           )}
         </F>
         <F label="Charged share (%)" hint="0 = not charged">
-          {(id) => <input id={id} inputMode="decimal" value={f.chargedShare} onChange={set('chargedShare')} aria-invalid={share === null || share < 0 || share > 100} />}
+          {(id) => <input id={id} inputMode="decimal" value={f.chargedShare} onChange={set('chargedShare')} disabled={!!locked} aria-invalid={share === null || share < 0 || share > 100} />}
         </F>
         {team.canSeePay && f.employment === 'Employee' && (
           <F label={`Annual salary (${team.currency})`}>{(id) => <input id={id} inputMode="decimal" value={f.annualSalary} onChange={set('annualSalary')} aria-invalid={salary === null} />}</F>
@@ -718,8 +745,8 @@ function PositionForm({ team, p, onDone }: { team: TeamPlan; p?: TeamPosition; o
           {(id) => <input id={id} value={f.note} onChange={set('note')} maxLength={1000} />}
         </F>
       </div>
-      <Windows windows={windows} onChange={setWindows} />
-      <WeekEditor weeks={weeks} start={firstWeek} onChange={setWeeks} />
+      {!locked && <Windows windows={windows} onChange={setWindows} />}
+      {!locked && <WeekEditor weeks={weeks} start={firstWeek} onChange={setWeeks} />}
       {save.error && <ErrorBox error={save.error} />}
       <div className="action-bar" style={{ marginTop: 12 }}>
         <button type="submit" className="btn primary small" disabled={!valid || save.isPending}>
@@ -1046,31 +1073,38 @@ function Actuals() {
 
 interface Pick {
   include: boolean;
-  code: string;
+  /** The workstream as the sheet names it; matched to the list below the sheet picker. */
   area: string;
   title: string;
-  roleCode: string;
+  roleItemId: string;
 }
 
+/** A sheet workstream picked as a list value's id, or added to the list under its own name. */
+const ADD = 'add';
+const wsKey = (s: string) => s.trim().toLowerCase();
+
 function ImportSheet({ team, onDone }: { team: TeamPlan; onDone: () => void }) {
-  const { programId, program } = useProgram();
+  const { programId } = useProgram();
   const refresh = useRefresh();
   const catalog = useCatalog(programId);
-  const tiers = program?.bands.quantity.map((b) => b.tier) ?? [];
+  const reference = useReference(programId);
   const [file, setFile] = useState<File | null>(null);
   const [result, setResult] = useState<{
     fileName: string;
     sheets: TeamSheet[];
+    workstreams: SheetWorkstream[];
+    canAddWorkstreams: boolean;
   } | null>(null);
   const [sheet, setSheet] = useState(0);
   const [picks, setPicks] = useState<Pick[]>([]);
+  /** Sheet workstream (by key) → a Workstreams list id, ADD, or '' while unchosen. */
+  const [streams, setStreams] = useState<Record<string, string>>({});
   const [defaults, setDefaults] = useState({
-    tier: tiers[0] ?? '',
     employment: 'Employee',
     tidy: true,
   });
-  const ids = { f: useId(), s: useId(), t: useId(), e: useId() };
-  const roles = pickable(catalog.data).filter((c) => c.side !== 'Cost');
+  const ids = { f: useId(), s: useId(), e: useId() };
+  const roles = chargeRoles(catalog.data);
   // A sheet that has been read but not turned into positions is work in hand.
   useUnsavedChanges(!!result, { baseline: false });
   const leave = useLeaveWithoutAsking();
@@ -1078,28 +1112,26 @@ function ImportSheet({ team, onDone }: { team: TeamPlan; onDone: () => void }) {
   function choose(sheets: TeamSheet[], i: number, tidy = defaults.tidy) {
     const s = sheets[i];
     if (!s) return setPicks([]);
-    const codes = nextCodes(
-      team.positions.map((p) => p.code),
-      s.positions.length,
-    );
     setPicks(
-      s.positions.map((p, j) => {
+      s.positions.map((p) => {
         const title = tidy ? tidyCase(p.title) : p.title;
+        const code = matchRole(p.title, roles);
         return {
           include: !p.excluded,
-          code: codes[j]!,
-          area: tidy ? tidyCase(p.area) : p.area,
+          area: p.area,
           title,
-          roleCode: matchRole(p.title, roles),
+          roleItemId: roles.find((c) => c.code === code)?.id ?? '',
         };
       }),
     );
   }
 
   const read = useMutation({
-    mutationFn: () => upload<{ fileName: string; sheets: TeamSheet[] }>(`/programs/${programId}/team/import/preview?fileName=${encodeURIComponent(file!.name)}`, file!),
+    mutationFn: () => upload<NonNullable<typeof result>>(`/programs/${programId}/team/import/preview?fileName=${encodeURIComponent(file!.name)}`, file!),
     onSuccess: (r) => {
       setResult(r);
+      // Each workstream the sheet names starts at the list value it matches, ignoring capitals.
+      setStreams(Object.fromEntries(r.workstreams.map((w) => [wsKey(w.name), w.id ?? ''])));
       const first = Math.max(
         0,
         r.sheets.findIndex((s) => !s.problem),
@@ -1110,17 +1142,19 @@ function ImportSheet({ team, onDone }: { team: TeamPlan; onDone: () => void }) {
   });
   const s = result?.sheets[sheet];
   const chosen = s ? picks.map((p, i) => ({ p, src: s.positions[i]! })).filter((x) => x.p.include) : [];
+  const named = [...new Map(chosen.map(({ p }) => [wsKey(p.area), p.area.trim()])).values()].filter(Boolean);
+  const unmatched = named.filter((n) => !streams[wsKey(n)]);
+  const added = named.filter((n) => streams[wsKey(n)] === ADD);
+  const nameFor = (n: string) => (defaults.tidy ? tidyCase(n) : n).trim();
   const create = useMutation({
     mutationFn: () =>
       api<{ created: number }>(`/programs/${programId}/team/positions/bulk`, {
         method: 'POST',
         body: {
           positions: chosen.map(({ p, src }) => ({
-            code: p.code.trim(),
-            area: p.area.trim(),
+            ...(streams[wsKey(p.area)] === ADD ? { workstream: nameFor(p.area) } : { workstreamId: streams[wsKey(p.area)] }),
             title: p.title.trim(),
-            roleCode: p.roleCode,
-            tier: defaults.tier,
+            roleItemId: p.roleItemId || null,
             employment: defaults.employment,
             weeks: src.weeks,
             note: src.warning ? src.warning : '',
@@ -1137,8 +1171,8 @@ function ImportSheet({ team, onDone }: { team: TeamPlan; onDone: () => void }) {
   return (
     <section className="card" aria-label="Import a staffing sheet">
       <p className="hint" style={{ marginTop: 0 }}>
-        Upload a staffing sheet laid out as a weekly grid: one row per position, an area column, and one column per week headed by the week's first date. Totals rows are skipped. Pay is not on such
-        sheets, so add salaries after importing.
+        Upload a staffing sheet laid out as a weekly grid: one row per position, a workstream column, and one column per week headed by the week's first date. Totals rows are skipped. Pay is not on
+        such sheets, so add salaries after importing. New positions get the next codes, and join their workstream’s team at its tier.
       </p>
       <form
         className="toolbar"
@@ -1170,14 +1204,6 @@ function ImportSheet({ team, onDone }: { team: TeamPlan; onDone: () => void }) {
               </select>
             </div>
             <div className="form-field">
-              <label htmlFor={ids.t}>Tier for new positions</label>
-              <select id={ids.t} value={defaults.tier} onChange={(e) => setDefaults({ ...defaults, tier: e.target.value })}>
-                {tiers.map((t) => (
-                  <option key={t}>{t}</option>
-                ))}
-              </select>
-            </div>
-            <div className="form-field">
               <label htmlFor={ids.e}>Employment</label>
               <select id={ids.e} value={defaults.employment} onChange={(e) => setDefaults({ ...defaults, employment: e.target.value })}>
                 {EMPLOYMENT_TYPES.map((t) => (
@@ -1195,13 +1221,48 @@ function ImportSheet({ team, onDone }: { team: TeamPlan; onDone: () => void }) {
               {s.weekColumns} weeks, {date(s.firstWeek!)} – {date(s.lastWeek!)}. Untick rows to leave out, such as staff who belong on venue lines.
             </p>
           )}
+          {s && !s.problem && named.length > 0 && (
+            <div className="table-wrap" style={{ marginBottom: 12 }}>
+              <table className="data compact" aria-label="Workstreams on the sheet">
+                <thead>
+                  <tr>
+                    <th>Workstream on the sheet</th>
+                    <th>In the Workstreams list</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {named.map((n) => {
+                    const match = result.workstreams.find((w) => wsKey(w.name) === wsKey(n));
+                    return (
+                      <tr key={wsKey(n)}>
+                        <td>{n}</td>
+                        <td>
+                          <select value={streams[wsKey(n)] ?? ''} onChange={(e) => setStreams({ ...streams, [wsKey(n)]: e.target.value })} aria-label={`Workstream for ${n}`} aria-invalid={!streams[wsKey(n)]}>
+                            <option value="" disabled>
+                              {match?.retired ? 'Retired in the list: pick another…' : 'Not in the list: pick one…'}
+                            </option>
+                            {result.canAddWorkstreams && !match?.id && <option value={ADD}>Add “{nameFor(n)}” to the list</option>}
+                            {listChoices(reference.data, 'workstream').map((c) => (
+                              <option key={c.id} value={c.id}>
+                                {c.text}
+                              </option>
+                            ))}
+                          </select>
+                          {!result.canAddWorkstreams && !match?.id && <div className="hint">Only someone who maintains lists can add it.</div>}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
           {s && !s.problem && (
             <div className="table-wrap">
-              <table className="data compact" style={{ minWidth: 980 }}>
+              <table className="data compact" style={{ minWidth: 900 }}>
                 <thead>
                   <tr>
                     <th>Add</th>
-                    <th>Code</th>
                     <th>Workstream</th>
                     <th>Position</th>
                     <th className="num">Days</th>
@@ -1214,18 +1275,16 @@ function ImportSheet({ team, onDone }: { team: TeamPlan; onDone: () => void }) {
                   {s.positions.map((src, i) => {
                     const p = picks[i];
                     if (!p) return null;
-                    const role = roles.find((c) => c.code === p.roleCode);
+                    const role = roles.find((c) => c.id === p.roleItemId);
+                    const ws = streams[wsKey(p.area)];
                     const days = src.headcountWeeks * team.settings.daysPerWeek;
                     return (
                       <tr key={src.row} className={p.include ? '' : 'muted-row'}>
                         <td>
                           <input type="checkbox" checked={p.include} onChange={(e) => setPick(i, { include: e.target.checked })} aria-label={`Add ${p.title}`} />
                         </td>
-                        <td>
-                          <input value={p.code} onChange={(e) => setPick(i, { code: e.target.value })} aria-label={`Code for ${p.title}`} style={{ width: 80 }} />
-                        </td>
-                        <td>
-                          <input value={p.area} onChange={(e) => setPick(i, { area: e.target.value })} aria-label={`Workstream for ${p.title}`} style={{ width: 140 }} />
+                        <td className="nowrap">
+                          {ws === ADD ? `${nameFor(p.area)} (new)` : ws ? (reference.data?.find((r) => r.id === ws)?.value ?? p.area) : <span className="risk-ink">{p.area || 'None'}: pick above</span>}
                         </td>
                         <td>
                           <input value={p.title} onChange={(e) => setPick(i, { title: e.target.value })} aria-label={`Title for row ${src.row}`} style={{ width: 220 }} />
@@ -1239,10 +1298,10 @@ function ImportSheet({ team, onDone }: { team: TeamPlan; onDone: () => void }) {
                             : ''}
                         </td>
                         <td>
-                          <select value={p.roleCode} onChange={(e) => setPick(i, { roleCode: e.target.value })} aria-label={`Charge-out role for ${p.title}`} style={{ maxWidth: 220 }}>
+                          <select value={p.roleItemId} onChange={(e) => setPick(i, { roleItemId: e.target.value })} aria-label={`Charge-out role for ${p.title}`} style={{ maxWidth: 220 }}>
                             <option value="">None</option>
                             {roles.map((c) => (
-                              <option key={c.code} value={c.code}>
+                              <option key={c.id} value={c.id}>
                                 {c.code} · {c.description}
                               </option>
                             ))}
@@ -1272,11 +1331,14 @@ function ImportSheet({ team, onDone }: { team: TeamPlan; onDone: () => void }) {
             <button
               type="button"
               className="btn primary small"
-              disabled={!chosen.length || !defaults.tier || create.isPending || chosen.some(({ p }) => !p.code.trim() || !p.area.trim() || !p.title.trim())}
+              disabled={!chosen.length || !!unmatched.length || create.isPending || chosen.some(({ p }) => !p.area.trim() || !p.title.trim())}
               onClick={() => create.mutate()}
             >
-              {create.isPending ? 'Adding…' : `Add ${chosen.length} positions`}
+              {create.isPending ? 'Adding…' : `Add ${chosen.length} ${chosen.length === 1 ? 'position' : 'positions'}`}
             </button>
+            {!!unmatched.length && <span className="hint">Pick a workstream for {unmatched.join(', ')} first.</span>}
+            {!unmatched.length && !!added.length && <span className="hint">{added.map(nameFor).join(', ')} will be added to the Workstreams list.</span>}
+            {chosen.some(({ p }) => !p.area.trim()) && <span className="hint">Some rows have no workstream on the sheet.</span>}
           </div>
         </>
       )}

@@ -85,7 +85,11 @@ describe('fields that hold a tier', () => {
     await expect(ctx.client.query(`update quantity_rows set tier = 'Design estimate' where id = $1`, [ok.json().id])).rejects.toThrow(/quantity_rows_tier_listed/);
     await expect(ctx.client.query(`update client_rates set agreement = 'Proposed'`)).rejects.toThrow(/client_rates_agreement_listed/);
     await expect(ctx.client.query(`insert into expense_rows (program_id, line_id, description, quantity, basis) values ($1, $2, 'x', 1, 'Fallback')`, [ctx.programId, line.id])).rejects.toThrow(/expense_rows_basis_listed/);
-    await expect(ctx.client.query(`insert into team_positions (program_id, code, area, title, tier) values ($1, 'X-1', 'A', 'T', 'Firm')`, [ctx.programId])).rejects.toThrow(/team_positions_tier_listed/);
+    // A workstream's team holds the tier its positions are at.
+    const workstreamId = await ctx.listId('workstream', 'Tier test');
+    await expect(ctx.client.query(`insert into team_workstreams (program_id, workstream_id, tier) values ($1, $2, 'Firm')`, [ctx.programId, workstreamId])).rejects.toThrow(/team_workstreams_tier_listed/);
+    await expect(ctx.client.query(`insert into team_workstreams (program_id, workstream_id, tier) values ($1, $2, 'Actual')`, [ctx.programId, workstreamId])).rejects.toThrow(/team_workstreams_tier_listed/);
+    await expect(ctx.client.query(`insert into team_workstreams (program_id, workstream_id, tier, revision) values ($1, $2, 'Submitted', 'draft')`, [ctx.programId, workstreamId])).rejects.toThrow(/team_workstreams_revision_listed/);
     await expect(ctx.client.query(`update programs set stage = 'Won' where id = $1`, [ctx.programId])).rejects.toThrow(/programs_stage_listed/);
   });
 });

@@ -1164,3 +1164,118 @@ describe('upgrading supplier quotes from before a supplier assignment said who d
     }
   });
 });
+
+describe('upgrading the team plan from before its fields were links', () => {
+  it('links workstreams, roles, assumptions and picked positions, gives each workstream a team, and keeps every typed value', async () => {
+    const fixture = fixtures.at(-1)!;
+    const client = new PGlite();
+    const db = drizzle(client, { schema }) as unknown as Db;
+    const upTo = async (n: number) => {
+      const m = migrationsUpTo(n);
+      try {
+        await migrate(db as any, { migrationsFolder: m.folder });
+      } finally {
+        m.cleanup();
+      }
+    };
+    await upTo(fixture.migrations.length);
+    await load(client, fixture);
+    // The schema as it stood while a position named its workstream, role and assumptions by text.
+    await upTo(journal.entries.findIndex((e) => e.tag === '0029_team_links'));
+    const programId = (fixture.tables.programs as { id: string }[])[0]!.id;
+    const one = async <T>(sql: string, params: unknown[] = [programId]) => (await client.query<T>(sql, params)).rows[0]!;
+    const rows = async <T>(sql: string, params: unknown[] = [programId]) => (await client.query<T>(sql, params)).rows;
+
+    await client.query(`insert into reference_items (program_id, list, value, sort_order) values ($1, 'workstream', 'Upgrade Existing', 900)`, [programId]);
+    const role = await one<{ id: string }>(`insert into catalog_items (program_id, code, description, pricing) values ($1, 'UPG11-ROLE', 'Upgrade role', 'Labor') returning id`);
+    const def = await one<{ id: string }>(`insert into assumption_defs (program_id, key, description, purpose, value_type) values ($1, 'UPG11-BEN', 'Upgrade benefits', 'Team cost rate', 'Percentage') returning id`);
+    const position = (code: string, area: string, tier: string, extra: { role?: string; benefits?: string; employment?: string } = {}) =>
+      one<{ id: string }>(
+        `insert into team_positions (program_id, code, area, title, employment, role_code, tier, benefits_assumption_key, weeks) values ($1, $2, $3, $2, $4, $5, $6, $7, '{"2029-06-04": 1}') returning id`,
+        [programId, code, area, extra.employment ?? 'Employee', extra.role ?? '', tier, extra.benefits ?? ''],
+      );
+    const p1 = await position('UPG-1', 'Upgrade Team', 'Estimate', { role: 'UPG11-ROLE', benefits: 'UPG11-BEN' });
+    const p2 = await position('UPG-2', ' upgrade existing', 'Actual', { role: 'NOPE', benefits: 'MISSING', employment: 'Temp' });
+    const p3 = await position('UPG-3', '', 'Allowance');
+    const p4 = await position('upg-1 ', 'upgrade team', 'Actual');
+    const person = (name: string, start: string, extra: { end?: string; replaces?: string; status?: string; reason?: string } = {}) =>
+      one<{ id: string }>(
+        `insert into team_people (program_id, position_id, name, status, start_date, end_date, end_reason, replaces_id) values ($1, $2, $3, $4, $5, $6, $7, $8) returning id`,
+        [programId, p1.id, name, extra.status ?? 'Confirmed', start, extra.end ?? null, extra.reason ?? '', extra.replaces ?? null],
+      );
+    const ann = await person('Ann', '2029-06-04', { end: '2029-06-08', reason: 'Quit' });
+    const annAgain = await person(' ann', '2029-06-04', { status: 'Hired' });
+    const bob = await person('Bob', '2029-06-11', { replaces: ann.id });
+    const cid = await person('Cid', '2029-06-18', { replaces: ann.id });
+    const dee = await person('Dee', '2029-06-18', { replaces: '00000000-0000-0000-0000-000000000000' });
+    const rule = (name: string, extra: { basis?: string; applies?: string; key?: string; picks?: string[] } = {}) =>
+      one<{ id: string }>(
+        `insert into team_one_time_rules (program_id, name, basis, assumption_key, applies_to, position_ids) values ($1, $2, $3, $4, $5, $6) returning id`,
+        [programId, name, extra.basis ?? 'Salary %', extra.key ?? '', extra.applies ?? 'All', JSON.stringify(extra.picks ?? [])],
+      );
+    const onboard = await rule('Onboard', { key: 'UPG11-BEN', applies: 'Positions', picks: [p1.id, p2.id, '00000000-0000-0000-0000-000000000000'] });
+    const onboardAgain = await rule('onboard ', { basis: 'Weird', applies: 'Some', key: 'NOTHING' });
+
+    const positionsBefore = (await one<{ n: number }>(`select count(*)::int as n from team_positions`, [])).n;
+    try {
+      await migrate(db as any, { migrationsFolder: MIGRATIONS });
+      expect((await one<{ n: number }>(`select count(*)::int as n from team_positions`, [])).n).toBe(positionsBefore);
+      const pos = async (id: string) =>
+        one<{ code: string; area: string; workstream: string; role_item_id: string | null; legacy_role_code: string | null; benefits_assumption_id: string | null; employment: string }>(
+          `select p.code, p.area, w.value as workstream, p.role_item_id, p.legacy_role_code, p.benefits_assumption_id, p.employment from team_positions p join reference_items w on w.id = p.workstream_id where p.id = $1`,
+          [id],
+        );
+      // A workstream the list lacked is added once; one it had under other capitals links to it; none becomes Unassigned. The typed name is kept.
+      expect(await pos(p1.id)).toMatchObject({ code: 'UPG-1', area: 'Upgrade Team', workstream: 'Upgrade Team', role_item_id: role.id, legacy_role_code: null, benefits_assumption_id: def.id });
+      expect(await pos(p2.id)).toMatchObject({ workstream: 'Upgrade Existing', role_item_id: null, legacy_role_code: 'NOPE', benefits_assumption_id: null, employment: 'Employee' });
+      expect((await pos(p3.id)).workstream).toBe('Unassigned');
+      // A code that differs only by capitals and end spaces gets a number.
+      expect(await pos(p4.id)).toMatchObject({ code: 'upg-1 (2)', workstream: 'Upgrade Team' });
+      expect((await rows<{ n: number }>(`select count(*)::int as n from reference_items where program_id = $1 and list = 'workstream' and lower(value) = 'upgrade team'`))[0]!.n).toBe(1);
+
+      // Each workstream's team takes the least firm tier among its positions; Actual counts as Approved.
+      const teams = new Map(
+        (await rows<{ value: string; tier: string }>(`select w.value, t.tier from team_workstreams t join reference_items w on w.id = t.workstream_id where t.program_id = $1`)).map((t) => [t.value, t.tier]),
+      );
+      expect(teams.get('Upgrade Team')).toBe('Estimate');
+      expect(teams.get('Upgrade Existing')).toBe('Approved');
+      expect(teams.get('Unassigned')).toBe('Allowance');
+
+      // People: list values, duplicates, and who replaces whom.
+      const people = new Map((await rows<{ id: string; name: string; status: string; end_reason: string; replaces_id: string | null }>(`select id, name, status, end_reason, replaces_id from team_people where program_id = $1`)).map((x) => [x.id, x]));
+      expect(people.get(ann.id)).toMatchObject({ name: 'Ann', end_reason: 'End of role' });
+      expect(people.get(annAgain.id)).toMatchObject({ name: 'ann (2)', status: 'Confirmed' });
+      expect(people.get(bob.id)!.replaces_id).toBe(ann.id);
+      expect(people.get(cid.id)!.replaces_id).toBeNull();
+      expect(people.get(dee.id)!.replaces_id).toBeNull();
+
+      // One-time costs: names, list values, the assumption link and the picked positions.
+      const rules = new Map((await rows<{ id: string; name: string; basis: string; applies_to: string; assumption_id: string | null }>(`select id, name, basis, applies_to, assumption_id from team_one_time_rules where program_id = $1`)).map((r) => [r.id, r]));
+      expect(rules.get(onboard.id)).toMatchObject({ name: 'Onboard', assumption_id: def.id });
+      expect(rules.get(onboardAgain.id)).toMatchObject({ name: 'onboard (2)', basis: 'Per person', applies_to: 'All', assumption_id: null });
+      const picks = (await rows<{ position_id: string }>(`select position_id from team_one_time_rule_positions where rule_id = $1`, [onboard.id])).map((r) => r.position_id).sort();
+      expect(picks).toEqual([p1.id, p2.id].sort());
+
+      // The app reads the plan through the links.
+      const app = await buildApp({ db, authMode: 'dev', sessionSecret: 'test-secret' });
+      try {
+        const admin = (await client.query<{ id: string }>(`select id from users where is_system_admin limit 1`)).rows[0]!;
+        const login = await app.inject({ method: 'POST', url: '/auth/dev-login', payload: { userId: admin.id } });
+        const cookies = { rf_session: login.cookies.find((x) => x.name === 'rf_session')!.value };
+        const team = (await app.inject({ url: `/programs/${programId}/team`, cookies })).json();
+        const view = new Map<string, any>(team.positions.map((p: { id: string }) => [p.id, p]));
+        expect(view.get(p1.id)).toMatchObject({ area: 'Upgrade Team', tier: 'Estimate', roleCode: 'UPG11-ROLE', roleInCatalog: true, benefitsAssumptionKey: 'UPG11-BEN' });
+        expect(view.get(p2.id)).toMatchObject({ area: 'Upgrade Existing', tier: 'Approved', roleCode: 'NOPE', roleInCatalog: false, revenue: 0 });
+        expect(team.oneTime.rules.find((r: { id: string }) => r.id === onboard.id)).toMatchObject({ assumptionKey: 'UPG11-BEN', positionIds: expect.arrayContaining([p1.id, p2.id]) });
+        // A new position gets the next generated code; codes typed before are kept.
+        const created = await app.inject({ method: 'POST', url: `/programs/${programId}/team/positions`, cookies, payload: { workstreamId: (await one<{ id: string }>(`select workstream_id as id from team_positions where id = $1`, [p3.id])).id, title: 'New' } });
+        expect(created.statusCode, created.body).toBe(201);
+        expect(created.json().code).toMatch(/^P-\d{3,}$/);
+      } finally {
+        await app.close();
+      }
+    } finally {
+      await client.close();
+    }
+  });
+});

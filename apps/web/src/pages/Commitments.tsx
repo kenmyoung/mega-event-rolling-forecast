@@ -4,20 +4,21 @@
 // recorded on a line. Files go through Imports. Editing needs commitments.manage.
 //
 // A purchase order picks its supplier from the supplier records and sits on
-// any line. A client invoice sits on a line that earns revenue.
+// any line. A client invoice sits on a line that earns revenue, or on a
+// workstream's team from the team plan.
 
 import { lineTitle, PO_DESCRIPTION_MAX, PO_STATUSES, suggestedRevenueCovered } from '@rolling-forecast/domain';
 import { lineCategory } from '../lines-view';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate } from '@tanstack/react-router';
 import { Fragment, useId, useState, type ReactNode } from 'react';
-import { api, type Commitment, type Invoice, type Line, type PurchaseOrder } from '../api';
+import { api, type Commitment, type Invoice, type Line, type PurchaseOrder, type TeamPlan } from '../api';
 import { DeleteWithReason } from '../components/LineEditing';
 import { useProgram } from '../components/Shell';
 import { UnsavedNote, UnsavedScope, useDiscardGuard, useUnsavedChanges } from '../components/Unsaved';
 import { ErrorBox, Kpi, Skeletons } from '../components/ui';
 import { date, money, number, pct } from '../format';
-import { commitmentTotals, filterCommitments, filterPos, poTotals } from '../commitments-view';
+import { commitmentTotals, filterCommitments, filterPos, invoiceTarget, poTotals, targetBody } from '../commitments-view';
 import { FORECAST_KEYS, useLines, useSuppliers } from '../queries';
 import { commitmentsRoute, type CommitmentsTab } from '../router';
 
@@ -58,6 +59,44 @@ function LineSelect({ id, lines, value, onChange, allowAll }: { id?: string; lin
       ))}
     </select>
   );
+}
+
+/** A workstream's team a client invoice can go on. */
+interface TeamTarget {
+  teamId: string;
+  area: string;
+  above: boolean;
+}
+
+/** Forecast lines that earn revenue, then workstream teams, held as `line:<id>` or `team:<id>`. */
+function TargetSelect({ id, lines, teams, value, onChange, allowAll }: { id?: string; lines: Line[]; teams: TeamTarget[]; value: string; onChange: (v: string) => void; allowAll?: boolean }) {
+  return (
+    <select id={id} value={value} onChange={(e) => onChange(e.target.value)}>
+      <option value="">{allowAll ? 'All lines and teams' : 'Choose…'}</option>
+      <optgroup label="Forecast lines">
+        {lines.map((l) => (
+          <option key={l.id} value={`line:${l.id}`}>
+            {lineTitle(l)} · {l.venue} · {[l.workstream, lineCategory(l)].filter(Boolean).join(' / ')}
+          </option>
+        ))}
+      </optgroup>
+      {teams.length > 0 && (
+        <optgroup label="Workstream teams (team plan)">
+          {teams.map((t) => (
+            <option key={t.teamId} value={`team:${t.teamId}`}>
+              {t.area} team
+            </option>
+          ))}
+        </optgroup>
+      )}
+    </select>
+  );
+}
+
+/** The team plan's workstream teams, for client invoices. */
+function useTeamTargets(programId: string): TeamTarget[] {
+  const team = useQuery({ queryKey: ['team', programId, false], queryFn: () => api<TeamPlan>(`/programs/${programId}/team`) });
+  return (team.data?.areas ?? []).filter((a) => a.teamId).map((a) => ({ teamId: a.teamId!, area: a.area, above: a.invoicedAboveRevenue }));
 }
 
 export function CommitmentsPage() {
@@ -527,6 +566,7 @@ function Commitments({ lines }: { lines: Line[] }) {
   const cur = program?.currency ?? 'USD';
   const manage = can('commitments.manage');
   const rows = useQuery({ queryKey: ['commitments', programId], queryFn: () => api<Commitment[]>(`/programs/${programId}/commitments`) });
+  const teams = useTeamTargets(programId);
   const [q, setQ] = useState('');
   const [lineId, setLineId] = useState('');
   const [editing, setEditing] = useState<string | null>(null);
@@ -541,30 +581,36 @@ function Commitments({ lines }: { lines: Line[] }) {
   // A client invoice sits on a line that earns revenue.
   const revenueLines = lines.filter((l) => l.model !== 'Expense');
   const above = lines.filter((l) => l.check === INVOICED_ABOVE);
+  const teamsAbove = teams.filter((t) => t.above);
   return (
     <>
       <section className="grid-4" aria-label="Client invoice totals">
-        <Kpi label="Invoiced to the client" value={money(totals.total, cur)} note={`${number(totals.count)} ${totals.count === 1 ? 'invoice' : 'invoices'} on ${number(totals.lines)} ${totals.lines === 1 ? 'line' : 'lines'}`} small />
         <Kpi
-          label="Lines invoiced above their revenue"
-          value={number(above.length)}
-          note={above.length ? above.map((l) => l.code).slice(0, 6).join(', ') + (above.length > 6 ? '…' : '') : 'None'}
+          label="Invoiced to the client"
+          value={money(totals.total, cur)}
+          note={`${number(totals.count)} ${totals.count === 1 ? 'invoice' : 'invoices'} on ${number(totals.lines)} ${totals.lines === 1 ? 'line' : 'lines'}${totals.teams ? ` and ${number(totals.teams)} ${totals.teams === 1 ? 'team' : 'teams'}` : ''}`}
+          small
+        />
+        <Kpi
+          label="Invoiced above revenue"
+          value={number(above.length + teamsAbove.length)}
+          note={above.length + teamsAbove.length ? [...above.map((l) => l.code), ...teamsAbove.map((t) => `${t.area} team`)].slice(0, 6).join(', ') + (above.length + teamsAbove.length > 6 ? '…' : '') : 'None'}
           small
         />
       </section>
       <p className="small" style={{ margin: 0 }}>
-        What the client has been invoiced shows on its line as Actual; the rest of the line stays at its tier. An invoice never changes what a line is worth: when invoices add up to more than a line’s revenue, the line is flagged and the extra is not counted.
+        What the client has been invoiced shows on its line, or on its workstream’s team, as Actual; the rest stays at its tier. An invoice never changes what a line is worth: when invoices add up to more than a line’s revenue, the line is flagged and the extra is not counted.
       </p>
       <UnsavedScope scope={edit.scope}>
       <section className="card" aria-label="Client invoices">
         <div className="toolbar">
           <div className="form-field" style={{ flex: '1 1 200px' }}>
             <label htmlFor={ids.q}>Search</label>
-            <input id={ids.q} value={q} onChange={(e) => setQ(e.target.value)} placeholder="Reference, line or note" />
+            <input id={ids.q} value={q} onChange={(e) => setQ(e.target.value)} placeholder="Reference, line, team or note" />
           </div>
           <div className="form-field" style={{ flex: '1 1 260px' }}>
-            <label htmlFor={ids.l}>Line</label>
-            <LineSelect id={ids.l} lines={lines} value={lineId} onChange={setLineId} allowAll />
+            <label htmlFor={ids.l}>Line or team</label>
+            <TargetSelect id={ids.l} lines={lines} teams={teams} value={lineId} onChange={setLineId} allowAll />
           </div>
           {manage && (
             <button type="button" className="btn primary small" style={{ alignSelf: 'end' }} onClick={() => void edit.guard(() => setEditing(editing === 'new' ? null : 'new'))} disabled={!revenueLines.length} title={revenueLines.length ? undefined : 'Add a forecast line first'}>
@@ -572,7 +618,7 @@ function Commitments({ lines }: { lines: Line[] }) {
             </button>
           )}
         </div>
-        {editing === 'new' && <CommitmentForm lines={revenueLines} onDone={() => setEditing(null)} />}
+        {editing === 'new' && <CommitmentForm lines={revenueLines} teams={teams} onDone={() => setEditing(null)} />}
         {!shown.length ? (
           <p className="empty">{rows.data.length ? 'Nothing matches.' : 'No client invoices yet.'}</p>
         ) : (
@@ -581,7 +627,7 @@ function Commitments({ lines }: { lines: Line[] }) {
               <thead>
                 <tr>
                   <th>Invoice</th>
-                  <th>Line</th>
+                  <th>Line or team</th>
                   <th className="num">Amount</th>
                   <th>Date</th>
                   <th>Note</th>
@@ -594,7 +640,7 @@ function Commitments({ lines }: { lines: Line[] }) {
                     <tr key={c.id}>
                       <td colSpan={6}>
                         {/* An invoice from before the rule may sit on an Expense line: it keeps that line until it is moved. */}
-                        <CommitmentForm commitment={c} lines={lines.filter((l) => l.model !== 'Expense' || l.id === c.lineId)} onDone={() => setEditing(null)} />
+                        <CommitmentForm commitment={c} lines={lines.filter((l) => l.model !== 'Expense' || l.id === c.lineId)} teams={teams} onDone={() => setEditing(null)} />
                       </td>
                     </tr>
                   ) : removing?.id === c.id ? (
@@ -615,11 +661,18 @@ function Commitments({ lines }: { lines: Line[] }) {
                   ) : (
                     <tr key={c.id}>
                       <td className="mono nowrap">{c.reference}</td>
-                      <td className="mono">
-                        <Link to="/p/$programId/lines/$lineId" params={{ programId, lineId: c.lineId }}>
-                          {c.lineCode}
-                        </Link>
-                        {above.some((l) => l.id === c.lineId) && <span className="chip risk"> Above the line’s revenue</span>}
+                      <td className={c.lineId ? 'mono' : undefined}>
+                        {c.lineId ? (
+                          <Link to="/p/$programId/lines/$lineId" params={{ programId, lineId: c.lineId }}>
+                            {c.lineCode}
+                          </Link>
+                        ) : (
+                          <Link to="/p/$programId/team" params={{ programId }} search={{}}>
+                            {c.team} team
+                          </Link>
+                        )}
+                        {c.lineId && above.some((l) => l.id === c.lineId) && <span className="chip risk"> Above the line’s revenue</span>}
+                        {c.teamId && teamsAbove.some((t) => t.teamId === c.teamId) && <span className="chip risk"> Above the team’s revenue</span>}
                       </td>
                       <td className="num">{money(c.amount, cur)}</td>
                       <td>{c.date ? date(c.date) : ''}</td>
@@ -647,15 +700,15 @@ function Commitments({ lines }: { lines: Line[] }) {
   );
 }
 
-function CommitmentForm({ commitment, lines, onDone }: { commitment?: Commitment; lines: Line[]; onDone: () => void }) {
+function CommitmentForm({ commitment, lines, teams, onDone }: { commitment?: Commitment; lines: Line[]; teams: TeamTarget[]; onDone: () => void }) {
   const { programId, program } = useProgram();
   const refresh = useRefresh();
-  const [f, setF] = useState({ reference: commitment?.reference ?? '', lineId: commitment?.lineId ?? '', amount: commitment ? String(commitment.amount) : '', date: commitment?.date ?? '', note: commitment?.note ?? '' });
+  const [f, setF] = useState({ reference: commitment?.reference ?? '', lineId: commitment ? invoiceTarget(commitment) : '', amount: commitment ? String(commitment.amount) : '', date: commitment?.date ?? '', note: commitment?.note ?? '' });
   const { dirty } = useUnsavedChanges(f);
   const amount = parseAmount(f.amount);
   const save = useMutation({
     mutationFn: () => {
-      const body = { lineId: f.lineId, amount, date: f.date || null, note: f.note.trim() };
+      const body = { ...targetBody(f.lineId), amount, date: f.date || null, note: f.note.trim() };
       return commitment ? api(`/programs/${programId}/commitments/${commitment.id}`, { method: 'PATCH', body: { ...body, version: commitment.version } }) : api(`/programs/${programId}/commitments`, { method: 'POST', body: { ...body, reference: f.reference.trim() } });
     },
     onSuccess: async () => {
@@ -676,8 +729,8 @@ function CommitmentForm({ commitment, lines, onDone }: { commitment?: Commitment
     >
       <div className="form-grid">
         {!commitment && <F label="Invoice number">{(id) => <input id={id} value={f.reference} onChange={set('reference')} required maxLength={64} />}</F>}
-        <F label="Forecast line" wide>
-          {(id) => <LineSelect id={id} lines={lines} value={f.lineId} onChange={(v) => setF({ ...f, lineId: v })} />}
+        <F label="Forecast line or workstream team" wide>
+          {(id) => <TargetSelect id={id} lines={lines} teams={teams} value={f.lineId} onChange={(v) => setF({ ...f, lineId: v })} />}
         </F>
         <F label={`Amount (${program?.currency ?? ''})`}>{(id) => <input id={id} inputMode="decimal" value={f.amount} onChange={set('amount')} />}</F>
         <F label="Date">{(id) => <input id={id} type="date" value={f.date} onChange={set('date')} />}</F>

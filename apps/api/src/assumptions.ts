@@ -45,8 +45,9 @@ export async function assumptionUsage(db: Db, programId: string): Promise<(key: 
     // Lines, items and cost rows link to their assumptions: the key comes from the assumption each points at.
     db.select({ rev: forecastLines.revenueAssumptionId, margin: forecastLines.marginAssumptionId }).from(forecastLines).where(and(eq(forecastLines.programId, programId), isNull(forecastLines.deletedAt))),
     db.select({ key: assumptionDefs.key }).from(catalogItems).innerJoin(assumptionDefs, eq(assumptionDefs.id, catalogItems.estimatedMarginId)).where(and(eq(catalogItems.programId, programId), isNull(catalogItems.deletedAt))),
-    db.select({ benefits: teamPositions.benefitsAssumptionKey, bonus: teamPositions.bonusAssumptionKey }).from(teamPositions).where(and(eq(teamPositions.programId, programId), isNull(teamPositions.deletedAt))),
-    db.select({ key: teamOneTimeRules.assumptionKey, basis: teamOneTimeRules.basis }).from(teamOneTimeRules).where(and(eq(teamOneTimeRules.programId, programId), isNull(teamOneTimeRules.deletedAt))),
+    // Team positions and one-time costs link to their assumptions too.
+    db.select({ benefits: teamPositions.benefitsAssumptionId, bonus: teamPositions.bonusAssumptionId }).from(teamPositions).where(and(eq(teamPositions.programId, programId), isNull(teamPositions.deletedAt))),
+    db.select({ key: assumptionDefs.key, basis: teamOneTimeRules.basis }).from(teamOneTimeRules).innerJoin(assumptionDefs, eq(assumptionDefs.id, teamOneTimeRules.assumptionId)).where(and(eq(teamOneTimeRules.programId, programId), isNull(teamOneTimeRules.deletedAt))),
     db.select({ key: assumptionDefs.key }).from(expenseRows).innerJoin(assumptionDefs, eq(assumptionDefs.id, expenseRows.unitCostAssumptionId)).where(and(eq(expenseRows.programId, programId), isNull(expenseRows.deletedAt))),
     upliftKeys(db, programId),
     db.select({ id: assumptionDefs.id, key: assumptionDefs.key }).from(assumptionDefs).where(eq(assumptionDefs.programId, programId)),
@@ -57,7 +58,7 @@ export async function assumptionUsage(db: Db, programId: string): Promise<(key: 
     lineMargin: lineRefs.filter((l) => l.margin && l.margin === idOf.get(key)).length,
     fallbackMargin: itemRefs.filter((i) => i.key === key).length,
     uplift: uplifts.filter((k) => k === key).length,
-    teamRate: positionRefs.filter((p) => p.benefits === key || p.bonus === key).length,
+    teamRate: positionRefs.filter((p) => (p.benefits && p.benefits === idOf.get(key)) || (p.bonus && p.bonus === idOf.get(key))).length,
     oneTimeSalary: ruleRefs.filter((r) => r.key === key && r.basis === SALARY_BASIS).length,
     oneTimePerPerson: ruleRefs.filter((r) => r.key === key && r.basis !== SALARY_BASIS).length,
     expenseUnitCost: costRefs.filter((r) => r.key === key).length,

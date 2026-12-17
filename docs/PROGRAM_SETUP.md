@@ -52,12 +52,12 @@ Tiers say how firm a figure is. They are system lists: the names and their order
 
 | List | Tiers, least firm first | Starter low / high % | Used by |
 | --- | --- | --- | --- |
-| Quantity | Allowance, Estimate, Submitted, Approved, Actual | −30/+25, −15/+15, −10/+10, −5/+5, 0/0 | Forecast lines (a line's rows are at its tier; a Fixed line's amount is ranged by it), team positions |
+| Quantity | Allowance, Estimate, Submitted, Approved, Actual | −30/+25, −15/+15, −10/+10, −5/+5, 0/0 | Forecast lines (a line's rows are at its tier; a Fixed line's amount is ranged by it), workstream teams on the team plan |
 | Client rate | Draft, Submitted, Agreed | −10/0, −5/0, 0/0 | Client rates |
 | Supplier rate | Estimated, Quoted, Signed | −10/+25, −5/+10, 0/+2 | Supplier cost basis, expense rows |
 | Cost commitment | Margin assumption, PO issued, Invoiced | −15/+30, −2/+5, 0/0 | Cost outside the rate cards |
 
-Percentages are stored one row per tier in `tier_bands`. The database refuses a tier that is not in its list, and every field that holds a tier (`forecast_lines.tier`, `team_positions.tier`, `client_rates.agreement`, `expense_rows.basis`) refuses any other value, as does `programs.stage` (Pursuit, Awarded, Contracted). A supplier quote's own state (Quoted, Signed, Expired) is not a tier list: Expired quotes are simply ignored when the cost basis is worked out. There is no revenue commitment list any more: every line matures through the quantity tiers (see [VENUE_PLANS.md](VENUE_PLANS.md#line-maturity)). Percentages a program set for it before are kept in `tier_bands` and read by nothing.
+Percentages are stored one row per tier in `tier_bands`. The database refuses a tier that is not in its list, and every field that holds a tier (`forecast_lines.tier`, `team_workstreams.tier`, `client_rates.agreement`, `expense_rows.basis`) refuses any other value, as does `programs.stage` (Pursuit, Awarded, Contracted). A supplier quote's own state (Quoted, Signed, Expired) is not a tier list: Expired quotes are simply ignored when the cost basis is worked out. There is no revenue commitment list any more: every line matures through the quantity tiers (see [VENUE_PLANS.md](VENUE_PLANS.md#line-maturity)). Percentages a program set for it before are kept in `tier_bands` and read by nothing.
 
 ## Lists
 
@@ -65,7 +65,7 @@ A program list is a fixed list whose values are the program's own. The applicati
 
 | List | What it holds | Used by |
 |---|---|---|
-| Workstreams | The major bodies of work | Forecast lines, team positions (Area) |
+| Workstreams | The major bodies of work | Forecast lines, team positions, client invoices on a team |
 | Revenue categories | The kind of revenue a line earns | Forecast lines (Category) |
 | Expense categories | The kind of cost a line carries | Nothing yet: lines gain the field when they are reworked |
 | Units | Units of measure | Catalog items, mix profiles and assumptions (Per), all true links; expense rows |
@@ -86,7 +86,7 @@ Rules, all enforced by the API and the database:
 
 There is no Subcategories list and no Subcategory field.
 
-Forecast lines, quantity rows, cost rows, catalog items, mixes, venues and windows hold a list value as a true link (a stored id with a database foreign key), so a rename needs no carrying and the in-use check counts the links. A team position's area is the one field that still holds a list value by name, until team positions are reworked.
+Every field that holds a list value holds it as a true link (a stored id with a database foreign key), so a rename needs no carrying and the in-use check counts the links. A workstream that team positions use is retired, not removed.
 
 A rate-card import that names a unit or discipline the lists do not have shows it in the preview and adds it on commit (see [RATE_CARD_IMPORT.md](RATE_CARD_IMPORT.md)).
 
@@ -151,7 +151,7 @@ Rules, enforced by the API and the database:
 - **Paste several** on the Assumptions page: one per line as description, purpose, value. The rows are read and shown first, and nothing is added until every row is right. The person pasting owns them.
 - A new program starts with no assumptions. Copying them from another program takes every assumption that is not retired, at its adopted value, as version 1 with the same key, description and purpose; the person making the copy owns them.
 
-Day type and shift uplifts and a catalog item's estimated cost margin are stored links to the assumption. The other fields that pick an assumption still store its key as text; each becomes a stored link when its own record type is reworked (forecast lines and expense rows, team plan). Keys never change, so the text stays right until then.
+Every field that picks an assumption stores a link to it, and the in-use check counts the links.
 
 API: `GET /programs/:id/assumptions` (`?include=retired`), `POST /programs/:id/assumptions`, `POST /programs/:id/assumptions/bulk`, `POST /programs/:id/assumptions/proposals`, `/adopt`, `/discard`, `PATCH /programs/:id/assumptions/:key`, `POST /programs/:id/assumptions/:key/retire`, `/reactivate`, and `GET /programs/:id/assumptions/:key/history`, `/events`.
 
@@ -179,7 +179,7 @@ API: `GET /programs/:id/day-rates`, `POST /programs/:id/day-rates/preview` (how 
 
 The Rate cards screen holds the program's catalog items, their client rates, supplier quotes, supplier assignments and the suppliers themselves. Nothing here is copied from another program, and every record's change is one entry in the audit log.
 
-- **Items.** The **code** is typed (it is the rate card's code) and must be different from every other item and mix in the program, ignoring capitals and end spaces. A code can be changed; quantity rows, team positions and mix or recipe links follow it. **Description** and **Unit** are required. **Unit** and **Discipline** are picked from the program's lists and stored as links, so a rename on the Lists screen shows on every item, and a retired value stays on the items that have it. **Side** (`ITEM_SIDES`: sell, cost only, both) and **Pricing model** (`PRICING_MODELS`: labor, rental, per unit) are fixed lists the database checks. **Estimated cost margin** is picked from the live Margin assumptions and stored as a link; it costs the item while it has no supplier quote. **Variant of** links a variant to its parent item.
+- **Items.** The **code** is typed (it is the rate card's code) and must be different from every other item and mix in the program, ignoring capitals and end spaces. A code can be changed; quantity rows, team positions and mix or recipe links hold the item itself, so nothing needs carrying. **Description** and **Unit** are required. **Unit** and **Discipline** are picked from the program's lists and stored as links, so a rename on the Lists screen shows on every item, and a retired value stays on the items that have it. **Side** (`ITEM_SIDES`: sell, cost only, both) and **Pricing model** (`PRICING_MODELS`: labor, rental, per unit) are fixed lists the database checks. **Estimated cost margin** is picked from the live Margin assumptions and stored as a link; it costs the item while it has no supplier quote. **Variant of** links a variant to its parent item.
 - **What an item can stop being.** The pricing model changes only while no quantity row or team position uses the item, because each takes its shape from it. An item cannot become cost only while it has a client rate, is in a mix or is on a quantity row, and cannot stop having a cost side while it is a component in a recipe. A parent cannot be deleted while it has variants.
 - **Delete or retire.** An item is deleted only while nothing uses it (no client rate, supplier quote, supplier assignment, recipe, mix, variant, quantity row or team position). Otherwise it is **retired**: it leaves the pickers, stays on the records that have it and keeps pricing them, and can be restored. Mixes work the same way against quantity rows.
 - **Suppliers** are records of their own with a name, a description and an address, kept on the **Suppliers** tab. The name must be different from the others, ignoring capitals and end spaces. Renaming is free: quotes link to the supplier, so the new name shows everywhere. A supplier is deleted only while it has no quotes, no assignments and no purchase orders; otherwise it is retired, which stops it being offered for new quotes, new assignments and new purchase orders and keeps the ones it has. The Suppliers tab shows how many of each a supplier has.
@@ -263,6 +263,33 @@ These records are entered on **POs & invoices** and **Risk & contingency**, or l
 - **Rights.** `commitments.manage` now reads **Record purchase orders and invoices**. Who holds what is unchanged.
 
 API: `POST /programs/:id/purchase-orders` (`poNumber`, `supplierId`, `description`, `lineId`, `amount`, `sellValueCovered`, `status`, `issuedOn`, `note`), `PATCH/DELETE /programs/:id/purchase-orders/:id`, `POST /programs/:id/purchase-orders/:id/invoices`; `GET/POST /programs/:id/commitments` for client invoices (the route, the import kind `client_commitments`, the right `commitments.manage` and the field `sellValueCovered` keep their names so saved import layouts and callers keep working; people read Client invoices and Revenue covered); `POST /programs/:id/risks` (no code in the body; `ownerId`), `POST /programs/:id/risks/paste` (`{ risks: [{ title, probability, min, mostLikely, max, lineCode, owner }] }`), `POST /programs/:id/drawdowns` (answers the number).
+
+## Team plan
+
+The team plan's records and their rules are in [TEAM_PLAN.md](TEAM_PLAN.md).
+
+| Record | Field | Kind | Rule |
+|---|---|---|---|
+| Position | Code | Given by the app | P-001 and up. Never typed, never changed, never used again after a delete |
+| | Workstream | Link to the Workstreams list | Required; a retired workstream is not offered. Can change unless either team is with the client or approved |
+| | Charge-out role | Link to a catalog item | Optional; an item priced as Labor that is not retired (a retired one stays where it is) |
+| | Employment | System list | Employee or Contractor, checked by the database. Cannot change while the position has people or payroll actuals |
+| | Benefits, Bonus | Links to assumptions | Optional; Team cost rate assumptions |
+| Person | Status | System list | Confirmed or Offer |
+| | End reason | System list | Resigned, Terminated, Moved or End of role |
+| | Replaces | Link to a person | Someone on the same position with a last day; replaced at most once |
+| | Moved from | Link to a person | Set by Move |
+| One-time cost | Name | Typed by you | Different from every other rule, ignoring capitals and end spaces |
+| | Worked out as, Applies to | System lists | % of salary or Per person; Employees, Contractors, All or Picked positions |
+| | Assumption | Link to an assumption | Team cost rate for % of salary, Unit cost for per person |
+| | Picked positions | Links to positions | A deleted position comes off; refused while it is the only one picked |
+| Workstream team | Tier | System list | Allowance, Estimate, Submitted, Approved; moved by ready, submit, approve and revise |
+| Payroll actual | Person | Link to a person | Someone on that position |
+
+- **Delete.** A position with people or payroll actuals cannot be deleted; nor can a position in an approved team with no revision open, or one the client approved while a revision is open. A person whom someone replaces or was moved from cannot be deleted.
+- **Item code changes** need nothing carried to positions, and an item used as a charge-out role is retired, not deleted.
+
+API: `POST /programs/:id/team/positions` (no code in the body; `workstreamId`, `roleItemId`, assumption keys), `POST /programs/:id/team/positions/bulk` (each with `workstreamId` or a `workstream` name), `POST /programs/:id/team/teams/:teamId/steps/(ready|unready|submit|approve|revise)` (`{ version }`), `POST /programs/:id/team/people/bulk` (`{ people: [{ positionCode, name, startDate, endDate, status, fte, annualSalary, dayCost }] }`), `POST /programs/:id/team/people/:personId/move` (`{ positionId, startDate, version }`); client invoices take `lineId` or `teamId`.
 
 ## Starting from a blank database
 

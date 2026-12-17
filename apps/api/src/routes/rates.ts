@@ -36,7 +36,7 @@ import { checkAssumptionPick } from '../assumptions.js';
 import { audit, businessFields } from '../audit.js';
 import { principalFor } from '../auth.js';
 import type { Db } from '../db/client.js';
-import { catalogItems, clientRates, mixComponents, mixProfiles, programs, quantityRows, rateChanges, recipes, supplierRates, suppliers, teamPositions } from '../db/schema.js';
+import { catalogItems, clientRates, mixComponents, mixProfiles, programs, quantityRows, rateChanges, recipes, supplierRates, suppliers } from '../db/schema.js';
 import { conflict, forbidden, HttpError, notFound } from '../http.js';
 import { describeUse, type Usage } from '../lists.js';
 import { resolveProgramRates } from '../rates/book.js';
@@ -260,7 +260,7 @@ export function rateRoutes(app: FastifyInstance, db: Db) {
           if (part) throw conflict(`${before.code} is a component in a recipe, so it must keep a cost side (Cost only or Both).`);
         }
       }
-      const recoded = changes.code !== undefined && changes.code !== before.code ? await recode(t, programId, itemId, before.code, changes.code, who.userId) : undefined;
+      const recoded = changes.code !== undefined && changes.code !== before.code ? await recode(t, programId, itemId, before.code, changes.code) : undefined;
       const [after] = await tx
         .update(catalogItems)
         .set({
@@ -752,19 +752,12 @@ export function rateRoutes(app: FastifyInstance, db: Db) {
 // ------------------------------------------------------------------ helpers
 
 /**
- * Gives an item a new code. Team positions refer to the item by its code until
- * they link to it, so the live ones move with it; snapshots keep the old one.
- * Quantity rows and variants link to the item and need nothing.
+ * Gives an item a new code. Quantity rows, variants and team positions link to
+ * the item and need nothing; snapshots keep the old code.
  */
-async function recode(db: Db, programId: string, itemId: string, from: string, to: string, userId: string) {
+async function recode(db: Db, programId: string, itemId: string, from: string, to: string) {
   await checkCodeFree(db, programId, to, { item: itemId });
-  const touched = { version: sql`version + 1`, updatedAt: new Date(), updatedBy: userId };
-  const positions = await db
-    .update(teamPositions)
-    .set({ roleCode: to, ...touched })
-    .where(and(eq(teamPositions.programId, programId), eq(teamPositions.roleCode, from), isNull(teamPositions.deletedAt)))
-    .returning({ id: teamPositions.id });
-  return { from, to, teamPositions: positions.length };
+  return { from, to };
 }
 
 /** An item's fields for the audit trail: the row, with the names of what it links to. */

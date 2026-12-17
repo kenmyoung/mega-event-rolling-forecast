@@ -3,7 +3,7 @@
 // columns with a reason (NFR-04). Every write is recorded in audit_events (NFR-03).
 
 import { sql } from 'drizzle-orm';
-import { ASSUMPTION_PURPOSES, ASSUMPTION_STATUSES, CLIENT_RATE_TIERS, COMMERCIAL_MODELS, DRAWDOWN_STATUSES, PO_STATUSES, RISK_STATUSES, ITEM_SIDES, PRICING_MODELS, PLAN_STATUSES, PROGRAM_STAGES, PURPOSE_VALUE_TYPE, LINE_TIERS, QUANTITY_TIERS, RATE_LIFECYCLES, REFERENCE_LISTS, RETIRED_TIER_LISTS, REVISION_STATES, RIGHTS, SUPPLIER_RATE_STATUSES, SUPPLIER_RATE_TIERS, TIER_LISTS, VALUE_TYPES, VENUE_ACCESS } from '@rolling-forecast/domain';
+import { ASSUMPTION_PURPOSES, ASSUMPTION_STATUSES, CLIENT_RATE_TIERS, COMMERCIAL_MODELS, DRAWDOWN_STATUSES, EMPLOYMENT_TYPES, PO_STATUSES, TEAM_END_REASONS, TEAM_ONE_TIME_BASES, TEAM_ONE_TIME_SCOPES, TEAM_PERSON_STATUSES, RISK_STATUSES, ITEM_SIDES, PRICING_MODELS, PLAN_STATUSES, PROGRAM_STAGES, PURPOSE_VALUE_TYPE, LINE_TIERS, QUANTITY_TIERS, RATE_LIFECYCLES, REFERENCE_LISTS, RETIRED_TIER_LISTS, REVISION_STATES, RIGHTS, SUPPLIER_RATE_STATUSES, SUPPLIER_RATE_TIERS, TIER_LISTS, VALUE_TYPES, VENUE_ACCESS } from '@rolling-forecast/domain';
 import {
   type AnyPgColumn,
   bigserial,
@@ -813,14 +813,19 @@ export const expenseRows = pgTable(
 
 // ---- Commitments, purchase orders and invoices (CMT-01 to CMT-04) ----
 
-/** Client invoices against a line that earns revenue. The table keeps the name it had when it also held budgets, contracts and change orders. */
+/**
+ * Client invoices against a line that earns revenue, or against a workstream's
+ * team on the team plan: one or the other. The table keeps the name it had
+ * when it also held budgets, contracts and change orders.
+ */
 export const clientCommitments = pgTable(
   'client_commitments',
   {
     id: uuid('id').primaryKey().defaultRandom(),
     programId: uuid('program_id').notNull().references(() => programs.id),
     reference: text('reference').notNull(),
-    lineId: uuid('line_id').notNull().references(() => forecastLines.id),
+    lineId: uuid('line_id').references(() => forecastLines.id),
+    teamId: uuid('team_id').references((): AnyPgColumn => teamWorkstreams.id),
     type: text('type').notNull().default('Invoice'),
     amount: numeric('amount').notNull(),
     date: date('date'),
@@ -831,6 +836,8 @@ export const clientCommitments = pgTable(
     // References are unique ignoring capitals and spaces at the ends.
     uniqueIndex('client_commitments_ref_live').on(t.programId, sql`lower(btrim(${t.reference}))`).where(sql`${t.deletedAt} is null`),
     index('client_commitments_line').on(t.lineId),
+    index('client_commitments_team').on(t.teamId),
+    check('client_commitments_one_target', sql`(${t.lineId} is null) <> (${t.teamId} is null)`),
     // The only client record is an invoice. Budgets, contracts and change orders from before are kept as removed rows.
     check('client_commitments_invoice_only', sql`${t.type} = 'Invoice' or ${t.deletedAt} is not null`),
   ],
@@ -982,6 +989,32 @@ export const contingencyDrawdowns = pgTable(
 );
 
 /**
+ * Each workstream's team on the team plan: one tier for all its positions,
+ * moved by the same steps as a forecast line with no venue plan. A client
+ * invoice can name a team; what is invoiced is the team's Actual.
+ */
+export const teamWorkstreams = pgTable(
+  'team_workstreams',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    programId: uuid('program_id').notNull().references(() => programs.id),
+    workstreamId: uuid('workstream_id').notNull().references(() => referenceItems.id),
+    /** Allowance, Estimate, Submitted or Approved. */
+    tier: text('tier').notNull().default('Allowance'),
+    /** An open revision of an approved team: draft, or submitted to the client. */
+    revision: text('revision'),
+    tierAt: timestamp('tier_at', { withTimezone: true }),
+    tierBy: uuid('tier_by').references(() => users.id),
+    ...audited(),
+  },
+  (t) => [
+    uniqueIndex('team_workstreams_one_live').on(t.programId, t.workstreamId).where(sql`${t.deletedAt} is null`),
+    check('team_workstreams_tier_listed', sql`${t.tier} in (${oneOf(LINE_TIERS)})`),
+    check('team_workstreams_revision_listed', sql`${t.revision} is null or (${t.revision} in (${oneOf(REVISION_STATES)}) and ${t.tier} = 'Approved')`),
+  ],
+);
+
+/**
  * Program team positions: a weekly headcount, a pay basis and a charge rule.
  * Pay fields (salary, day cost) are seen only with pay.view.
  */
@@ -990,17 +1023,29 @@ export const teamPositions = pgTable(
   {
     id: uuid('id').primaryKey().defaultRandom(),
     programId: uuid('program_id').notNull().references(() => programs.id),
+    /** Given by the app (P-001 and up) and never changed; positions from before keep theirs. */
     code: text('code').notNull(),
-    /** Workstream the position reports under. */
-    area: text('area').notNull(),
+    /** The Workstreams list value the position reports under. Its team (team_workstreams) holds the tier. */
+    workstreamId: uuid('workstream_id').notNull().references(() => referenceItems.id),
+    /** The workstream's name as typed before it was a link. No longer read. */
+    area: text('area').notNull().default(''),
     title: text('title').notNull(),
     /** Employee | Contractor */
     employment: text('employment').notNull().default('Employee'),
-    /** Catalog item whose client rate is the charge-out day rate; '' = none. */
+    /** Catalog item whose client rate is the charge-out day rate; null = none. */
+    roleItemId: uuid('role_item_id').references(() => catalogItems.id),
+    /** A code from before the charge-out role was a link that names no item. Earns nothing; shown as not in the catalog. */
+    legacyRoleCode: text('legacy_role_code'),
+    /** The item's code as typed before it was a link. No longer read. */
     roleCode: text('role_code').notNull().default(''),
-    tier: text('tier').notNull(),
+    /** Before the tier belonged to the workstream's team. No longer read. */
+    tier: text('tier').notNull().default('Allowance'),
     annualSalary: numeric('annual_salary', { precision: 18, scale: 2 }).notNull().default('0'),
     dayCost: numeric('day_cost', { precision: 18, scale: 2 }).notNull().default('0'),
+    /** Links to assumptions with the purpose Team cost rate. */
+    benefitsAssumptionId: uuid('benefits_assumption_id').references(() => assumptionDefs.id),
+    bonusAssumptionId: uuid('bonus_assumption_id').references(() => assumptionDefs.id),
+    /** The keys as typed before they were links. No longer read. */
     benefitsAssumptionKey: text('benefits_assumption_key').notNull().default(''),
     bonusAssumptionKey: text('bonus_assumption_key').notNull().default(''),
     /** 'YYYY-MM'; null = month of the last day worked. */
@@ -1010,6 +1055,12 @@ export const teamPositions = pgTable(
     unchargedWindows: jsonb('uncharged_windows').notNull().default([]),
     /** { 'YYYY-MM-DD' (week start): headcount } */
     weeks: jsonb('weeks').notNull().default({}),
+    /**
+     * While the position's team has a revision open: what the client approved
+     * (weeks, role item id, charged share, uncharged windows), which the
+     * forecast still counts. Null otherwise, and on a position added in the revision.
+     */
+    approved: jsonb('approved'),
     /** Expected start for open seats, 'YYYY-MM-DD'; null = worked out from the plan and time to fill. */
     openSeatsFrom: text('open_seats_from'),
     note: text('note').notNull().default(''),
@@ -1017,9 +1068,13 @@ export const teamPositions = pgTable(
     ...audited(),
   },
   (t) => [
-    uniqueIndex('team_positions_code_live').on(t.programId, t.code).where(sql`${t.deletedAt} is null`),
+    // Codes are compared ignoring capitals and spaces at the ends.
+    uniqueIndex('team_positions_code_key_live').on(t.programId, sql`lower(btrim(${t.code}))`).where(sql`${t.deletedAt} is null`),
     index('team_positions_program').on(t.programId),
+    index('team_positions_workstream').on(t.workstreamId),
+    index('team_positions_role_item').on(t.roleItemId),
     check('team_positions_tier_listed', sql`${t.tier} in (${oneOf(QUANTITY_TIERS)})`),
+    check('team_positions_employment_listed', sql`${t.employment} in (${oneOf(EMPLOYMENT_TYPES)})`),
   ],
 );
 
@@ -1047,15 +1102,27 @@ export const teamPeople = pgTable(
     endReason: text('end_reason').notNull().default(''),
     /** Null = by end reason. */
     keepBonus: boolean('keep_bonus'),
-    replacesId: uuid('replaces_id'),
+    /** The person on the same position this one replaced: someone with a last day. One person replaces another at most once. */
+    replacesId: uuid('replaces_id').references((): AnyPgColumn => teamPeople.id),
+    /** The person's record on the position they moved from, set by Move. */
+    movedFromId: uuid('moved_from_id').references((): AnyPgColumn => teamPeople.id),
     /** Share of full time, 0–1. */
     fte: numeric('fte', { precision: 5, scale: 4 }).notNull().default('1'),
-    /** Moved in from another position: already onboarded, so one-time costs don't apply. */
+    /** Already onboarded (moved within the program, or onboarded elsewhere), so one-time costs don't apply. */
     movedIn: boolean('moved_in').notNull().default(false),
     note: text('note').notNull().default(''),
     ...audited(),
   },
-  (t) => [index('team_people_program').on(t.programId), index('team_people_position').on(t.positionId)],
+  (t) => [
+    index('team_people_program').on(t.programId),
+    index('team_people_position').on(t.positionId),
+    check('team_people_status_listed', sql`${t.status} in (${oneOf(TEAM_PERSON_STATUSES)})`),
+    check('team_people_end_reason_listed', sql`${t.endReason} = '' or ${t.endReason} in (${oneOf(TEAM_END_REASONS)})`),
+    // The same name starting the same day twice on one position is one person entered twice.
+    uniqueIndex('team_people_name_start_live').on(t.positionId, sql`lower(btrim(${t.name}))`, t.startDate).where(sql`${t.deletedAt} is null`),
+    uniqueIndex('team_people_replaces_live').on(t.replacesId).where(sql`${t.deletedAt} is null and ${t.replacesId} is not null`),
+    uniqueIndex('team_people_moved_from_live').on(t.movedFromId).where(sql`${t.deletedAt} is null and ${t.movedFromId} is not null`),
+  ],
 );
 
 /**
@@ -1070,19 +1137,38 @@ export const teamOneTimeRules = pgTable(
     name: text('name').notNull(),
     /** Salary % | Per person */
     basis: text('basis').notNull(),
-    assumptionKey: text('assumption_key').notNull(),
+    /** A Team cost rate assumption for Salary %, a Unit cost one for Per person. Null only on a cost carried from before whose key named nothing. */
+    assumptionId: uuid('assumption_id').references(() => assumptionDefs.id),
+    /** The key as typed before it was a link. No longer read. */
+    assumptionKey: text('assumption_key').notNull().default(''),
     offsetMonths: integer('offset_months').notNull().default(0),
     spreadMonths: integer('spread_months').notNull().default(1),
     /** Employees | Contractors | All | Positions */
     appliesTo: text('applies_to').notNull().default('All'),
-    /** Position ids (uuid) when applies_to is Positions. */
+    /** Position ids from before the picks were links (team_one_time_rule_positions). No longer read. */
     positionIds: jsonb('position_ids').notNull().default([]),
     everyNewPerson: boolean('every_new_person').notNull().default(true),
     note: text('note').notNull().default(''),
     sortOrder: integer('sort_order').notNull().default(0),
     ...audited(),
   },
-  (t) => [uniqueIndex('team_one_time_rules_name_live').on(t.programId, t.name).where(sql`${t.deletedAt} is null`), index('team_one_time_rules_program').on(t.programId)],
+  (t) => [
+    // Names are compared ignoring capitals and spaces at the ends.
+    uniqueIndex('team_one_time_rules_name_key_live').on(t.programId, sql`lower(btrim(${t.name}))`).where(sql`${t.deletedAt} is null`),
+    index('team_one_time_rules_program').on(t.programId),
+    check('team_one_time_rules_basis_listed', sql`${t.basis} in (${oneOf(TEAM_ONE_TIME_BASES)})`),
+    check('team_one_time_rules_applies_listed', sql`${t.appliesTo} in (${oneOf(TEAM_ONE_TIME_SCOPES)})`),
+  ],
+);
+
+/** The positions a one-time cost picks, when it applies to picked positions. */
+export const teamOneTimeRulePositions = pgTable(
+  'team_one_time_rule_positions',
+  {
+    ruleId: uuid('rule_id').notNull().references(() => teamOneTimeRules.id, { onDelete: 'cascade' }),
+    positionId: uuid('position_id').notNull().references(() => teamPositions.id),
+  },
+  (t) => [primaryKey({ columns: [t.ruleId, t.positionId] }), index('team_one_time_rule_positions_position').on(t.positionId)],
 );
 
 /** A person's own amount for a one-time cost: an override, and the actual once paid. */

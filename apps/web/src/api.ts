@@ -909,11 +909,16 @@ export interface ImportDetail extends ImportSummary {
 
 // ---- Commitments, purchase orders and invoices ----
 
+/** A client invoice: on a forecast line, or on a workstream's team. */
 export interface Commitment {
   id: string;
   reference: string;
-  lineId: string;
+  lineId: string | null;
+  /** '' on a team. */
   lineCode: string;
+  teamId: string | null;
+  /** The team's workstream, or '' on a line. */
+  team: string;
   amount: number;
   date: string | null;
   note: string;
@@ -968,12 +973,24 @@ export interface TeamMonth {
 
 export interface TeamPosition {
   id: string;
+  /** Given by the app: P-001 and up. */
   code: string;
+  /** A value of the Workstreams list. */
+  workstreamId: string;
+  /** The workstream's name as it is now. */
   area: string;
   title: string;
   employment: 'Employee' | 'Contractor';
+  /** The charge-out role: a catalog item priced as Labor, or none. */
+  roleItemId: string | null;
+  /** The role item's code now, or a code from before roles were links. */
   roleCode: string;
+  /** False for a code from before roles were links that names no item: it earns nothing. */
+  roleInCatalog: boolean;
+  /** The workstream team's tier. */
   tier: string;
+  /** Added while the team's revision is open: costs money, earns nothing until the client approves. */
+  pending: boolean;
   benefitsAssumptionKey: string;
   bonusAssumptionKey: string;
   bonusMonth: string | null;
@@ -1097,6 +1114,8 @@ export interface TeamPerson {
   lastDay: string | null;
   endReason: TeamEndReason;
   replacesId: string | null;
+  /** The record on the position this person was moved from. */
+  movedFromId: string | null;
   note: string;
   version: number;
   days: number;
@@ -1124,6 +1143,7 @@ export interface TeamPerson {
 export interface StaffingPosition {
   id: string;
   code: string;
+  workstreamId: string;
   area: string;
   title: string;
   employment: 'Employee' | 'Contractor';
@@ -1177,8 +1197,10 @@ export interface TeamPlan {
   canStaff: boolean;
   canSeePeople: boolean;
   canSeePay: boolean;
+  /** May add values to the Workstreams list (from a staffing sheet). */
+  canAddWorkstreams: boolean;
   positions: TeamPosition[];
-  areas: { area: string; positions: number; days: number; chargedDays: number; revenue: number; cost?: number; grossProfit?: number }[];
+  areas: TeamArea[];
   oneTime: {
     rules: TeamOneTimeRule[];
     /** area → month → rule id → amount */
@@ -1188,7 +1210,41 @@ export interface TeamPlan {
   totals: {
     positions: number; days: number; chargedDays: number; revenue: number; cost: number; grossProfit: number; uncharged?: number; estimatedCost?: number; withoutPay?: number;
     earnedRevenue: number; firmRevenue: number; unfilledRevenue: number; gapRevenue: number; seatsLate: number; offPlan: number; oneTimeCost: number;
+    invoiced: number;
   };
+}
+
+export type TeamStep = 'ready' | 'unready' | 'submit' | 'approve' | 'revise';
+
+/** A workstream's team on the plan: its tier, the steps the reader may take, and its figures. */
+export interface TeamArea {
+  area: string;
+  workstreamId: string;
+  teamId: string | null;
+  tier: string;
+  revision: 'draft' | 'submitted' | null;
+  version: number;
+  steps: { step: TeamStep; label: string }[];
+  /** Why what the client approved can't change now, or null. */
+  locked: string | null;
+  /** With the client or approved: its positions stay in this workstream. */
+  held: boolean;
+  invoiced: number;
+  invoicedAboveRevenue: boolean;
+  revActual: number;
+  positions: number;
+  days: number;
+  chargedDays: number;
+  revenue: number;
+  cost?: number;
+  grossProfit?: number;
+}
+
+/** A staffing sheet's workstream matched to the Workstreams list; id null = no live match. */
+export interface SheetWorkstream {
+  name: string;
+  id: string | null;
+  retired: boolean;
 }
 
 export interface TeamActual {

@@ -489,3 +489,41 @@ describe('one-time team costs and part-time people', () => {
     expect(p.seats).toMatchObject({ planned: 0.5, filled: 0.5, open: 0 });
   });
 });
+
+describe('client invoices on a workstream team', () => {
+  it('counts what was invoiced as Actual and keeps the rest at the team tier in proportion', () => {
+    const plain = calculateProgram(input([lead]));
+    const base = plain.lines.find((l) => l.id === teamLineId('Central'))!;
+    const withInvoices = input([lead]);
+    withInvoices.team!.invoiced = { Central: 6_000 };
+    const r = calculateProgram(withInvoices);
+    const line = r.lines.find((l) => l.id === teamLineId('Central'))!;
+    expect(line.tier).toBe('Approved');
+    expect(line.invoiced).toBe(6_000);
+    // Revenue and cost do not move; only the firmness split and the range.
+    expect(line.revenueEac).toBe(base.revenueEac);
+    expect(line.costEac).toBeCloseTo(base.costEac, 6);
+    expect(line.revActual).toBe(6_000);
+    expect(line.revApproved).toBeCloseTo(9_000, 6);
+    expect(line.revActual + line.revApproved + line.revSubmitted + line.revEstimate + line.revAllowance).toBeCloseTo(line.revenueEac, 6);
+    // Approved moves ±10%; the invoiced part does not.
+    expect(line.downsideRevenue).toBeCloseTo(6_000 + 9_000 * 0.9, 6);
+    expect(line.upsideRevenue).toBeCloseTo(6_000 + 9_000 * 1.1, 6);
+  });
+
+  it('caps Actual at the revenue and makes no change with nothing invoiced', () => {
+    const over = input([lead]);
+    over.team!.invoiced = { Central: 20_000, Elsewhere: 5_000 };
+    const line = calculateProgram(over).lines.find((l) => l.id === teamLineId('Central'))!;
+    expect(line.invoiced).toBe(20_000);
+    expect(line.revActual).toBe(15_000);
+    expect(line.revApproved).toBe(0);
+    expect(line.downsideRevenue).toBeCloseTo(15_000, 6);
+
+    const none = input([lead]);
+    none.team!.invoiced = {};
+    const a = calculateProgram(none).lines.find((l) => l.id === teamLineId('Central'))!;
+    const b = calculateProgram(input([lead])).lines.find((l) => l.id === teamLineId('Central'))!;
+    expect(a).toEqual(b);
+  });
+});

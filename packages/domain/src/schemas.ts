@@ -649,17 +649,19 @@ export const PO_STATUSES = ['Open', 'Closed', 'Cancelled'] as const;
 const amount = z.number().finite().min(-1e12).max(1e12);
 
 /** A client invoice. Its reference is the finance system's number. */
-export const commitmentCreateSchema = z.object({
+const commitmentFields = z.object({
   reference: code,
-  /** A line that earns revenue: Rate card or Fixed. */
-  lineId: z.string().uuid(),
+  /** A line that earns revenue (Rate card or Fixed), or a workstream's team: exactly one. */
+  lineId: z.string().uuid().nullable().optional(),
+  teamId: z.string().uuid().nullable().optional(),
   /** No longer chosen: accepted only as what it always is, so an older caller keeps working. */
   type: z.literal('Invoice').optional(),
   amount,
   date: isoDate.nullable().default(null),
   note: z.string().trim().max(1000).default(''),
 });
-export const commitmentUpdateSchema = commitmentCreateSchema.omit({ reference: true }).partial().extend({ version: z.number().int() });
+export const commitmentCreateSchema = commitmentFields.refine((c) => !c.lineId !== !c.teamId, { message: 'Pick a forecast line or a workstream team', path: ['lineId'] });
+export const commitmentUpdateSchema = commitmentFields.omit({ reference: true }).partial().extend({ version: z.number().int() });
 
 /** A purchase order. Its number is the finance system's; it can be corrected. */
 export const purchaseOrderCreateSchema = z.object({
@@ -770,13 +772,13 @@ export const teamWeeksSchema = z
   .refine((w) => Object.keys(w).length <= 1000, 'At most 1000 weeks')
   .transform((w) => Object.fromEntries(Object.entries(w).filter(([, n]) => n > 0)));
 
-export const teamPositionCreateSchema = z.object({
-  code: code,
-  area: z.string().trim().min(1).max(120),
+const teamPositionFields = {
+  /** A value of the Workstreams list. The position's code is given by the app. */
+  workstreamId: z.string().uuid(),
   title: z.string().trim().min(1).max(200),
   employment: z.enum(EMPLOYMENT_TYPES).default('Employee'),
-  roleCode: z.string().trim().max(64).default(''),
-  tier: z.enum(QUANTITY_TIERS),
+  /** The charge-out role: a catalog item priced as Labor, or none. */
+  roleItemId: z.string().uuid().nullable().default(null),
   annualSalary: money.default(0),
   dayCost: money.default(0),
   benefitsAssumptionKey: z.string().trim().max(64).default(''),
@@ -787,9 +789,26 @@ export const teamPositionCreateSchema = z.object({
   weeks: teamWeeksSchema.default({}),
   openSeatsFrom: isoDate.nullable().default(null),
   note,
+};
+export const teamPositionCreateSchema = z.object(teamPositionFields);
+/**
+ * Several positions in one step (a staffing sheet). Each names its workstream
+ * by the list value's id or by its name; a name the list lacks is added when
+ * the loader may maintain lists.
+ */
+export const teamPositionBulkSchema = z.object({
+  positions: z
+    .array(
+      z
+        .object({ ...teamPositionFields, workstreamId: z.string().uuid().optional(), workstream: z.string().trim().min(1).max(120).optional() })
+        .refine((p) => p.workstreamId || p.workstream, { message: 'Pick a workstream', path: ['workstreamId'] }),
+    )
+    .min(1)
+    .max(500),
 });
-export const teamPositionBulkSchema = z.object({ positions: z.array(teamPositionCreateSchema).min(1).max(500) });
-export const teamPositionUpdateSchema = teamPositionCreateSchema.partial().extend({ version: z.number().int() });
+export const teamPositionUpdateSchema = z.object(teamPositionFields).partial().extend({ version: z.number().int() });
+/** Moves a team through its steps; the version is the team's. */
+export const teamStepSchema = z.object({ version: z.number().int() });
 
 export const teamSettingsSchema = z.object({
   daysPerWeek: z.number().min(1).max(7),
@@ -843,6 +862,34 @@ export const teamPersonUpdateSchema = z
   .partial()
   .extend({ version: z.number().int() })
   .refine(datesInOrder, 'The end date must be on or after the start date');
+/**
+ * Moves a person to another position: their record on this one ends the day
+ * before `startDate` (end reason Moved) and a new record starts on the other,
+ * linked to it, with no one-time costs.
+ */
+export const teamMoveSchema = z.object({ positionId: z.string().uuid(), startDate: isoDate, version: z.number().int() });
+
+/** Several people in one step, each on a position named by its code. */
+export const teamPeopleBulkSchema = z.object({
+  people: z
+    .array(
+      z
+        .object({
+          positionCode: z.string().trim().min(1).max(64),
+          name: z.string().trim().min(1).max(200),
+          status: z.enum(TEAM_PERSON_STATUSES).default('Confirmed'),
+          startDate: isoDate,
+          endDate: isoDate.nullable().default(null),
+          fte: z.number().gt(0).max(1).default(1),
+          annualSalary: money.nullable().default(null),
+          dayCost: money.nullable().default(null),
+        })
+        .refine(datesInOrder, 'The end date must be on or after the start date'),
+    )
+    .min(1)
+    .max(500),
+});
+
 /** Records that a person left: their last day and why. */
 export const teamDepartureSchema = z.object({ endDate: isoDate, endReason: z.enum(TEAM_END_REASONS), keepBonus: z.boolean().nullable().default(null), version: z.number().int() });
 

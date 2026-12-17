@@ -12,19 +12,21 @@ percentages and charge rules are entered per program.
 
 | Field | Meaning |
 | --- | --- |
-| Code, title | How the position is named in the plan |
-| Area | The workstream the cost and revenue report under |
-| Employment | Employee (costed from salary) or Contractor (costed from a day cost) |
-| Charge-out role | A catalog item; its client rate is the day rate charged to the client. Blank = no charge-out rate |
-| Tier | Quantity tier, for confidence and ranges like any other quantity |
+| Code | Given by the app: P-001, P-002 and so on. Never typed or changed, and not used again after a delete |
+| Title | How the position is named in the plan |
+| Workstream | Picked from the Workstreams list and stored as a link, so a rename shows here. Required; a retired workstream is not offered |
+| Employment | Employee (costed from salary) or Contractor (costed from a day cost), a fixed list the database checks. Cannot change while the position has people or payroll actuals |
+| Charge-out role | A catalog item priced as Labor, stored as a link; its client rate is the day rate charged to the client. Blank = no charge-out rate. A retired item is not offered and stays on positions that have it |
 | Annual salary | Employees only: the budget salary for open seats and people whose pay isn't entered. Seen only by roles with `pay.view` |
 | Day cost | Contractors only: the budget day cost, as above. Seen only by roles with `pay.view` |
-| Benefits, bonus | Assumptions whose purpose is Team cost rate (a share of salary), so changes can be previewed and adopted |
+| Benefits, bonus | Links to assumptions whose purpose is Team cost rate (a share of salary), so changes can be previewed and adopted. Optional |
 | Bonus month | When the bonus is paid. Blank = the month of the last day worked |
 | Charged share | 0–100% of worked days charged to the client |
 | Uncharged windows | Date ranges with no charge, for example before the client contract starts |
 | Weekly headcount | Headcount for each week, keyed by the week's first day. The number of seats, and the cap on what is billed |
 | Expected start for open seats | Optional. When recruiting has a date for the open seats. Set by staffing |
+
+A position has no tier of its own: it is at its workstream team's tier (below).
 
 Program settings for the team: **days per week** (a headcount-week's working
 days), **working days per year** (turns annual pay into a day cost) and **time
@@ -39,16 +41,32 @@ and are replaced.
 
 | Field | Meaning |
 | --- | --- |
-| Name | Who it is |
-| Status | Confirmed, or Offer (accepted, start not confirmed). Both count as filled |
+| Name | Who it is, typed. The same name with the same start day twice on one position is refused |
+| Status | Confirmed, or Offer (accepted, start not confirmed), a fixed list the database checks. Both count as filled |
 | Start, end | First and last day. No end = to the end of the plan |
 | Annual salary or day cost | Their own pay. Blank = the position's budget until known |
 | Benefits % | Optional override of the position's benefits assumption |
-| End reason | Resigned, Terminated, Moved or End of role, recorded with **Record departure** |
+| End reason | Resigned, Terminated, Moved or End of role (a fixed list), recorded with **Record departure** |
 | Bonus | Kept or forfeited. By default Resigned and Terminated forfeit it |
-| Replaces | The person they replaced, set by **Replace** |
+| Replaces | A link to the person they replaced, set by **Replace**: someone on the same position with a last day. A person is replaced at most once |
 | Time | Share of full time, 100% by default. A part-time person fills that share of a seat: their days, pay and billing scale with it |
-| Moved from another position | Already onboarded, so one-time costs don't apply |
+| Moved from | A link to their record on the position they came from, set by **Move**. One-time costs don't apply |
+| Already onboarded elsewhere | A tick for someone who joins from outside this program already onboarded, so one-time costs don't apply. A move within the program uses **Move** instead |
+
+**Move** (on a person in a seat) moves them to another position from a day: their
+record here ends the day before with the reason Moved, and a new record on the
+other position starts that day, linked back, with the same pay, time and status.
+A person is moved from a record once.
+
+**Paste several people** (People and open seats tab) takes one person per row, in
+the order position code, name, start day, last day, status, share of full time,
+then annual salary and day cost (tab or comma between them). Last day, status
+(default Confirmed), share (default 100%) and pay can be left empty. The pay
+columns are read only for someone who may see pay. Every row is checked and shown
+before anything is added, nothing is added while a row is wrong, and a paste adds
+at most 500 people.
+
+A person cannot be removed while someone replaces them or was moved from them.
 
 Each seat moves through four cost stages on its own: the fallback estimate
 (no pay known), the budget salary, the person's own salary, then payroll
@@ -75,10 +93,11 @@ costs** tab.
 | Field | Meaning |
 | --- | --- |
 | Name | What the cost is |
-| Worked out as | % of annual salary, or an amount per person |
-| Value | An assumption, so changes can be previewed and adopted: a Team cost rate for a share of salary, a Unit cost for an amount per person |
+| Worked out as | % of annual salary, or an amount per person (a fixed list) |
+| Value | A link to an assumption, so changes can be previewed and adopted: a Team cost rate for a share of salary, a Unit cost for an amount per person |
 | Months from start, spread | When the cost falls: 0 = the start month, −1 = the month before; spread evenly over that many months |
-| Applies to | Employees, contractors, everyone, or picked positions |
+| Name | Different from every other rule, ignoring capitals and end spaces |
+| Applies to | Employees, contractors, everyone, or picked positions. Picked positions are stored as links; a deleted position comes off the rules that pick it, and a position cannot be deleted while it is the only one such a rule picks |
 | Every new person | On (default): replacements pick it up too. Off: only a seat's first hire |
 
 Every person picks up each rule that applies on their start date, at their own
@@ -94,10 +113,46 @@ amount actually paid, with its month. A paid amount counts as an actual and
 replaces the forecast. The tab totals the costs by rule and month, for all
 workstreams or one.
 
+## Team maturity
+
+Each workstream's team has one **tier**, shown on the **Workstream teams** card of
+the Plan tab: Allowance, Estimate, Submitted, Approved. It moves with the same
+four steps as a forecast line:
+
+| Step | Right | What happens |
+| --- | --- | --- |
+| Mark ready (and back) | `team.manage` | Allowance to Estimate, and back while not submitted |
+| Submit to client | `plan.submit` | Estimate to Submitted; also sends a draft revision to the client |
+| Record client approval | `plan.approve` | Submitted to Approved; also approves a submitted revision |
+| Start a revision, submit it | `plan.submit` | Opens a revision on an Approved team, then sends it to the client |
+
+At Allowance the team counts its planned positions in the Allowance range. Open
+seats stay one step less firm than their team, as before.
+
+**Locked while approved.** While a team is Approved with no revision open, its
+positions' weekly headcount, charge-out role, charged share and uncharged
+windows cannot change, no position can be added or removed, and Match people is
+refused. Filling seats, departures, pay and payroll actuals are never locked.
+
+**Revisions.** Starting a revision keeps a copy of what the client approved for
+each position. While the revision is open the forecast counts the approved
+copy, and positions can be changed. A position added during the revision shows
+as **New in revision** and earns nothing until approval; a position the client
+approved cannot be removed during a revision (set its headcount to zero). When
+the client approves, the changed values count.
+
+**Moving a position.** A position can move to another workstream unless either
+team is Submitted, or Approved with no draft revision open.
+
+**Client invoices on a team.** A client invoice (POs & invoices › Client
+invoices) can name a workstream's team instead of a forecast line. The invoiced
+part of the team's revenue is Actual, and the rest scales down. Invoicing above
+the team's revenue is flagged on the card and in the cockpit.
+
 ## How it reaches the forecast
 
 The calculation is in [CALCULATIONS.md](CALCULATIONS.md#team-plan-not-in-the-v3-workbook).
-Each area's positions become one line, under the venue "Program team", in the
+Each workstream's positions become one line, under the venue "Program team", in the
 cockpit totals, breakdowns, phasing, snapshots and the GP bridge. Unlike a
 forecast line, its cost comes straight from pay, so uncharged time lowers GP.
 
@@ -114,14 +169,18 @@ that venue's forecast lines, not on the team plan.
 
 Team plan → Import a sheet reads an .xlsx or .csv laid out as a weekly grid:
 
-- one row per position, with an area column (carried down when blank) and a position column;
+- one row per position, with a workstream column (carried down when blank) and a position column;
 - one column per week, headed by the week's first date;
 - optional rate and days columns, shown for comparison.
 
 Totals rows are skipped. Rows below a cell reading "Excluded" are shown but left
 unticked. Each sheet in a workbook can be picked, so different versions of the
-plan can be loaded into different programs or compared. Charge-out roles are
-matched to catalog items by name and can be changed before adding. Pay is not
+plan can be loaded into different programs or compared. Each workstream the
+sheet names is matched to the Workstreams list, ignoring capitals, and shown in
+a table before adding: a name with no match is picked from the list, or added to
+it when the person loading may manage lists (`reference.manage`). Charge-out
+roles are matched to Labor catalog items by name and can be changed before
+adding. Pay is not
 on such sheets: add salaries after importing. Until then, each position's cost is
 estimated from its charge-out role's client rate at that item's estimated cost margin.
 
@@ -137,8 +196,9 @@ is still accepted and replaces the position's planned days and cost.
 | --- | --- | --- |
 | `costs.view` | cost roles | See the plan: headcount, days, charge rules, revenue, team total cost |
 | `pay.view` | Program Director, Finance lead | See salaries, day costs, bonus and cost per position and area |
-| `team.manage` | Program Director, Finance lead | Add and change positions, settings and one-time cost rules, and update the plan to match people |
-| `team.staff` | Program Director, Finance lead, HR | Add people, set their pay and dates, record departures, set expected starts, record payroll actuals, set a person's one-time amounts and what was paid |
+| `team.manage` | Program Director, Finance lead | Add and change positions, settings and one-time cost rules, update the plan to match people, mark a team's estimate ready |
+| `plan.submit`, `plan.approve` | as set in Roles & Rights | Submit a team to the client, start a revision; record the client's approval |
+| `team.staff` | Program Director, Finance lead, HR | Add, paste and move people, set their pay and dates, record departures, set expected starts, record payroll actuals, set a person's one-time amounts and what was paid |
 | `team.people.view` | Program Director, Finance lead, area managers, HR | See who is in each seat (names and dates). Pay still needs `pay.view` |
 
 HR has `team.staff`, `team.people.view` and `pay.view`, but not `costs.view`: it

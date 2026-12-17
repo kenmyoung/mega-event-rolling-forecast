@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { averageHeadcount, chargeRule, editingWeeks, fillWeeks, matchRole, monthSpan, nextCodes, shiftWeeks, tidyCase, weekStarts, weeksByMonth } from './team-plan-view';
+import { averageHeadcount, chargeRoles, chargeRule, editingWeeks, fillWeeks, matchRole, monthSpan, nextCodes, shiftWeeks, tidyCase, weekStarts, weeksByMonth } from './team-plan-view';
 
 describe('team plan view', () => {
   it('steps weeks by 7 days', () => {
@@ -93,4 +93,19 @@ describe('one-time costs', () => {
     expect(ruleTiming(-1, 1)).toBe('1 month before the start');
     expect(ruleTiming(2, 3)).toBe('2 months after the start, spread over 3 months');
   });
+
+describe('charge-out roles', () => {
+  const items = [
+    { id: 'a', pricing: 'Labor', side: 'Both', retired: false },
+    { id: 'b', pricing: 'Unit', side: 'Both', retired: false },
+    { id: 'c', pricing: 'Labor', side: 'Cost', retired: false },
+    { id: 'd', pricing: 'Labor', side: 'Sell', retired: true },
+  ];
+  it('offers sellable Labor items that are not retired', () => {
+    expect(chargeRoles(items).map((i) => i.id)).toEqual(['a']);
+  });
+  it('keeps a retired item on the position that already has it', () => {
+    expect(chargeRoles(items, 'd').map((i) => i.id)).toEqual(['a', 'd']);
+  });
+});
 });

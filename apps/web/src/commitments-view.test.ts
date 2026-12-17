@@ -5,7 +5,7 @@ import { commitmentTotals, filterCommitments, filterPos, poTotals } from './comm
 const po = (p: Partial<PurchaseOrder>): PurchaseOrder => ({
   id: p.poNumber ?? 'x', poNumber: 'PO', description: '', supplierId: null, supplier: '', supplierRetired: false, lineId: 'l1', lineCode: 'L-1', status: 'Open', amount: 0, sellValueCovered: 0, issuedOn: null, note: '', version: 1, invoiced: 0, remaining: 0, overInvoiced: false, ...p,
 });
-const cc = (c: Partial<Commitment>): Commitment => ({ id: c.reference ?? 'x', reference: 'C', lineId: 'l1', lineCode: 'L-1', amount: 0, date: null, note: '', version: 1, ...c });
+const cc = (c: Partial<Commitment>): Commitment => ({ id: c.reference ?? 'x', reference: 'C', lineId: 'l1', lineCode: 'L-1', teamId: null, team: '', amount: 0, date: null, note: '', version: 1, ...c });
 
 describe('filterPos', () => {
   it('finds an order by its description as well as its number and supplier', () => {
@@ -29,7 +29,7 @@ describe('poTotals', () => {
 
 describe('commitmentTotals', () => {
   it('totals client invoices, and counts the lines they are on', () => {
-    expect(commitmentTotals([cc({ amount: 10 }), cc({ lineId: 'l2', amount: 50 }), cc({ amount: 5 })])).toEqual({ total: 65, count: 3, lines: 2 });
+    expect(commitmentTotals([cc({ amount: 10 }), cc({ lineId: 'l2', amount: 50 }), cc({ amount: 5 }), cc({ lineId: null, lineCode: '', teamId: 't1', team: 'Logistics', amount: 1 })])).toEqual({ total: 66, count: 4, lines: 2, teams: 1 });
   });
 });
 
@@ -42,5 +42,9 @@ describe('filters', () => {
     const rows = [cc({ reference: 'CC-1' }), cc({ reference: 'CC-2', lineId: 'l2' })];
     expect(filterCommitments(rows, 'cc-2', '').map((r) => r.reference)).toEqual(['CC-2']);
     expect(filterCommitments(rows, '', 'l1').map((r) => r.reference)).toEqual(['CC-1']);
+    const team = cc({ reference: 'CC-3', lineId: null, lineCode: '', teamId: 't1', team: 'Logistics' });
+    expect(filterCommitments([...rows, team], 'logistics', '').map((r) => r.reference)).toEqual(['CC-3']);
+    expect(filterCommitments([...rows, team], '', 'team:t1').map((r) => r.reference)).toEqual(['CC-3']);
+    expect(filterCommitments([...rows, team], '', 'line:l2').map((r) => r.reference)).toEqual(['CC-2']);
   });
 });

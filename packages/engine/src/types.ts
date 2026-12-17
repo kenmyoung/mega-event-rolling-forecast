@@ -460,4 +460,10 @@ export interface TeamPlan {
   oneTimeRules?: TeamOneTimeRule[];
   /** Per-person overrides and actuals for the one-time rules. */
   oneTimeEntries?: TeamOneTimeEntry[];
+  /**
+   * What the client has been invoiced for each workstream's team, by the
+   * positions' `area`. The invoiced part of a team line's revenue is Actual;
+   * the rest keeps its tiers in proportion.
+   */
+  invoiced?: Record<string, number>;
 }

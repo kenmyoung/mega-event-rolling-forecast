@@ -55,7 +55,7 @@ The team plan is new in the app, so it has no workbook reference. Details are in
 - **Revenue.** Charged days × the role's client day rate. Charged days = days × charged share, and 0 inside an uncharged window.
 - **Cost is not derived from revenue.** Forecast lines cost uncommitted revenue at a margin. Team lines take cost directly from pay, so uncharged time still costs money and lowers GP.
 - **Phasing.** Team lines are phased from their monthly amounts, not spread evenly between start and end months.
-- **Confidence.** Revenue counts as rate-card revenue, Agreed or not by the role's client-rate status. Pay entered for a person counts as Signed cost. Budget pay (open seats, and people whose pay is not entered yet) counts as Quoted, an estimated cost as Estimated. Months with recorded actuals count as Actual cost and replace that month's planned cost. Ranges use the quantity band for the position's tier and the client- and supplier-rate bands; revenue from open seats uses the tier one step less firm (tiers are listed least firm first).
+- **Confidence.** Revenue counts as rate-card revenue, Agreed or not by the role's client-rate status. Pay entered for a person counts as Signed cost. Budget pay (open seats, and people whose pay is not entered yet) counts as Quoted, an estimated cost as Estimated. Months with recorded actuals count as Actual cost and replace that month's planned cost. Ranges use the quantity band for the team's tier and the client- and supplier-rate bands; revenue from open seats uses the tier one step less firm (tiers are listed least firm first).
 
 ### Seats and people
 
@@ -75,6 +75,15 @@ The weekly headcount is the plan: how many seats a position needs each working d
 
 This departs from the earlier team rule, where every planned seat earned revenue: a planned week before the as-of date with nobody in the seat now earns nothing.
 
+### Team maturity and client invoices
+
+Before, each team position carried its own tier, and nothing could be invoiced against a team. Now each workstream's team has one tier, like a forecast line, and client invoices can name a team. This changes the firmness split and the ranges of team lines, not team revenue or cost.
+
+- **One tier per team.** The app gives the engine every position of a workstream at its team's tier (`TeamPosition.tier`), Allowance, Estimate, Submitted or Approved. Filled days are at that tier and open seats one step less firm, as before. At Allowance the team counts its planned positions in the Allowance range; there is no assumption to fall back to.
+- **Client invoices.** `TeamPlan.invoiced` gives each workstream's invoiced amount. Revenue already at Actual (none today) stays; of the rest, the invoiced amount, capped at that rest, moves to `revActual`, and each other tier and the rate-card revenue scale down by the same share. The downside and upside scale the same way, so the invoiced part has no range. With nothing invoiced the results are exactly as before.
+- **Revisions.** While a team's revision is open the app hands the engine what the client approved for each position (headcount, charge-out role, charged share, uncharged windows), and a position added in the revision with charged share 0, so the forecast keeps the approved revenue until the client approves the revision. Cost follows the people and pay as always. The engine has no notion of a revision.
+- **Upgrading.** Each team takes the least firm tier among its positions, with Actual counted as Approved (a team is never put at Actual). A typed area is matched to the Workstreams list ignoring capitals and end spaces, so two spellings of one workstream become one team line. A team whose positions were at different tiers therefore moves some revenue to a less firm tier and widens its revenue and cost ranges, since both take the quantity band of the tier; a team whose positions shared a tier is unchanged. No team revenue or cost moves.
+
 ## Line maturity (departs from the v3 workbook)
 
 The workbook gives a line several ways to hold revenue at once: an assumption, quantity rows each with their own tier, an approved client budget, a fixed contract and change orders, with a precedence rule to pick one. The app replaces all of that with one path per line. This is a deliberate change to the calculation, so the reference cases were converted with it (see `test-data/reference/README.md`).
@@ -89,7 +98,7 @@ The workbook gives a line several ways to hold revenue at once: an assumption, q
 - **Range.** Invoiced revenue does not move. For a Rate card line past Allowance the rest scales by its rows' downside and upside, where each row takes the quantity band of the line's tier times its own client rate band. For an amount or an assumption the rest takes the quantity band of the line's tier: a Fixed line approved at an amount is ranged by the Approved percentages, and any line at Allowance by the Allowance percentages. The revenue lump-sum bands are not read. Cost ranges are as before.
 - **Certainty grids.** Counted rows only, each in the row of its line's tier.
 - **Checks.** See item 4 above. `health.estimatesNotReady` counts Rate card lines at Allowance that already have quantity rows.
-- **Team lines** are untouched: a team position keeps its own tier and its revenue is split by tier as before.
+- **Team lines** follow their team's tier: see [Team maturity and client invoices](#team-maturity-and-client-invoices).
 
 How the tier moves (who can mark an estimate ready, submit and record approval, and how a venue plan carries its lines) is application behaviour, described in [VENUE_PLANS.md](VENUE_PLANS.md) and [PROGRAM_SETUP.md](PROGRAM_SETUP.md). One known limit: while a revision is open the approved rows are priced at today's rates, since no approved charge is stored; changes that would reprice approved labor rows are refused instead.
 

@@ -12,8 +12,14 @@ afterAll(async () => { await ctx.close(); });
 
 const url = (p: string) => `/programs/${ctx.programId}${p}`;
 
+/** A position as the API takes it: its workstream and charge-out role picked by name and code. */
+async function body(p: Record<string, unknown> & { area: string; roleCode?: string }) {
+  const { area, roleCode, ...rest } = p;
+  return { ...rest, workstreamId: await ctx.listId('workstream', area), roleItemId: roleCode ? ((await ctx.pick(roleCode)) as { itemId: string }).itemId : null };
+}
+
 const position = {
-  code: 'T-001', area: 'Central', title: 'Team lead', employment: 'Employee', roleCode: 'LAB-SUP', tier: 'Approved',
+  area: 'Central', title: 'Team lead', employment: 'Employee', roleCode: 'LAB-SUP',
   annualSalary: 130_000, benefitsAssumptionKey: 'A-001', bonusAssumptionKey: 'A-002',
   weeks: { '2029-06-04': 1, '2029-06-11': 1, '2029-06-18': 2 },
 };
@@ -25,15 +31,20 @@ describe('team plan', () => {
   it('lets a director add a position once assumptions exist', async () => {
     const director = await ctx.as('director@example.com');
     before = (await director('GET', url('/cockpit'))).json().kpis;
-    expect((await director('POST', url('/team/positions'), position)).statusCode).toBe(400); // unknown assumption
+    expect((await director('POST', url('/team/positions'), await body(position))).statusCode).toBe(400); // unknown assumption
     // The app gives each new assumption the next key.
     for (const [key, value] of [['A-001', 0.3], ['A-002', 0.1]] as const)
       expect((await director('POST', url('/assumptions'), { value, purpose: 'Team cost rate', description: 'Team pay' })).json()).toMatchObject({ key, status: 'Active' });
-    const res = await director('POST', url('/team/positions'), position);
+    const res = await director('POST', url('/team/positions'), await body(position));
     expect(res.statusCode, res.body).toBe(201);
     id = res.json().id;
-    expect((await director('POST', url('/team/positions'), position)).statusCode).toBe(409);
-    expect((await director('POST', url('/team/positions'), { ...position, code: 'T-X', tier: 'Nope' })).statusCode).toBe(400);
+    // The app gives the code.
+    expect(res.json().code).toBe('P-001');
+    // A workstream must be a value of the Workstreams list, and a charge-out role an item priced as Labor.
+    const notAWorkstream = await director('POST', url('/team/positions'), { ...(await body(position)), workstreamId: await ctx.listId('unit', 'each') });
+    expect(notAWorkstream.json().error).toMatch(/not in the Workstreams list/);
+    const print = ((await ctx.pick('PRN-001')) as { itemId: string }).itemId;
+    expect((await director('POST', url('/team/positions'), { ...(await body(position)), roleItemId: print })).json().error).toMatch(/A charge-out role is an item priced as Labor/);
   });
 
   it('prices the position and adds a team line to the cockpit', async () => {
@@ -102,10 +113,11 @@ describe('team plan', () => {
 
   it('estimates cost from the role rate and fallback margin when salary is blank, and flags it', async () => {
     const director = await ctx.as('director@example.com');
-    const res = await director('POST', url('/team/positions'), { ...position, code: 'T-002', annualSalary: 0, weeks: { '2029-07-02': 1 } });
+    const res = await director('POST', url('/team/positions'), await body({ ...position, annualSalary: 0, weeks: { '2029-07-02': 1 } }));
     expect(res.statusCode, res.body).toBe(201);
+    expect(res.json().code).toBe('P-002');
     const team = (await director('GET', url('/team'))).json();
-    const p = team.positions.find((x: { code: string }) => x.code === 'T-002');
+    const p = team.positions.find((x: { code: string }) => x.code === 'P-002');
     expect(p.costEstimated).toBe(true);
     expect(p.loadedDayCost).toBeCloseTo(p.clientRate * (1 - p.estimateMargin), 6);
     expect(p.cost).toBeCloseTo(5 * p.loadedDayCost, 6);
@@ -115,7 +127,7 @@ describe('team plan', () => {
     const cockpit = (await director('GET', url('/cockpit'))).json();
     expect(cockpit.attention.teamWithoutPay).toBe(1);
     expect(cockpit.attention.teamEstimatedCost).toBeCloseTo(p.cost, 2);
-    const cur = (await director('GET', url('/team'))).json().positions.find((x: { code: string }) => x.code === 'T-002');
+    const cur = (await director('GET', url('/team'))).json().positions.find((x: { code: string }) => x.code === 'P-002');
     expect((await director('DELETE', url(`/team/positions/${cur.id}`), { version: cur.version, reason: 'Test only' })).statusCode).toBe(200);
   });
 
@@ -165,20 +177,29 @@ describe('importing a staffing sheet', () => {
     ]);
     expect(s.positions[0]).toMatchObject({ sheetRate: 900, sheetDays: 15, weeks: { '2029-01-01': 1, '2029-01-08': 1, '2029-01-15': 1 } });
     expect(s.positions[2].warning).toContain('10 days');
+    // Each workstream the sheet names is matched to the Workstreams list; these are not in it yet.
+    expect(res.json().workstreams).toEqual([{ name: 'OFFICE', id: null, retired: false }, { name: 'FIELD', id: null, retired: false }]);
+    expect(res.json().canAddWorkstreams).toBe(false);
   });
 
-  it('adds the chosen positions in one step, and refuses taken codes', async () => {
+  it('adds the chosen positions in one step, adding a workstream only for someone who maintains lists', async () => {
     const finance = await ctx.as('finance@example.com');
     const positions = [
-      { code: 'S-1', area: 'OFFICE', title: 'Coordinator', tier: 'Allowance', weeks: { '2029-07-02': 1, '2029-07-09': 1 } },
-      { code: 'S-2', area: 'OFFICE', title: 'Assistant', tier: 'Allowance', weeks: { '2029-07-02': 1 } },
+      { workstream: 'OFFICE', title: 'Coordinator', weeks: { '2029-07-02': 1, '2029-07-09': 1 } },
+      { workstream: 'office ', title: 'Assistant', weeks: { '2029-07-02': 1 } },
     ];
-    const res = await finance('POST', url('/team/positions/bulk'), { positions });
+    const refused = await finance('POST', url('/team/positions/bulk'), { positions });
+    expect(refused.statusCode).toBe(400);
+    expect(refused.json().error).toMatch(/The Workstreams list has no OFFICE/);
+    const admin = await ctx.as('admin@example.com');
+    const res = await admin('POST', url('/team/positions/bulk'), { positions });
     expect(res.statusCode, res.body).toBe(201);
-    expect(res.json().created).toBe(2);
-    expect((await finance('POST', url('/team/positions/bulk'), { positions })).statusCode).toBe(409);
+    expect(res.json()).toMatchObject({ created: 2, workstreamsAdded: ['OFFICE'] });
+    // Now the list has it, the finance lead can load more under it.
+    expect((await finance('POST', url('/team/positions/bulk'), { positions })).statusCode).toBe(201);
     const team = (await finance('GET', url('/team'))).json();
-    expect(team.positions.filter((p: any) => p.area === 'OFFICE').map((p: any) => p.days)).toEqual([10, 5]);
+    expect(team.positions.filter((p: any) => p.area === 'OFFICE').map((p: any) => p.days)).toEqual([10, 5, 10, 5]);
+    expect(team.areas.find((a: any) => a.area === 'OFFICE')).toMatchObject({ tier: 'Allowance', revision: null });
     const production = await ctx.as('production@example.com');
     expect((await production('POST', url('/team/positions/bulk'), { positions })).statusCode).toBe(403);
   });
@@ -187,14 +208,14 @@ describe('importing a staffing sheet', () => {
 describe('people on the team plan', () => {
   let positionId = '';
   const seat = {
-    code: 'H-001', area: 'Central', title: 'Coordinator', employment: 'Employee', roleCode: 'LAB-SUP', tier: 'Approved',
+    area: 'Central', title: 'Coordinator', employment: 'Employee', roleCode: 'LAB-SUP',
     annualSalary: 104_000, weeks: { '2029-06-04': 2, '2029-06-11': 2, '2029-06-18': 2, '2029-06-25': 2 },
   };
   const find = (team: any) => team.positions.find((p: any) => p.id === positionId);
 
   it('starts with every seat open and forecast as Unfilled', async () => {
     const director = await ctx.as('director@example.com');
-    const res = await director('POST', url('/team/positions'), seat);
+    const res = await director('POST', url('/team/positions'), await body(seat));
     expect(res.statusCode, res.body).toBe(201);
     positionId = res.json().id;
     const p = find((await director('GET', url('/team'))).json());
@@ -301,7 +322,7 @@ describe('days the plan leaves empty', () => {
     const director = await ctx.as('director@example.com');
     // One seat with a two-week break left out of the plan.
     const weeks = { '2029-06-04': 1, '2029-06-11': 1, '2029-06-25': 1, '2029-07-02': 1 };
-    const res = await director('POST', url('/team/positions'), { code: 'N-001', area: 'Central', title: 'Director', roleCode: 'LAB-SUP', tier: 'Approved', annualSalary: 150_000, weeks });
+    const res = await director('POST', url('/team/positions'), await body({ area: 'Central', title: 'Director', roleCode: 'LAB-SUP', annualSalary: 150_000, weeks }));
     expect(res.statusCode, res.body).toBe(201);
     const id = res.json().id;
     expect((await director('POST', url('/team/people'), { positionId: id, name: 'Person F', startDate: '2029-06-04' })).statusCode).toBe(201);
@@ -330,10 +351,7 @@ describe('one-time team costs', () => {
 
   it('lets the director add rules once their assumptions exist, and costs each new person', async () => {
     const director = await ctx.as('director@example.com');
-    const res = await director('POST', url('/team/positions'), {
-      code: 'O-001', area: 'Onboard', title: 'Analyst', roleCode: 'LAB-SUP', tier: 'Approved', annualSalary: 90_000,
-      weeks: { '2029-07-02': 2, '2029-07-09': 2 },
-    });
+    const res = await director('POST', url('/team/positions'), await body({ area: 'Onboard', title: 'Analyst', roleCode: 'LAB-SUP', annualSalary: 90_000, weeks: { '2029-07-02': 2, '2029-07-09': 2 } }));
     expect(res.statusCode, res.body).toBe(201);
     positionId = res.json().id;
     const before = find((await director('GET', url('/team'))).json()).cost;

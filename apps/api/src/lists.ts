@@ -1,20 +1,18 @@
 // Program lists: what uses each value, and the rules that keep a list and the
 // records that pick from it in step.
 //
-// A field that picks from a list becomes a true link in the pass that owns
-// its record. Until then the record holds the value's name, so "in use" and
-// rename both work by name here, ignoring capitals and spaces at the ends.
-// Only a team position's area still does. Every other field is a link (a
-// forecast line's workstream and categories, a labor row's phase, a cost
+// Every field that picks from a list is a link (a forecast line's workstream
+// and categories, a team position's workstream, a labor row's phase, a cost
 // row's unit, an assumption's unit, a catalog item's unit and discipline, a
 // mix's unit, a venue's cluster, a venue window's phase): it is counted
-// through the link and needs nothing from a rename.
+// through the link and needs nothing from a rename. USES is kept for a field
+// that would hold a value by name, and holds none now.
 
 import { and, asc, eq, isNull, sql } from 'drizzle-orm';
 import type { AnyPgColumn, PgTable } from 'drizzle-orm/pg-core';
 import { listKey, LIST_LABELS, REFERENCE_LISTS, STARTER_LIST_VALUES, type ReferenceList } from '@rolling-forecast/domain';
 import type { Db } from './db/client.js';
-import { assumptionDefs, catalogItems, expenseRows, forecastLines, mixProfiles, quantityRows, referenceItems, supplierAssignments, teamPositions, venueWindows, venues } from './db/schema.js';
+import { assumptionDefs, catalogItems, clientCommitments, expenseRows, forecastLines, mixProfiles, quantityRows, referenceItems, supplierAssignments, teamPositions, teamWorkstreams, venueWindows, venues } from './db/schema.js';
 
 export type ListRow = typeof referenceItems.$inferSelect;
 
@@ -33,7 +31,7 @@ const use = <T extends PgTable & { programId: AnyPgColumn; deletedAt: AnyPgColum
 
 /** The text fields that still carry a list's values by name. */
 const USES: Record<ReferenceList, Use[]> = {
-  workstream: [use(teamPositions, teamPositions.area, 'team position', 'team positions')],
+  workstream: [],
   revenue_category: [],
   expense_category: [],
   unit: [],
@@ -50,6 +48,8 @@ const ASSUMPTIONS: [string, string] = ['assumption', 'assumptions'];
 const ITEMS: [string, string] = ['catalog item', 'catalog items'];
 const ASSIGNMENTS: [string, string] = ['supplier assignment', 'supplier assignments'];
 const MIX_PROFILES: [string, string] = ['mix profile', 'mix profiles'];
+const POSITIONS: [string, string] = ['team position', 'team positions'];
+const TEAM_INVOICES: [string, string] = ['client invoice on its team', 'client invoices on its team'];
 
 export interface Usage {
   total: number;
@@ -93,7 +93,19 @@ export async function listUsage(db: Db, programId: string, lists: readonly Refer
       .groupBy(key);
     for (const r of rows) add(list, r.key, what, r.n);
   };
-  if (lists.includes('workstream')) await linked('workstream', forecastLines, forecastLines.workstreamId, LINES);
+  if (lists.includes('workstream')) {
+    await linked('workstream', forecastLines, forecastLines.workstreamId, LINES);
+    await linked('workstream', teamPositions, teamPositions.workstreamId, POSITIONS);
+    // A client invoice on a workstream's team keeps the workstream in use after its positions go.
+    const rows = await db
+      .select({ key, n: sql<number>`count(*)::int` })
+      .from(clientCommitments)
+      .innerJoin(teamWorkstreams, eq(teamWorkstreams.id, clientCommitments.teamId))
+      .innerJoin(referenceItems, eq(referenceItems.id, teamWorkstreams.workstreamId))
+      .where(and(eq(clientCommitments.programId, programId), isNull(clientCommitments.deletedAt)))
+      .groupBy(key);
+    for (const r of rows) add('workstream', r.key, TEAM_INVOICES, r.n);
+  }
   if (lists.includes('revenue_category')) await linked('revenue_category', forecastLines, forecastLines.revenueCategoryId, LINES);
   if (lists.includes('expense_category')) await linked('expense_category', forecastLines, forecastLines.expenseCategoryId, LINES);
   if (lists.includes('unit')) {
