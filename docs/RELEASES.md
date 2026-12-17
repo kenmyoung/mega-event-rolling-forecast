@@ -41,6 +41,37 @@ Backups run `pg_dump` inside the Docker database container when it is up,
 otherwise the PostgreSQL client tools on your PATH. Hosted environments use
 the platform's backups instead, with `BACKUP_BEFORE_MIGRATE=off`.
 
+## The integrity check
+
+`pnpm db:check` counts what the database cannot check itself, and lists the
+records: a live record that links to a removed one (records are only marked
+removed, so a foreign key does not stop it), a link to a record of another
+program, and rules that span records (a person who replaces someone on another
+position, a position whose workstream has no team, an approved copy naming a
+removed role, held rows on a line with no revision, a row placed on another
+venue's window, a client invoice on an Expense line, an import or snapshot
+outside its system lists). The expected answer is 0.
+
+It never blocks anything. It runs after every database update (`pnpm dev`,
+`pnpm db:migrate`) and every `pnpm restore`, and after every import commit,
+where its result is the last entry of the import's load log. While it finds
+anything, system admins see a notice on the programs page.
+
+## The schema guard and the generated dictionary
+
+Every database column is one of: a **link** (foreign key), a **value** (a
+number, date or flag, or text and JSON listed as typed in
+`apps/api/src/db/columns.ts`), a **system list** the database checks, or one of
+a short named list of **exceptions** (audit trail, snapshot copies, import file
+contents, codes kept from old data, approved copies). `test/schema-guard.test.ts`
+fails on a column that is none of these, so a new column cannot copy a list
+value or name a record by text without someone deciding that is right.
+
+[docs/DATA_DICTIONARY.md](DATA_DICTIONARY.md) is generated from the database
+definition by `pnpm db:dictionary`: every table and column, its kind, and what
+it links to. The same test fails when the file is out of date. The data
+dictionary document keeps what each field means.
+
 ## Rules for database changes
 
 - A database change is always a new migration (`pnpm --filter @rolling-forecast/api db:generate`). A migration that has shipped is never edited or removed.

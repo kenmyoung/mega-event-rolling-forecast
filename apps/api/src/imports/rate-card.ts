@@ -29,9 +29,11 @@ export interface CurrentRates {
   proposedClientRental?: Map<string, RentalTermsInput>;
   /** The ids of the program's day types and shifts that a rate can carry a price for. */
   dayTypeCodes?: Set<string>;
-  /** Names already in the program's Units and Disciplines lists, as name keys (see listKey). */
-  units?: Set<string>;
-  disciplines?: Set<string>;
+  /** The program's Units and Disciplines lists: name key (see listKey) → the value as the list spells it. */
+  units?: Map<string, string>;
+  disciplines?: Map<string, string>;
+  /** Whether the person loading may add values to the lists. Left out, they may. */
+  mayAddListValues?: boolean;
   /** Keys of the live assumptions whose purpose is Margin: the ones an item's estimated cost margin may name. */
   marginKeys?: Set<string>;
 }
@@ -52,7 +54,8 @@ export type LogType =
   | 'mapping'
   | 'changed'
   | 'new_supplier'
-  | 'over_invoiced';
+  | 'over_invoiced'
+  | 'integrity';
 
 export interface LogEntry {
   level: LogLevel;
@@ -105,8 +108,10 @@ export interface RateCardPlan {
   clientRates: PlannedClientRate[];
   supplierRates: PlannedSupplierRate[];
   newSuppliers: string[];
-  /** Units and disciplines on the new items that the program's lists don't have yet. A commit adds them. */
+  /** Units and disciplines on the new items that the program's lists don't have and that no pick settles. A commit adds them. */
   newListValues: { unit: string[]; discipline: string[] };
+  /** Values the lists lack that the preview settled with a pick from the list: the file's value and the list value used. */
+  pickedListValues?: { unit: { value: string; to: string }[]; discipline: { value: string; to: string }[] };
   log: LogEntry[];
   summary: {
     rowsRead: number;
@@ -439,10 +444,6 @@ export function planRateCard(sheets: Sheet[], mapping: RateCardMapping, current:
   }
 
   const rates = [...clientRates.values()];
-  const missingFrom = (have: Set<string> | undefined, values: string[]) => {
-    const seen = new Set(have ?? []);
-    return values.filter((v) => v.trim() && !seen.has(listKey(v)) && seen.add(listKey(v))).map((v) => v.trim());
-  };
   const created = [...newItems.values()];
   // An estimated cost margin must be a live assumption whose purpose is Margin; an item that names anything else loads without one.
   if (current.marginKeys) {
@@ -454,7 +455,35 @@ export function planRateCard(sheets: Sheet[], mapping: RateCardMapping, current:
     }
     for (const key of refused) log.push({ level: 'warning', type: 'mapping', sheet: '', row: null, code: '', message: `Estimated cost margin '${key}' is not a live assumption with the purpose Margin – new items load without one` });
   }
-  const newListValues = { unit: missingFrom(current.units, created.map((i) => i.unit)), discipline: missingFrom(current.disciplines, created.map((i) => i.discipline)) };
+  // A unit or discipline matches its list ignoring capitals and links to that list value, whether it came from
+  // the file or from the saved layout. A value the list lacks takes the list value picked for it in the preview;
+  // otherwise the commit adds it to the list, which needs the right to maintain lists.
+  const settle = (list: 'unit' | 'discipline', have: Map<string, string> | undefined) => {
+    const picks = mapping.listPicks?.[list] ?? {};
+    const missing = new Map<string, string>();
+    const picked = new Map<string, { value: string; to: string }>();
+    for (const item of created) {
+      const value = item[list].trim();
+      if (!value) continue;
+      const key = listKey(value);
+      const known = have?.get(key);
+      const pick = picks[key] !== undefined ? have?.get(listKey(picks[key]!)) : undefined;
+      // A value the list has keeps the file's spelling here: the commit links it to the list value by its key,
+      // so adding a value to the list by hand after the preview does not make the preview stale.
+      if (known) continue;
+      if (pick) {
+        if (!picked.has(key)) picked.set(key, { value, to: pick });
+        item[list] = pick;
+      } else if (!missing.has(key)) missing.set(key, value);
+    }
+    if (current.mayAddListValues === false)
+      for (const value of missing.values())
+        log.push({ level: 'error', type: 'unknown_item', sheet: '', row: null, code: value, message: `${value} is not in the ${list === 'unit' ? 'Units' : 'Disciplines'} list. Pick a ${list} from the list for it, or ask someone who maintains lists to add it.` });
+    return { missing: [...missing.values()], picked: [...picked.values()] };
+  };
+  const units = settle('unit', current.units);
+  const disciplines = settle('discipline', current.disciplines);
+  const newListValues = { unit: units.missing, discipline: disciplines.missing };
   const count = (t: LogType) => log.filter((l) => l.type === t).length;
   return {
     newItems: [...newItems.values()],
@@ -462,6 +491,7 @@ export function planRateCard(sheets: Sheet[], mapping: RateCardMapping, current:
     supplierRates,
     newSuppliers: [...newSuppliers],
     newListValues,
+    pickedListValues: { unit: units.picked, discipline: disciplines.picked },
     log,
     summary: {
       rowsRead,

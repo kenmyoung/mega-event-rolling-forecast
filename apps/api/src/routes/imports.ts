@@ -37,7 +37,8 @@ import { conflict, forbidden, HttpError, notFound } from '../http.js';
 import { applyPlan, currentRates } from '../imports/apply.js';
 import { readCsv } from '../imports/csv.js';
 import { applyRecordPlan, currentRecords, planRecords, RECORD_FIELDS, type RecordPlan } from '../imports/records.js';
-import { planRateCard, type RateCardPlan } from '../imports/rate-card.js';
+import { planRateCard, type LogEntry, type RateCardPlan } from '../imports/rate-card.js';
+import { integrityCheck } from '../db/integrity.js';
 import { describeSheets, readWorkbook, type Sheet } from '../imports/workbook.js';
 
 const XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
@@ -98,6 +99,7 @@ const previewOf = (r: ImportRow) => {
     supplierRates: plan.supplierRates.map(({ replaces, ...rest }) => ({ ...rest, replaces: replaces.length })),
     newSuppliers: plan.newSuppliers,
     newListValues: plan.newListValues ?? { unit: [], discipline: [] },
+    pickedListValues: plan.pickedListValues ?? { unit: [], discipline: [] },
   };
 };
 
@@ -180,6 +182,13 @@ export function importRoutes(app: FastifyInstance, db: Db) {
     return ok ? { ...previous, sheets: mapped } : null;
   }
 
+  /** What a rate card preview offers for a unit or discipline the lists lack: the list's live values, and whether the person may add one. */
+  async function listChoices(programId: string, who: Principal) {
+    const lists = await readLists(db, programId);
+    const offered = (list: ReferenceList) => lists.filter((r) => r.list === list && !r.retiredAt).map((r) => r.value);
+    return { listChoices: { unit: offered('unit'), discipline: offered('discipline') }, canAddListValues: can(who, 'reference.manage') };
+  }
+
   /** The program's day types and shifts, which name the day-price columns of labor cards. */
   const dayTypesOf = (programId: string): Promise<DayTypeRef[]> => priceRefs(db, programId);
 
@@ -235,14 +244,14 @@ export function importRoutes(app: FastifyInstance, db: Db) {
     // A filled-in template needs no mapping: go straight to the preview.
     const fromTemplate = templateMapping(sheets, dayTypes);
     if (fromTemplate) clientCardRight(who, fromTemplate);
-    const planned = fromTemplate ? { mapping: fromTemplate, plan: planRateCard(sheets, fromTemplate, await currentRates(db, programId)), status: 'previewed' } : { status: 'uploaded' };
+    const planned = fromTemplate ? { mapping: fromTemplate, plan: planRateCard(sheets, fromTemplate, { ...(await currentRates(db, programId)), mayAddListValues: can(who, 'reference.manage') }), status: 'previewed' } : { status: 'uploaded' };
     const [row] = await db
       .insert(imports)
       .values({ programId, kind: 'rate_card', fileName, sha256: createHash('sha256').update(body as Buffer).digest('hex'), sheets, ...planned, createdBy: who.userId, updatedBy: who.userId })
       .returning();
 
     reply.status(201);
-    return { ...(row!.plan ? previewOf(row!) : summaryOf(row!)), sheets: sheetsFor(sheets, dayTypes), dayTypes, suggestedMapping: fromTemplate ?? (await suggestMapping(programId, sheets)) };
+    return { ...(row!.plan ? previewOf(row!) : summaryOf(row!)), ...(await listChoices(programId, who)), sheets: sheetsFor(sheets, dayTypes), dayTypes, suggestedMapping: fromTemplate ?? (await suggestMapping(programId, sheets)) };
   });
 
   /**
@@ -298,7 +307,7 @@ export function importRoutes(app: FastifyInstance, db: Db) {
 
   app.get('/programs/:programId/imports/:importId', async (req) => {
     const { programId, importId } = req.params as { programId: string; importId: string };
-    const { row } = await load(req, programId, importId);
+    const { row, who } = await load(req, programId, importId);
     const sheets = row.sheets as Sheet[];
     // Enough to resume work on an import: its sheets, the fields a record kind
     // understands, and the mapping last used or the one suggested from history.
@@ -308,14 +317,15 @@ export function importRoutes(app: FastifyInstance, db: Db) {
     }
     const dayTypes = await dayTypesOf(programId);
     const mapping = row.mapping ?? (row.status === 'uploaded' ? (templateMapping(sheets, dayTypes) ?? (await suggestMapping(programId, sheets))) : null);
-    return { ...(row.plan ? previewOf(row) : summaryOf(row)), mapping, sheets: sheetsFor(sheets, dayTypes), dayTypes };
+    return { ...(row.plan ? previewOf(row) : summaryOf(row)), ...(await listChoices(programId, who)), mapping, sheets: sheetsFor(sheets, dayTypes), dayTypes };
   });
 
   /** Plans an import against the current data. */
   async function planImport(t: Db, row: ImportRow, mapping: unknown, who: Principal): Promise<RateCardPlan | RecordPlan> {
     // A purchase order file may name suppliers the program lacks: they are added only for someone who may maintain the catalog.
     if (isRecordKind(row.kind)) return planRecords(row.sheets as Sheet[], mapping as RecordImportMapping, await currentRecords(t, row.programId, row.kind, { maySuppliers: can(who, 'catalog.manage') }));
-    return planRateCard(row.sheets as Sheet[], mapping as RateCardMapping, await currentRates(t, row.programId));
+    // A unit or discipline the lists lack is added only for someone who may maintain lists; anyone else picks one from the list.
+    return planRateCard(row.sheets as Sheet[], mapping as RateCardMapping, { ...(await currentRates(t, row.programId)), mayAddListValues: can(who, 'reference.manage') });
   }
 
   /** Map columns and preview: returns the load log and every change, writes nothing else. */
@@ -337,7 +347,7 @@ export function importRoutes(app: FastifyInstance, db: Db) {
       .set({ mapping, plan: planned, status: 'previewed', version: sql`${imports.version} + 1`, updatedAt: new Date(), updatedBy: who.userId })
       .where(eq(imports.id, importId))
       .returning();
-    return previewOf(after!);
+    return { ...previewOf(after!), ...(isRecordKind(row.kind) ? {} : await listChoices(programId, who)) };
   });
 
   /** Apply the previewed import as one recorded change. */
@@ -345,7 +355,7 @@ export function importRoutes(app: FastifyInstance, db: Db) {
     const { programId, importId } = req.params as { programId: string; importId: string };
     const { who } = await load(req, programId, importId);
     const { version } = importCommitSchema.parse(req.body);
-    return db.transaction(async (tx) => {
+    const committed = await db.transaction(async (tx) => {
       const t = tx as Db;
       const [row] = await t.select().from(imports).where(and(eq(imports.id, importId), eq(imports.programId, programId))).for('update');
       if (!row) throw notFound('Import not found');
@@ -385,7 +395,24 @@ export function importRoutes(app: FastifyInstance, db: Db) {
       });
       return summaryOf(after!);
     });
+    await logIntegrity(importId);
+    return committed;
   });
+
+  /**
+   * After a commit, the integrity check runs on the whole database and its
+   * result joins the import's load log. It never undoes the commit.
+   */
+  async function logIntegrity(importId: string) {
+    const report = await integrityCheck(db);
+    const entries: LogEntry[] = report.total
+      ? report.findings.map((f) => ({ level: 'warning', type: 'integrity', sheet: '', row: null, code: '', message: `Integrity check after this import: ${f.label}: ${f.count}. Run pnpm db:check for the records.` }))
+      : [{ level: 'info', type: 'integrity', sheet: '', row: null, code: '', message: 'Integrity check after this import: nothing to put right.' }];
+    await db
+      .update(imports)
+      .set({ plan: sql`jsonb_set(${imports.plan}, '{log}', coalesce(${imports.plan}->'log', '[]'::jsonb) || ${JSON.stringify(entries)}::jsonb)` })
+      .where(eq(imports.id, importId));
+  }
 
   app.post('/programs/:programId/imports/:importId/discard', async (req) => {
     const { programId, importId } = req.params as { programId: string; importId: string };

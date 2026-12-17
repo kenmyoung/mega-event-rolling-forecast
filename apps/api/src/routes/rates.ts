@@ -248,7 +248,7 @@ export function rateRoutes(app: FastifyInstance, db: Db) {
         const uses = (await itemUsage(t, programId, [itemId])).get(itemId);
         // A quantity row and a team position take their shape from the item's pricing model.
         if (pricingChanges && rowUses(uses)) {
-          const rows = { total: rowUses(uses), parts: uses!.parts.filter((p) => p.what[0] === 'quantity row' || p.what[0] === 'team position') };
+          const rows = { total: rowUses(uses), parts: uses!.parts.filter((p) => p.what[0] === 'quantity row' || p.what[0] === 'team position' || p.what[0] === 'team position as approved') };
           throw conflict(`${before.code} is used by ${describeUse(rows)}, so its pricing model cannot change. Add a new item for the other pricing model, or clear those first.`);
         }
         if (sideChanges && changes.side === 'Cost') {

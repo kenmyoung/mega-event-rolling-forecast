@@ -116,6 +116,8 @@ const MIXES: What = ['mix', 'mixes'];
 const VARIANTS: What = ['variant', 'variants'];
 const ROWS: What = ['quantity row', 'quantity rows'];
 const POSITIONS: What = ['team position', 'team positions'];
+/** A position whose team has a revision open still earns from the role the client approved. */
+const APPROVED_POSITIONS: What = ['team position as approved', 'team positions as approved'];
 const ORDERS: What = ['purchase order', 'purchase orders'];
 const ASSIGNMENTS: What = ['supplier assignment', 'supplier assignments'];
 
@@ -135,13 +137,15 @@ const n = sql<number>`count(*)::int`;
 /**
  * What uses each item: its rates and quotes, the recipes and mixes it is in,
  * its variants, the quantity rows that link to it, the team positions that
- * have it as their charge-out role and the supplier assignments made for it.
+ * have it as their charge-out role (or had it when the client approved them,
+ * while a revision is open) and the supplier assignments made for it.
  */
 export async function itemUsage(db: Db, programId: string, itemIds?: string[]): Promise<Map<string, Usage>> {
   const out = new Counts();
   if (itemIds && !itemIds.length) return out.byId;
   const only = (col: AnyPgColumn) => (itemIds ? inArray(col, itemIds) : undefined);
-  const [rates, quotes, asClient, asComponent, inMixes, variants, rows, positions, assigned] = await Promise.all([
+  const approvedRole = sql<string | null>`${teamPositions.approved}->>'roleItemId'`;
+  const [rates, quotes, asClient, asComponent, inMixes, variants, rows, positions, assigned, asApproved] = await Promise.all([
     db.select({ id: clientRates.itemId, n }).from(clientRates).where(and(eq(clientRates.programId, programId), isNull(clientRates.deletedAt), inArray(clientRates.lifecycle, ['Active', 'Proposed']), only(clientRates.itemId))).groupBy(clientRates.itemId),
     db.select({ id: supplierRates.itemId, n }).from(supplierRates).where(and(eq(supplierRates.programId, programId), isNull(supplierRates.deletedAt), only(supplierRates.itemId))).groupBy(supplierRates.itemId),
     db.select({ id: recipes.clientItemId, n }).from(recipes).where(and(eq(recipes.programId, programId), isNull(recipes.deletedAt), only(recipes.clientItemId))).groupBy(recipes.clientItemId),
@@ -156,6 +160,11 @@ export async function itemUsage(db: Db, programId: string, itemIds?: string[]): 
     db.select({ id: quantityRows.itemId, n }).from(quantityRows).where(and(eq(quantityRows.programId, programId), isNull(quantityRows.deletedAt), only(quantityRows.itemId))).groupBy(quantityRows.itemId),
     db.select({ id: teamPositions.roleItemId, n }).from(teamPositions).where(and(eq(teamPositions.programId, programId), isNull(teamPositions.deletedAt), only(teamPositions.roleItemId))).groupBy(teamPositions.roleItemId),
     db.select({ id: supplierAssignments.itemId, n }).from(supplierAssignments).where(and(eq(supplierAssignments.programId, programId), isNull(supplierAssignments.deletedAt), only(supplierAssignments.itemId))).groupBy(supplierAssignments.itemId),
+    db
+      .select({ id: approvedRole, n })
+      .from(teamPositions)
+      .where(and(eq(teamPositions.programId, programId), isNull(teamPositions.deletedAt), sql`${approvedRole} is not null`, itemIds ? sql`${approvedRole} in (${sql.join(itemIds.map((i) => sql`${i}`), sql`, `)})` : undefined))
+      .groupBy(approvedRole),
   ]);
   for (const r of rates) out.add(r.id, CLIENT_RATES, r.n);
   for (const r of quotes) out.add(r.id, QUOTES, r.n);
@@ -165,11 +174,12 @@ export async function itemUsage(db: Db, programId: string, itemIds?: string[]): 
   for (const r of rows) out.add(r.id, ROWS, r.n);
   for (const r of positions) out.add(r.id, POSITIONS, r.n);
   for (const r of assigned) out.add(r.id, ASSIGNMENTS, r.n);
+  for (const r of asApproved) out.add(r.id, APPROVED_POSITIONS, r.n);
   return out.byId;
 }
 
-/** How many of the uses are quantity rows and team positions: the records that take their shape from the item. */
-export const rowUses = (u: Usage | undefined) => (u?.parts ?? []).filter((p) => p.what === ROWS || p.what === POSITIONS).reduce((s, p) => s + p.n, 0);
+/** How many of the uses are quantity rows and team positions (as they are or as approved): the records that take their shape from the item. */
+export const rowUses = (u: Usage | undefined) => (u?.parts ?? []).filter((p) => p.what === ROWS || p.what === POSITIONS || p.what === APPROVED_POSITIONS).reduce((s, p) => s + p.n, 0);
 export const usesOf = (u: Usage | undefined, kind: 'clientRates' | 'mixes' | 'rows' | 'recipes' | 'quotes' | 'orders' | 'assignments') =>
   (u?.parts ?? []).filter((p) => p.what === { clientRates: CLIENT_RATES, mixes: MIXES, rows: ROWS, recipes: RECIPES, quotes: QUOTES, orders: ORDERS, assignments: ASSIGNMENTS }[kind]).reduce((s, p) => s + p.n, 0);
 

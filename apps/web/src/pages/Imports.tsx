@@ -43,6 +43,8 @@ const FIELD_LABELS: Record<string, string> = {
   invoiceNumber: 'Invoice number',
   reference: 'Invoice number',
   line: 'Forecast line code',
+  workstream: 'Workstream (its team, instead of a line)',
+  position: 'Position code (when the name is on more than one)',
   amount: 'Amount',
   supplier: 'Supplier',
   status: 'Status',
@@ -311,7 +313,7 @@ function Workspace({ programId, importId }: { programId: string; importId: strin
       {open && (d.kind === 'rate_card' ? <RateCardMapper detail={d} onPreview={(b) => preview.mutate(b)} pending={preview.isPending} /> : <RecordMapper detail={d} onPreview={(b) => preview.mutate(b)} pending={preview.isPending} />)}
       {preview.error && <ErrorBox error={preview.error} />}
 
-      {d.log && <PreviewPanel detail={d} cur={cur} />}
+      {d.log && <PreviewPanel detail={d} cur={cur} onPick={open && d.kind === 'rate_card' && d.mapping ? (picks) => preview.mutate({ ...(d.mapping as object), listPicks: picks }) : undefined} picking={preview.isPending} />}
 
       {open && (
         <div className="action-bar">
@@ -816,7 +818,9 @@ function PickRow({ letter, heading, sample, pick, dayTypes, onChange }: { letter
 const dayPricesText = (d: Record<string, number> | undefined, cur: string) =>
   d && Object.keys(d).length ? Object.entries(d).map(([k, v]) => `${k} ${money(v, cur)}`).join(' · ') : '';
 
-function PreviewPanel({ detail, cur }: { detail: ImportDetail; cur: string }) {
+type ListPicks = { unit: Record<string, string>; discipline: Record<string, string> };
+
+function PreviewPanel({ detail, cur, onPick, picking }: { detail: ImportDetail; cur: string; onPick?: (picks: ListPicks) => void; picking?: boolean }) {
   const s = detail.summary ?? {};
   const kpis =
     detail.kind === 'rate_card'
@@ -850,35 +854,81 @@ function PreviewPanel({ detail, cur }: { detail: ImportDetail; cur: string }) {
           ))}
         </div>
       </section>
-      <NewListValues detail={detail} />
+      <NewListValues detail={detail} onPick={onPick} picking={picking} />
       <LoadLog log={detail.log ?? []} />
       {detail.kind === 'rate_card' ? <RateChanges detail={detail} cur={cur} /> : <RecordChanges detail={detail} cur={cur} />}
     </>
   );
 }
 
-/** Units and disciplines the file names that the program's lists do not have yet. */
-function NewListValues({ detail }: { detail: ImportDetail }) {
-  const groups = (['unit', 'discipline'] as const).map((l) => ({ list: l, values: detail.newListValues?.[l] ?? [] })).filter((g) => g.values.length);
+/**
+ * Units and disciplines the file names that the program's lists do not have.
+ * Each is picked from its list, or added to the list on commit by someone who
+ * may maintain the lists. Capitals are ignored, so "EACH" is the list's "each".
+ */
+function NewListValues({ detail, onPick, picking }: { detail: ImportDetail; onPick?: (picks: ListPicks) => void; picking?: boolean }) {
+  const current = ((detail.mapping as { listPicks?: Partial<ListPicks> } | null)?.listPicks ?? {}) as Partial<ListPicks>;
+  const groups = (['unit', 'discipline'] as const)
+    .map((list) => ({
+      list,
+      rows: [
+        ...(detail.newListValues?.[list] ?? []).map((value) => ({ value, to: '' })),
+        ...(detail.pickedListValues?.[list] ?? []),
+      ],
+    }))
+    .filter((g) => g.rows.length);
   if (!groups.length) return null;
   const done = detail.status === 'committed';
+  const mayAdd = !!detail.canAddListValues;
+  const key = (v: string) => v.trim().toLowerCase();
+  const pick = (list: 'unit' | 'discipline', value: string, to: string) => {
+    const next: ListPicks = { unit: { ...(current.unit ?? {}) }, discipline: { ...(current.discipline ?? {}) } };
+    if (to) next[list][key(value)] = to;
+    else delete next[list][key(value)];
+    onPick?.(next);
+  };
   return (
-    <section className="card" aria-label="New list values">
+    <section className="card" aria-label="Values not in the lists">
       <div className="card-head">
-        <h2>New list values</h2>
-        <span className="hint">{done ? 'Added to the program lists by this import' : 'Not in the program lists yet. Committing adds them. If one is a misspelling, fix the file and upload it again.'}</span>
+        <h2>Units and disciplines not in the lists</h2>
+        <span className="hint">
+          {done
+            ? 'Settled by this import: picked from the list, or added to it'
+            : mayAdd
+              ? 'Pick the list value each one means, or leave it to be added to the list when you commit.'
+              : 'Pick the list value each one means. Only someone who maintains the lists can add a new one.'}
+        </span>
       </div>
       {groups.map((g) => (
-        <div key={g.list} className="new-list-values">
-          <span className="hint">{LIST_LABELS[g.list].name}</span>
-          <ul className="chip-list">
-            {g.values.map((v) => (
-              <li key={v} className="chip blue">
-                {v}
-              </li>
+        <table key={g.list} className="data compact list-picks" aria-label={LIST_LABELS[g.list].name}>
+          <thead>
+            <tr>
+              <th scope="col">{LIST_LABELS[g.list].one.replace(/^./, (c) => c.toUpperCase())} in the file</th>
+              <th scope="col">Use</th>
+            </tr>
+          </thead>
+          <tbody>
+            {g.rows.map((r) => (
+              <tr key={r.value}>
+                <td>{r.value}</td>
+                <td>
+                  {done || !onPick ? (
+                    r.to ? r.to : <span className="chip blue">{done ? 'Added to the list' : 'New'}</span>
+                  ) : (
+                    <select aria-label={`${LIST_LABELS[g.list].one} for ${r.value}`} value={r.to} disabled={picking} onChange={(e) => pick(g.list, r.value, e.target.value)}>
+                      <option value="">{mayAdd ? `Add “${r.value}” to the list` : 'Pick from the list…'}</option>
+                      {(detail.listChoices?.[g.list] ?? []).map((v) => (
+                        <option key={v} value={v}>
+                          {v}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                </td>
+              </tr>
             ))}
-          </ul>
-        </div>
+          </tbody>
+        </table>
       ))}
     </section>
   );
@@ -889,8 +939,11 @@ const LEVEL_LABEL = { error: 'Errors', warning: 'Warnings', info: 'Notes' };
 
 function LoadLog({ log }: { log: LogEntry[] }) {
   const counts = Object.fromEntries(LEVELS.map((l) => [l, log.filter((e) => e.level === l).length])) as Record<LogEntry['level'], number>;
-  const [level, setLevel] = useState<LogEntry['level']>(LEVELS.find((l) => counts[l] > 0) ?? 'error');
+  const first = LEVELS.find((l) => counts[l] > 0) ?? 'error';
+  const [level, setLevel] = useState<LogEntry['level']>(first);
   const [all, setAll] = useState(false);
+  // A new log (a fresh preview, or the integrity check added on commit) opens on its first level with entries.
+  useEffect(() => setLevel(first), [log]); // eslint-disable-line react-hooks/exhaustive-deps
   const shown = log.filter((e) => e.level === level);
   const LIMIT = 200;
   return (

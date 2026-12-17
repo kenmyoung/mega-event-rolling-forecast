@@ -326,7 +326,7 @@ describe('importing finance-system exports', () => {
     const mapping = { kind: 'purchase_orders' as const, sheet: sheets[0]!.name, headerRow: 1, columns: { poNumber: 'A', supplier: 'B', line: 'C', amount: 'D', description: 'E' }, defaults: {}, note: '' };
     const existing = new Map([['p-4', { id: 'x', version: 1, fields: { poNumber: 'P-4', line: 'L-001', amount: 10, supplier: 'Old Vendor', description: '', status: 'Open', sellValueCovered: 0, issuedOn: null, note: '' } }]]);
     const suppliers = new Map([['old vendor', { id: 's1', name: 'Old Vendor', retired: true }], ['known', { id: 's2', name: 'Known', retired: false }]]);
-    const current = { lines: new Map([['L-001', 'l1']]), existing, pos: new Map(), suppliers };
+    const current = { lines: new Map([['l-001', { id: 'l1', code: 'L-001' }]]), existing, pos: new Map(), suppliers };
     const held = planRecords(sheets, mapping, { ...current, maySuppliers: false });
     expect(held.log.map((l) => [l.level, l.message])).toEqual([
       ['warning', 'P-1: New Vendor is not in Suppliers, and adding a supplier needs the right to maintain the catalog. This row is held back.'],

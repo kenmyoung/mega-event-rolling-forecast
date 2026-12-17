@@ -520,6 +520,16 @@ export const rateCardMappingSchema = z.object({
   /** Sheets in priority order: where two client sheets price the same code differently, the earlier one wins. */
   sheets: z.array(rateCardSheetMappingSchema).min(1).max(20),
   note: z.string().trim().max(1000).default(''),
+  /**
+   * Units and disciplines the program's lists lack, settled in the preview with a
+   * value from the list: the file's value (capitals ignored) → the list value.
+   */
+  listPicks: z
+    .object({
+      unit: z.record(z.string().max(100), z.string().trim().min(1).max(100)).default({}),
+      discipline: z.record(z.string().max(100), z.string().trim().min(1).max(100)).default({}),
+    })
+    .default({}),
 });
 export type RateCardMapping = z.infer<typeof rateCardMappingSchema>;
 
@@ -692,6 +702,14 @@ export const invoiceCreateSchema = z.object({
  * commitments, expense-line cost rows or people's one-time team costs.
  */
 export const RECORD_IMPORT_KINDS = ['purchase_orders', 'supplier_invoices', 'client_commitments', 'expense_rows', 'one_time_costs'] as const;
+/** Every kind of import, a system list the database checks. */
+export const IMPORT_KINDS = ['rate_card', ...RECORD_IMPORT_KINDS] as const;
+/** Where an import is: a system list the database checks. */
+export const IMPORT_STATUSES = ['uploaded', 'previewed', 'committed', 'discarded'] as const;
+export type ImportStatus = (typeof IMPORT_STATUSES)[number];
+/** How a snapshot was taken: on demand, or by the month-end run. A system list the database checks. */
+export const SNAPSHOT_KINDS = ['manual', 'month_end'] as const;
+export type SnapshotKind = (typeof SNAPSHOT_KINDS)[number];
 export const recordImportMappingSchema = z.object({
   kind: z.enum(RECORD_IMPORT_KINDS),
   sheet: z.string().min(1).max(100),

@@ -12,6 +12,10 @@
 // updated, identical ones are left alone. Records missing from the file are
 // not touched; an export does not have to be complete.
 //
+// Line codes are compared the same way. A client invoice names a line or a
+// workstream's team, one of the two. A one-time cost finds its person by name,
+// with the position code when the name is on more than one position.
+//
 // A purchase order names its supplier as Suppliers spells it. A name Suppliers
 // lack is listed in the preview and added with the load when the person may
 // maintain the catalog; otherwise its rows are held back. The import kind for
@@ -19,9 +23,9 @@
 // under it keep working, and a saved "type" column is ignored.
 
 import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
-import { EXPENSE_BASES, numberKey, PO_DESCRIPTION_MAX, PO_STATUSES, type RecordImportMapping } from '@rolling-forecast/domain';
+import { EXPENSE_BASES, listKey, numberKey, PO_DESCRIPTION_MAX, PO_STATUSES, type RecordImportMapping } from '@rolling-forecast/domain';
 import type { Db } from '../db/client.js';
-import { clientCommitments, expenseRows, forecastLines, purchaseOrders, referenceItems, supplierInvoices, teamOneTimeEntries, teamOneTimeRules, teamPeople } from '../db/schema.js';
+import { clientCommitments, expenseRows, forecastLines, purchaseOrders, referenceItems, supplierInvoices, teamOneTimeEntries, teamOneTimeRules, teamPeople, teamPositions, teamWorkstreams } from '../db/schema.js';
 import { readCostRows } from '../forecast/line-records.js';
 import { supplierRefs, suppliersByName, type SupplierRef } from '../forecast/order-records.js';
 import type { LogEntry } from './rate-card.js';
@@ -31,7 +35,7 @@ type Kind = RecordImportMapping['kind'];
 type Value = string | number | null;
 
 interface FieldSpec {
-  type: 'text' | 'amount' | 'date' | 'month' | 'line' | 'expenseLine' | 'po' | 'person' | 'rule' | 'choice' | 'unit' | 'supplier';
+  type: 'text' | 'amount' | 'date' | 'month' | 'line' | 'expenseLine' | 'workstream' | 'po' | 'person' | 'position' | 'rule' | 'choice' | 'unit' | 'supplier';
   required?: boolean;
   /** The longest a text may be. */
   max?: number;
@@ -63,7 +67,9 @@ export const RECORD_FIELDS: Record<Kind, Record<string, FieldSpec>> = {
   },
   client_commitments: {
     reference: { type: 'text', required: true },
-    line: { type: 'line', required: true },
+    /** A line's code or a workstream with a team on the team plan: one of the two on each row. */
+    line: { type: 'line', fallback: '' },
+    workstream: { type: 'workstream', fallback: '' },
     amount: { type: 'amount', required: true },
     date: { type: 'date', fallback: null },
     note: { type: 'text', fallback: '' },
@@ -80,6 +86,8 @@ export const RECORD_FIELDS: Record<Kind, Record<string, FieldSpec>> = {
   },
   one_time_costs: {
     person: { type: 'person', required: true },
+    /** The person's position code; needed only when the name is on more than one position. */
+    position: { type: 'position', fallback: '' },
     rule: { type: 'rule', required: true },
     /** The person's amount instead of the rule's; blank = the rule's. */
     override: { type: 'amount', fallback: null },
@@ -93,24 +101,26 @@ export const RECORD_FIELDS: Record<Kind, Record<string, FieldSpec>> = {
 const CHOICE_ALIASES: Record<string, string> = { estimate: 'Estimated', fallback: 'Estimated' };
 
 export interface CurrentRecords {
-  /** Line code → line id. */
-  lines: Map<string, string>;
+  /** Line code key (capitals and end spaces ignored) → the line. */
+  lines: Map<string, { id: string; code: string }>;
   /** Existing records by key, with their comparable fields. */
   existing: Map<string, { id: string; version: number; fields: Record<string, Value> }>;
   /** PO number key → the order as stored (invoices only). */
   pos: Map<string, { id: string; poNumber: string; amount: number; status: string; invoiced: number; supplierId: string | null }>;
   /** Supplier id and invoice number key → the PO number that invoice is on (invoices only). */
   invoiceOwners?: Map<string, string>;
-  /** Expense line codes (cost rows and client invoices). */
+  /** Code keys of Expense lines (cost rows and client invoices). */
   expenseLines?: Set<string>;
+  /** Workstream name key → its team on the team plan (client invoices only). */
+  teams?: Map<string, { id: string; name: string }>;
   /** Supplier name key → the supplier (purchase orders only). */
   suppliers?: Map<string, SupplierRef>;
   /** Whether the person loading may add suppliers (purchase orders only). */
   maySuppliers?: boolean;
   /** Unit name (lower case) → the Units list value (cost rows only). */
   units?: Map<string, { id: string; value: string }>;
-  /** Person name (lower case) → { id, name }, or null when two people share the name (one-time costs only). */
-  people?: Map<string, { id: string; name: string } | null>;
+  /** Person name (lower case) → everyone of that name, each with their position's code (one-time costs only). */
+  people?: Map<string, { id: string; name: string; position: string }[]>;
   /** Rule name (lower case) → { id, name } (one-time costs only). */
   rules?: Map<string, { id: string; name: string }>;
 }
@@ -144,7 +154,7 @@ const recordKey = (kind: Kind, f: Record<string, Value>) =>
     : kind === 'expense_rows'
       ? `${f.line}|${f.description}`
       : kind === 'one_time_costs'
-        ? `${f.person}|${f.rule}`
+        ? `${f.person}|${f.position}|${f.rule}`
         : String(f[keyField(kind)]);
 /** The key a row is matched by: the numbers people type are compared ignoring capitals and end spaces. */
 const matchKey = (kind: Kind, f: Record<string, Value>) =>
@@ -154,7 +164,7 @@ const matchKey = (kind: Kind, f: Record<string, Value>) =>
       ? numberKey(String(f[keyField(kind)]))
       : recordKey(kind, f);
 const recordLabel = (kind: Kind, f: Record<string, Value>, key: string) =>
-  kind === 'supplier_invoices' ? `${f.invoiceNumber} on ${f.poNumber}` : kind === 'expense_rows' ? `${f.line}: ${f.description}` : kind === 'one_time_costs' ? `${f.person}: ${f.rule}` : key;
+  kind === 'supplier_invoices' ? `${f.invoiceNumber} on ${f.poNumber}` : kind === 'expense_rows' ? `${f.line}: ${f.description}` : kind === 'one_time_costs' ? `${f.person} (${f.position}): ${f.rule}` : key;
 /** What a record is worth, for the import's total. */
 const recordValue = (kind: Kind, f: Record<string, Value>) =>
   kind === 'expense_rows' ? Number(f.quantity ?? 1) * Number(f.unitCost ?? 0) : kind === 'one_time_costs' ? Number(f.actual ?? f.override ?? 0) : Number(f.amount ?? 0);
@@ -204,6 +214,8 @@ export function planRecords(sheets: Sheet[], given: RecordImportMapping, current
   for (const [field, spec] of Object.entries(specs)) {
     if (spec.required && !mapping.columns[field] && mapping.defaults[field] === undefined) err(null, '', `Map a column for '${field}'`, 'mapping');
   }
+  const supplies = (field: string) => !!mapping.columns[field] || mapping.defaults[field] !== undefined;
+  if (kind === 'client_commitments' && !supplies('line') && !supplies('workstream')) err(null, '', `Map a column for 'line' or 'workstream'`, 'mapping');
   if (!sheet || log.some((l) => l.level === 'error')) return finish();
 
   const seen = new Map<string, number>();
@@ -263,11 +275,20 @@ export function planRecords(sheets: Sheet[], given: RecordImportMapping, current
           else fields[field] = m;
           break;
         }
-        case 'expenseLine':
-          if (!current.lines.has(text)) { err(rowNo, key0, `${key0}: forecast line ${text} does not exist`, 'unknown_item'); bad = true; }
-          else if (!current.expenseLines?.has(text)) { err(rowNo, key0, `${key0}: forecast line ${text} is not an expense line`, 'invalid'); bad = true; }
-          else fields[field] = text;
+        case 'expenseLine': {
+          // Line codes are compared ignoring capitals and end spaces; the line keeps the spelling it has.
+          const line = current.lines.get(numberKey(text));
+          if (!line) { err(rowNo, key0, `${key0}: forecast line ${text} does not exist`, 'unknown_item'); bad = true; }
+          else if (!current.expenseLines?.has(numberKey(text))) { err(rowNo, key0, `${key0}: forecast line ${line.code} is not an expense line`, 'invalid'); bad = true; }
+          else fields[field] = line.code;
           break;
+        }
+        case 'workstream': {
+          const team = current.teams?.get(listKey(text));
+          if (!team) { err(rowNo, key0, `${key0}: ${text} is not a workstream with a team on the team plan`, 'unknown_item'); bad = true; }
+          else fields[field] = team.name;
+          break;
+        }
         case 'unit': {
           // A cost row's unit is a value of the Units list, spelled as the list spells it.
           const u = current.units?.get(text.toLowerCase());
@@ -275,13 +296,11 @@ export function planRecords(sheets: Sheet[], given: RecordImportMapping, current
           else fields[field] = u.value;
           break;
         }
-        case 'person': {
-          const x = current.people?.get(text.toLowerCase());
-          if (x === undefined) { err(rowNo, key0, `${key0}: no one called ${text} is on the team plan`, 'unknown_item'); bad = true; }
-          else if (x === null) { err(rowNo, key0, `${key0}: more than one person is called ${text}. Rename one on the team plan first.`, 'invalid'); bad = true; }
-          else fields[field] = x.name;
+        case 'person':
+        case 'position':
+          // Settled together once the row is read: a name, and a position code where the name is on more than one.
+          fields[field] = text;
           break;
-        }
         case 'rule': {
           const r = current.rules?.get(text.toLowerCase());
           if (!r) { err(rowNo, key0, `${key0}: there is no one-time cost called ${text}. Use: ${[...(current.rules?.values() ?? [])].map((x) => x.name).join(', ')}`, 'unknown_item'); bad = true; }
@@ -295,10 +314,12 @@ export function planRecords(sheets: Sheet[], given: RecordImportMapping, current
           else fields[field] = match;
           break;
         }
-        case 'line':
-          if (!current.lines.has(text)) { err(rowNo, key0, `${key0}: forecast line ${text} does not exist`, 'unknown_item'); bad = true; }
-          else fields[field] = text;
+        case 'line': {
+          const line = current.lines.get(numberKey(text));
+          if (!line) { err(rowNo, key0, `${key0}: forecast line ${text} does not exist`, 'unknown_item'); bad = true; }
+          else fields[field] = line.code;
           break;
+        }
         case 'po': {
           const po = current.pos.get(numberKey(text));
           if (!po) { err(rowNo, key0, `${key0}: purchase order ${text} does not exist`, 'unknown_item'); bad = true; }
@@ -306,6 +327,29 @@ export function planRecords(sheets: Sheet[], given: RecordImportMapping, current
           break;
         }
       }
+    }
+    if (!bad && kind === 'client_commitments' && !fields.line === !fields.workstream) {
+      err(rowNo, key0, `${key0}: give a line or a workstream, ${fields.line ? 'not both' : 'one of the two'}`);
+      bad = true;
+    }
+    if (!bad && kind === 'one_time_costs') {
+      const named = current.people?.get(String(fields.person).toLowerCase()) ?? [];
+      const code = String(fields.position ?? '');
+      const on = code ? named.filter((p) => numberKey(p.position) === numberKey(code)) : named;
+      const positions = [...new Set(on.map((p) => p.position))];
+      const problem = !named.length
+        ? `no one called ${fields.person} is on the team plan`
+        : !on.length
+          ? `${named[0]!.name} is not on position ${code}. ${named.length === 1 ? 'Their position is' : 'Their positions are'} ${[...new Set(named.map((p) => p.position))].join(', ')}.`
+          : positions.length > 1
+            ? `${named[0]!.name} is on more than one position (${positions.join(', ')}). Map the position code too.`
+            : on.length > 1
+              ? `more than one person called ${named[0]!.name} is on ${positions[0]}. Rename one on the team plan first.`
+              : '';
+      if (problem) {
+        err(rowNo, key0, `${key0}: ${problem}`, named.length && on.length ? 'invalid' : 'unknown_item');
+        bad = true;
+      } else Object.assign(fields, { person: on[0]!.name, position: on[0]!.position });
     }
     if (bad) { skipped++; continue; }
     const match = matchKey(kind, fields);
@@ -321,7 +365,7 @@ export function planRecords(sheets: Sheet[], given: RecordImportMapping, current
     }
     seen.set(match, rowNo);
 
-    if (kind === 'client_commitments' && current.expenseLines?.has(String(fields.line)) && existing?.fields.line !== fields.line) {
+    if (kind === 'client_commitments' && fields.line && current.expenseLines?.has(numberKey(String(fields.line))) && existing?.fields.line !== fields.line) {
       // A client invoice sits on a line that earns revenue. One already on an Expense line stays until it is moved.
       err(rowNo, key, `${label}: ${fields.line} is an Expense line, which earns no revenue. Use a Rate card or Fixed line.`);
       skipped++;
@@ -381,7 +425,7 @@ export function planRecords(sheets: Sheet[], given: RecordImportMapping, current
     // An update writes only the fields the file supplies, so values entered by hand elsewhere stay.
     const update = Object.fromEntries(supplied.map((f): [string, Value] => [f, fields[f] ?? null]));
     if (kind === 'supplier_invoices') update.poNumber = fields.poNumber ?? null;
-    if (kind === 'one_time_costs') Object.assign(update, { person: fields.person ?? null, rule: fields.rule ?? null });
+    if (kind === 'one_time_costs') Object.assign(update, { person: fields.person ?? null, position: fields.position ?? null, rule: fields.rule ?? null });
     records.push({ key, action: 'update', id: existing.id, version: existing.version, fields: update, changed, before: Object.fromEntries(changed.map((f): [string, Value] => [f, existing.fields[f] ?? null])), row: rowNo });
     log.push({ level: 'info', type: 'changed', sheet: mapping.sheet, row: rowNo, code: key, message: `${label}: ${changed.map((f) => `${f} ${existing.fields[f] ?? '–'} → ${fields[f] ?? '–'}`).join(', ')}` });
   }
@@ -424,7 +468,7 @@ const num = (v: string | null) => Number(v ?? 0);
 
 export async function currentRecords(db: Db, programId: string, kind: Kind, o: { maySuppliers?: boolean } = {}): Promise<CurrentRecords> {
   const lineRows = await db.select({ id: forecastLines.id, code: forecastLines.code }).from(forecastLines).where(and(eq(forecastLines.programId, programId), isNull(forecastLines.deletedAt)));
-  const lines = new Map(lineRows.map((l) => [l.code, l.id]));
+  const lines = new Map(lineRows.map((l) => [numberKey(l.code), l]));
   const codeOf = new Map(lineRows.map((l) => [l.id, l.code]));
   const existing: CurrentRecords['existing'] = new Map();
   const pos: CurrentRecords['pos'] = new Map();
@@ -441,40 +485,53 @@ export async function currentRecords(db: Db, programId: string, kind: Kind, o: {
       const fields = { line, description: r.description, quantity: num(r.quantity), unit: r.unit, unitCost: num(r.unitCost), basis: r.basis, month: r.month, note: r.note };
       existing.set(recordKey(kind, fields), { id: r.id, version: r.version, fields });
     }
-    return { lines, existing, pos, expenseLines: new Set(expense.map((l) => l.code)), units: new Map(unitRows.map((u) => [u.value.trim().toLowerCase(), u])) };
+    return { lines, existing, pos, expenseLines: new Set(expense.map((l) => numberKey(l.code))), units: new Map(unitRows.map((u) => [u.value.trim().toLowerCase(), u])) };
   }
   if (kind === 'one_time_costs') {
-    const peopleRows = await db.select({ id: teamPeople.id, name: teamPeople.name }).from(teamPeople).where(and(eq(teamPeople.programId, programId), isNull(teamPeople.deletedAt)));
-    const people = new Map<string, { id: string; name: string } | null>();
+    const peopleRows = await db
+      .select({ id: teamPeople.id, name: teamPeople.name, position: teamPositions.code })
+      .from(teamPeople)
+      .innerJoin(teamPositions, eq(teamPositions.id, teamPeople.positionId))
+      .where(and(eq(teamPeople.programId, programId), isNull(teamPeople.deletedAt)));
+    // A Move leaves two records of the same name, one on each position.
+    const people = new Map<string, { id: string; name: string; position: string }[]>();
     for (const x of peopleRows) {
       const k = x.name.trim().toLowerCase();
-      people.set(k, people.has(k) ? null : { id: x.id, name: x.name.trim() });
+      people.set(k, [...(people.get(k) ?? []), { id: x.id, name: x.name.trim(), position: x.position }]);
     }
+    const personOf = new Map(peopleRows.map((x) => [x.id, x]));
     const ruleRows = await db.select({ id: teamOneTimeRules.id, name: teamOneTimeRules.name }).from(teamOneTimeRules).where(and(eq(teamOneTimeRules.programId, programId), isNull(teamOneTimeRules.deletedAt)));
     const rules = new Map(ruleRows.map((r) => [r.name.trim().toLowerCase(), r]));
-    const nameOf = new Map(peopleRows.map((x) => [x.id, x.name.trim()]));
     const ruleOf = new Map(ruleRows.map((r) => [r.id, r.name]));
     const entries = await db.select().from(teamOneTimeEntries).where(and(eq(teamOneTimeEntries.programId, programId), isNull(teamOneTimeEntries.deletedAt)));
     for (const e of entries) {
-      const person = nameOf.get(e.personId);
+      const person = personOf.get(e.personId);
       const rule = ruleOf.get(e.ruleId);
       if (!person || !rule) continue;
-      const fields = { person, rule, override: e.amount === null ? null : num(e.amount), actual: e.actual === null ? null : num(e.actual), actualMonth: e.actualMonth, note: e.note };
+      const fields = { person: person.name.trim(), position: person.position, rule, override: e.amount === null ? null : num(e.amount), actual: e.actual === null ? null : num(e.actual), actualMonth: e.actualMonth, note: e.note };
       existing.set(recordKey(kind, fields), { id: e.id, version: e.version, fields });
     }
     return { lines, existing, pos, people, rules };
   }
   if (kind === 'client_commitments') {
-    const [rows, expense] = await Promise.all([
+    const [rows, expense, teamRows] = await Promise.all([
       db.select().from(clientCommitments).where(and(eq(clientCommitments.programId, programId), isNull(clientCommitments.deletedAt))),
       db.select({ code: forecastLines.code }).from(forecastLines).where(and(eq(forecastLines.programId, programId), eq(forecastLines.model, 'Expense'), isNull(forecastLines.deletedAt))),
+      db
+        .select({ id: teamWorkstreams.id, name: referenceItems.value })
+        .from(teamWorkstreams)
+        .innerJoin(referenceItems, eq(referenceItems.id, teamWorkstreams.workstreamId))
+        .where(and(eq(teamWorkstreams.programId, programId), isNull(teamWorkstreams.deletedAt))),
     ]);
-    // An import names lines; an invoice on a workstream's team is kept on the Client invoices screen.
+    const teamName = new Map(teamRows.map((t) => [t.id, t.name]));
+    // An invoice sits on a line or on a workstream's team.
     for (const c of rows) {
-      if (!c.lineId) continue;
-      existing.set(numberKey(c.reference), { id: c.id, version: c.version, fields: { reference: c.reference, line: codeOf.get(c.lineId) ?? '', amount: num(c.amount), date: c.date, note: c.note } });
+      existing.set(numberKey(c.reference), {
+        id: c.id, version: c.version,
+        fields: { reference: c.reference, line: c.lineId ? (codeOf.get(c.lineId) ?? '') : '', workstream: c.teamId ? (teamName.get(c.teamId) ?? '') : '', amount: num(c.amount), date: c.date, note: c.note },
+      });
     }
-    return { lines, existing, pos, expenseLines: new Set(expense.map((l) => l.code)) };
+    return { lines, existing, pos, expenseLines: new Set(expense.map((l) => numberKey(l.code))), teams: new Map(teamRows.map((t) => [listKey(t.name), t])) };
   } else {
     const poRows = await db.select().from(purchaseOrders).where(and(eq(purchaseOrders.programId, programId), isNull(purchaseOrders.deletedAt)));
     if (kind === 'purchase_orders') {
@@ -516,17 +573,18 @@ const ENTITY = { purchase_orders: 'purchase_order', supplier_invoices: 'supplier
 /** Column values for a planned record; for updates, only the fields it carries. */
 function columnsFor(kind: Kind, f: Record<string, Value>, current: CurrentRecords): Record<string, unknown> {
   const s = (v: Value | undefined) => (v === null || v === undefined ? '' : String(v));
+  const lineId = (v: Value) => current.lines.get(numberKey(s(v)))?.id;
   const map: Record<string, [string, (v: Value) => unknown]> =
     kind === 'purchase_orders'
-      ? { poNumber: ['poNumber', s], line: ['lineId', (v) => current.lines.get(s(v))], amount: ['amount', s], supplier: ['supplierId', (v) => current.suppliers?.get(numberKey(s(v)))?.id ?? null], description: ['description', s], status: ['status', s], sellValueCovered: ['sellValueCovered', s], issuedOn: ['issuedOn', (v) => v], note: ['note', s] }
+      ? { poNumber: ['poNumber', s], line: ['lineId', (v) => lineId(v)], amount: ['amount', s], supplier: ['supplierId', (v) => current.suppliers?.get(numberKey(s(v)))?.id ?? null], description: ['description', s], status: ['status', s], sellValueCovered: ['sellValueCovered', s], issuedOn: ['issuedOn', (v) => v], note: ['note', s] }
       : kind === 'supplier_invoices'
         ? { poNumber: ['purchaseOrderId', (v) => current.pos.get(numberKey(s(v)))!.id], invoiceNumber: ['invoiceNumber', s], amount: ['amount', s], invoicedOn: ['invoicedOn', (v) => v], note: ['note', s] }
         : kind === 'client_commitments'
-          ? { reference: ['reference', s], line: ['lineId', (v) => current.lines.get(s(v))], amount: ['amount', s], date: ['date', (v) => v], note: ['note', s] }
+          ? { reference: ['reference', s], amount: ['amount', s], date: ['date', (v) => v], note: ['note', s] }
           : kind === 'expense_rows'
-            ? { line: ['lineId', (v) => current.lines.get(s(v))], description: ['description', s], quantity: ['quantity', s], unit: ['unitId', (v) => current.units?.get(s(v).trim().toLowerCase())?.id ?? null], unitCost: ['unitCost', s], basis: ['basis', s], month: ['month', (v) => v], note: ['note', s] }
+            ? { line: ['lineId', (v) => lineId(v)], description: ['description', s], quantity: ['quantity', s], unit: ['unitId', (v) => current.units?.get(s(v).trim().toLowerCase())?.id ?? null], unitCost: ['unitCost', s], basis: ['basis', s], month: ['month', (v) => v], note: ['note', s] }
             : {
-                person: ['personId', (v) => current.people!.get(s(v).toLowerCase())!.id],
+                person: ['personId', (v) => current.people!.get(s(v).toLowerCase())!.find((p) => p.position === s(f.position))!.id],
                 rule: ['ruleId', (v) => current.rules!.get(s(v).toLowerCase())!.id],
                 override: ['amount', (v) => (v === null ? null : String(v))],
                 actual: ['actual', (v) => (v === null ? null : String(v))],
@@ -535,6 +593,11 @@ function columnsFor(kind: Kind, f: Record<string, Value>, current: CurrentRecord
               };
   const out: Record<string, unknown> = {};
   for (const [field, [column, convert]] of Object.entries(map)) if (field in f) out[column] = convert(f[field] ?? null);
+  // A client invoice moves to the line or the team the file names, leaving the other.
+  if (kind === 'client_commitments' && ('line' in f || 'workstream' in f)) {
+    if (s(f.line)) Object.assign(out, { lineId: lineId(f.line ?? null), teamId: null });
+    else if (s(f.workstream)) Object.assign(out, { lineId: null, teamId: current.teams?.get(listKey(s(f.workstream)))?.id ?? null });
+  }
   // A typed unit cost from the file replaces an assumption the row was using.
   if (kind === 'expense_rows' && 'unitCost' in f) out.unitCostAssumptionId = null;
   return out;

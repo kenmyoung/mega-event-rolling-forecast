@@ -15,6 +15,11 @@
   The snapshot is the forecast as it stands when the check runs, normally within an hour
   of the month ending.
 - Snapshots are taken from the Active forecast, never from preview.
+- A snapshot also keeps each line's workstream and venue as **links** (`links`: line id →
+  workstream id and venue id; a team line has its workstream and no venue). Snapshots
+  taken before links were kept have none.
+- `kind` is a system list the database checks (`manual`, `month_end`), and a month-end
+  snapshot's `period` must be YYYY-MM.
 
 ## Comparing (SNP-02, RPT-06)
 
@@ -24,6 +29,13 @@ needs `costs.view`.
 
 - Rows are grouped at the level and sorted by the size of the GP change. Keys found on
   one side only are marked `added` or `removed`.
+- **Matching.** Where both sides keep links (the live forecast always does), workstreams
+  and venues are matched by link and shown by the names they have **today**, so a
+  workstream renamed between the two is one row with its real movement, and a team line
+  follows its workstream's rename. A removed workstream or venue shows its last name with
+  "(removed)". Where either side is a snapshot from before links were kept, they are
+  matched by the names each side stored, and the response says `matchedBy: "name"`.
+  The cockpit's bridge from the latest snapshot does the same.
 - The bridge is by workstream: `prior GP + Σ(revenue change − cost change) = current GP`,
   exactly (`gpBridge` in the engine; also used for the cockpit).
 - Two steps are drivers rather than workstreams. **Expenses** holds every expense line,

@@ -113,19 +113,12 @@ describe.each(fixtures.map((f) => [f.version, f] as const))('upgrading a v%s dat
       expect(pct(now.supplierRate[0]!)).toEqual(pct(was('supplierRate', 'Fallback')));
       expect(pct(now.costCommitment[0]!)).toEqual(pct(was('lumpSum', 'Target margin')));
       expect(pct(now.costCommitment[1]!)).toEqual(pct(was('lumpSum', 'PO issued')));
-      // The revenue commitment percentages are kept as they were, though nothing reads them since line maturity.
-      const kept = (await client.query<{ tier: string; low: string; high: string }>("select tier, low, high from tier_bands where program_id = $1 and list = 'revenueCommitment'", [p.id])).rows;
-      for (const [now, old] of [['Assumption', 'Assumption'], ['Budget approved', 'Budget approved'], ['Fixed contract', 'Fixed contract']] as const) {
-        const b = kept.find((k) => k.tier === now)!;
-        expect({ low: Number(b.low), high: Number(b.high) }, now).toEqual(pct(was('lumpSum', old)));
-      }
+      // The revenue commitment percentages, read by nothing since line maturity, are removed in 0030.
+      const kept = (await client.query<{ n: number }>("select count(*)::int as n from tier_bands where program_id = $1 and list not in ('quantity', 'clientRate', 'supplierRate', 'costCommitment')", [p.id])).rows[0]!.n;
+      expect(kept).toBe(0);
     }
-    // Stored tier values were renamed, row for row.
-    const oldSecond = (fixture.tables.programs as { bands: { quantity: { tier: string }[] } }[])[0]!.bands.quantity[1]!.tier;
-    for (const r of fixture.tables.quantity_rows as { id: string; tier: string }[]) {
-      const [now] = (await client.query<{ tier: string }>('select tier from quantity_rows where id = $1', [r.id])).rows;
-      expect(now!.tier, `row ${r.id}`).toBe(r.tier === oldSecond ? 'Estimate' : r.tier);
-    }
+    // A row's own tier was renamed with the rest, then read by nothing once the line held the tier, and removed in 0030.
+    expect((await client.query("select 1 from information_schema.columns where table_name = 'quantity_rows' and column_name = 'tier'")).rows).toHaveLength(0);
     for (const r of fixture.tables.client_rates as { id: string; agreement: string }[]) {
       const [now] = (await client.query<{ agreement: string }>('select agreement from client_rates where id = $1', [r.id])).rows;
       expect(now!.agreement, `client rate ${r.id}`).toBe(r.agreement === 'Proposed' ? 'Draft' : r.agreement);
@@ -1118,10 +1111,12 @@ describe('upgrading supplier quotes from before a supplier assignment said who d
 
     const quotesBefore = await count('supplier_rates');
     try {
-      await migrate(db as any, { migrationsFolder: MIGRATIONS });
-      // No quote is removed and the share each carried is still stored, read by nothing.
+      await upTo(journal.entries.findIndex((e) => e.tag === '0030_imports_snapshots_guards'));
+      // No quote is removed and the share each carried is still stored, read by nothing until the column goes in 0030.
       expect(await count('supplier_rates')).toBe(quotesBefore);
       expect((await one<{ share: string }>(`select share from supplier_rates where item_id = $1 and supplier_id = $2`, [items.split.id, a.id])).share).toBe('0.25');
+      await migrate(db as any, { migrationsFolder: MIGRATIONS });
+      expect(await count('supplier_rates')).toBe(quotesBefore);
 
       const assigned = async (item: { id: string }) =>
         (
@@ -1189,10 +1184,13 @@ describe('upgrading the team plan from before its fields were links', () => {
     await client.query(`insert into reference_items (program_id, list, value, sort_order) values ($1, 'workstream', 'Upgrade Existing', 900)`, [programId]);
     const role = await one<{ id: string }>(`insert into catalog_items (program_id, code, description, pricing) values ($1, 'UPG11-ROLE', 'Upgrade role', 'Labor') returning id`);
     const def = await one<{ id: string }>(`insert into assumption_defs (program_id, key, description, purpose, value_type) values ($1, 'UPG11-BEN', 'Upgrade benefits', 'Team cost rate', 'Percentage') returning id`);
+    // Each record a second after the last, so "the later one" is certain even when two inserts share a clock tick.
+    let clock = Date.parse('2029-01-01T00:00:00Z');
+    const tick = () => new Date((clock += 1000)).toISOString();
     const position = (code: string, area: string, tier: string, extra: { role?: string; benefits?: string; employment?: string } = {}) =>
       one<{ id: string }>(
-        `insert into team_positions (program_id, code, area, title, employment, role_code, tier, benefits_assumption_key, weeks) values ($1, $2, $3, $2, $4, $5, $6, $7, '{"2029-06-04": 1}') returning id`,
-        [programId, code, area, extra.employment ?? 'Employee', extra.role ?? '', tier, extra.benefits ?? ''],
+        `insert into team_positions (program_id, code, area, title, employment, role_code, tier, benefits_assumption_key, weeks, created_at) values ($1, $2, $3, $2, $4, $5, $6, $7, '{"2029-06-04": 1}', $8) returning id`,
+        [programId, code, area, extra.employment ?? 'Employee', extra.role ?? '', tier, extra.benefits ?? '', tick()],
       );
     const p1 = await position('UPG-1', 'Upgrade Team', 'Estimate', { role: 'UPG11-ROLE', benefits: 'UPG11-BEN' });
     const p2 = await position('UPG-2', ' upgrade existing', 'Actual', { role: 'NOPE', benefits: 'MISSING', employment: 'Temp' });
@@ -1200,8 +1198,8 @@ describe('upgrading the team plan from before its fields were links', () => {
     const p4 = await position('upg-1 ', 'upgrade team', 'Actual');
     const person = (name: string, start: string, extra: { end?: string; replaces?: string; status?: string; reason?: string } = {}) =>
       one<{ id: string }>(
-        `insert into team_people (program_id, position_id, name, status, start_date, end_date, end_reason, replaces_id) values ($1, $2, $3, $4, $5, $6, $7, $8) returning id`,
-        [programId, p1.id, name, extra.status ?? 'Confirmed', start, extra.end ?? null, extra.reason ?? '', extra.replaces ?? null],
+        `insert into team_people (program_id, position_id, name, status, start_date, end_date, end_reason, replaces_id, created_at) values ($1, $2, $3, $4, $5, $6, $7, $8, $9) returning id`,
+        [programId, p1.id, name, extra.status ?? 'Confirmed', start, extra.end ?? null, extra.reason ?? '', extra.replaces ?? null, tick()],
       );
     const ann = await person('Ann', '2029-06-04', { end: '2029-06-08', reason: 'Quit' });
     const annAgain = await person(' ann', '2029-06-04', { status: 'Hired' });
@@ -1210,15 +1208,16 @@ describe('upgrading the team plan from before its fields were links', () => {
     const dee = await person('Dee', '2029-06-18', { replaces: '00000000-0000-0000-0000-000000000000' });
     const rule = (name: string, extra: { basis?: string; applies?: string; key?: string; picks?: string[] } = {}) =>
       one<{ id: string }>(
-        `insert into team_one_time_rules (program_id, name, basis, assumption_key, applies_to, position_ids) values ($1, $2, $3, $4, $5, $6) returning id`,
-        [programId, name, extra.basis ?? 'Salary %', extra.key ?? '', extra.applies ?? 'All', JSON.stringify(extra.picks ?? [])],
+        `insert into team_one_time_rules (program_id, name, basis, assumption_key, applies_to, position_ids, created_at) values ($1, $2, $3, $4, $5, $6, $7) returning id`,
+        [programId, name, extra.basis ?? 'Salary %', extra.key ?? '', extra.applies ?? 'All', JSON.stringify(extra.picks ?? []), tick()],
       );
     const onboard = await rule('Onboard', { key: 'UPG11-BEN', applies: 'Positions', picks: [p1.id, p2.id, '00000000-0000-0000-0000-000000000000'] });
     const onboardAgain = await rule('onboard ', { basis: 'Weird', applies: 'Some', key: 'NOTHING' });
 
     const positionsBefore = (await one<{ n: number }>(`select count(*)::int as n from team_positions`, [])).n;
     try {
-      await migrate(db as any, { migrationsFolder: MIGRATIONS });
+      // The typed values are kept until 0030 removes the columns, read by nothing.
+      await upTo(journal.entries.findIndex((e) => e.tag === '0030_imports_snapshots_guards'));
       expect((await one<{ n: number }>(`select count(*)::int as n from team_positions`, [])).n).toBe(positionsBefore);
       const pos = async (id: string) =>
         one<{ code: string; area: string; workstream: string; role_item_id: string | null; legacy_role_code: string | null; benefits_assumption_id: string | null; employment: string }>(
@@ -1256,6 +1255,8 @@ describe('upgrading the team plan from before its fields were links', () => {
       const picks = (await rows<{ position_id: string }>(`select position_id from team_one_time_rule_positions where rule_id = $1`, [onboard.id])).map((r) => r.position_id).sort();
       expect(picks).toEqual([p1.id, p2.id].sort());
 
+      await migrate(db as any, { migrationsFolder: MIGRATIONS });
+      expect((await one<{ n: number }>(`select count(*)::int as n from team_positions`, [])).n).toBe(positionsBefore);
       // The app reads the plan through the links.
       const app = await buildApp({ db, authMode: 'dev', sessionSecret: 'test-secret' });
       try {

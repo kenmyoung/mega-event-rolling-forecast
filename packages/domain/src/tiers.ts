@@ -15,12 +15,6 @@ export const QUANTITY_TIERS = ['Allowance', 'Estimate', 'Submitted', 'Approved',
 export const CLIENT_RATE_TIERS = ['Draft', 'Submitted', 'Agreed'] as const;
 export const SUPPLIER_RATE_TIERS = ['Estimated', 'Quoted', 'Signed'] as const;
 export const COST_COMMITMENT_TIERS = ['Margin assumption', 'PO issued', 'Invoiced'] as const;
-/**
- * Tier lists the forecast no longer uses. Revenue commitment tiers ranged
- * lump-sum revenue until every line took the quantity tiers. The percentages a
- * program stored for them are kept in the database and read by nothing.
- */
-export const RETIRED_TIER_LISTS = { revenueCommitment: ['Assumption', 'Budget approved', 'Fixed contract'] } as const;
 
 export type QuantityTier = (typeof QUANTITY_TIERS)[number];
 export type ClientRateTier = (typeof CLIENT_RATE_TIERS)[number];

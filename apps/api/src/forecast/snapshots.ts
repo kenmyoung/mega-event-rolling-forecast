@@ -8,9 +8,11 @@
 
 import { and, desc, eq, isNull, lt } from 'drizzle-orm';
 import { calculateProgram, type ComparableLine, type ProgramInput, type ProgramResult } from '@rolling-forecast/engine';
+import type { SnapshotKind } from '@rolling-forecast/domain';
 import type { Db } from '../db/client.js';
 import { programs, snapshots } from '../db/schema.js';
 import { loadProgramInput } from './input.js';
+import { lineLinks, type LineLinks } from './snapshot-links.js';
 
 export type StoredResult = Omit<ProgramResult, 'rates'>;
 type SnapshotRow = typeof snapshots.$inferSelect;
@@ -29,9 +31,11 @@ export function summary(s: SnapshotRow, takenByName: string | null = null) {
   };
 }
 
-export async function takeSnapshot(db: Db, programId: string, opts: { label: string; kind: 'manual' | 'month_end'; period?: string; takenBy: string | null }) {
+export async function takeSnapshot(db: Db, programId: string, opts: { label: string; kind: SnapshotKind; period?: string; takenBy: string | null }) {
   const input: ProgramInput = await loadProgramInput(db, programId, 'active');
   const { rates: _rates, ...result } = calculateProgram(input);
+  // Each line's workstream and venue as links, so a later comparison follows a rename.
+  const links = await lineLinks(db, programId, result.lines);
   const [row] = await db
     .insert(snapshots)
     .values({
@@ -45,20 +49,22 @@ export async function takeSnapshot(db: Db, programId: string, opts: { label: str
       grossProfit: String(result.kpis.grossProfit),
       input,
       result,
+      links,
     })
     .returning();
   return row!;
 }
 
 /** The lines of a forecast, for comparing: a stored snapshot or the live forecast. */
-export async function comparableLines(db: Db, programId: string, which: string): Promise<{ label: string; takenAt: Date | null; lines: ComparableLine[] } | null> {
+export async function comparableLines(db: Db, programId: string, which: string): Promise<{ label: string; takenAt: Date | null; lines: ComparableLine[]; links: LineLinks | null } | null> {
   if (which === 'live') {
     const result = calculateProgram(await loadProgramInput(db, programId, 'active'));
-    return { label: 'Live forecast', takenAt: null, lines: result.lines };
+    return { label: 'Live forecast', takenAt: null, lines: result.lines, links: await lineLinks(db, programId, result.lines) };
   }
   const [s] = await db.select().from(snapshots).where(and(eq(snapshots.id, which), eq(snapshots.programId, programId)));
   if (!s) return null;
-  return { label: s.label, takenAt: s.takenAt, lines: (s.result as StoredResult).lines };
+  // A snapshot from before links were kept has none: it is matched by name.
+  return { label: s.label, takenAt: s.takenAt, lines: (s.result as StoredResult).lines, links: (s.links as LineLinks | null) ?? null };
 }
 
 export async function latestSnapshot(db: Db, programId: string) {

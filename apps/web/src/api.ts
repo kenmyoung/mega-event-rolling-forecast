@@ -753,6 +753,13 @@ export interface Snapshot {
 
 export type CompareLevel = 'program' | 'venue' | 'workstream' | 'line';
 
+/** What the integrity check (pnpm db:check) found. */
+export interface IntegrityReport {
+  checkedAt: string;
+  total: number;
+  findings: { key: string; label: string; count: number; examples: { table: string; id: string }[] }[];
+}
+
 export interface CompareResult {
   from: { id: string; label: string; takenAt: string | null };
   to: { id: string; label: string; takenAt: string | null };
@@ -766,6 +773,8 @@ export interface CompareResult {
     delta: { revenue: number; cost: number; gp: number };
   }[];
   bridge: import('./bridge').BridgeData;
+  /** link: workstreams and venues matched by link and shown by today's names. name: one side is a snapshot from before links were kept. */
+  matchedBy?: 'link' | 'name';
 }
 
 // ---- Risk and contingency ----
@@ -901,8 +910,13 @@ export interface ImportDetail extends ImportSummary {
   clientRates?: { code: string; rate: number; mode: 'active' | 'proposed'; from: number | null; dayPrices?: Record<string, number>; rental?: RentalTerms }[];
   supplierRates?: { supplier: string; code: string; rate: number; status: string; replaces: number; dayPrices?: Record<string, number>; rental?: RentalTerms }[];
   newSuppliers?: string[];
-  /** Units and disciplines the file names that the program's lists do not have yet. Committing adds them. */
+  /** Units and disciplines the file names that the program's lists do not have and no pick settles. Committing adds them. */
   newListValues?: { unit: string[]; discipline: string[] };
+  /** Values the lists lack that a pick from the list settles: the file's value and the list value used. */
+  pickedListValues?: { unit: { value: string; to: string }[]; discipline: { value: string; to: string }[] };
+  /** The lists' live values, offered for a value the lists lack, and whether the person may add one instead. */
+  listChoices?: { unit: string[]; discipline: string[] };
+  canAddListValues?: boolean;
   /** The program's day types, for rate-card price columns. */
   dayTypes?: { code: string; name: string }[];
 }

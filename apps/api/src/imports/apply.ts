@@ -40,8 +40,8 @@ export async function currentRates(db: Db, programId: string): Promise<CurrentRa
     activeClientRental: new Map(data.clientRates.filter((r) => r.lifecycle === 'Active').map((r) => [r.itemCode, (r.rental ?? {}) as RentalTermsInput])),
     proposedClientRental: new Map(data.clientRates.filter((r) => r.lifecycle === 'Proposed').map((r) => [r.itemCode, (r.rental ?? {}) as RentalTermsInput])),
     dayTypeCodes: new Set((await priceRefs(db, programId)).map((d) => d.code)),
-    units: new Set((await readLists(db, programId, 'unit')).map((r) => listKey(r.value))),
-    disciplines: new Set((await readLists(db, programId, 'discipline')).map((r) => listKey(r.value))),
+    units: new Map((await readLists(db, programId, 'unit')).map((r) => [listKey(r.value), r.value])),
+    disciplines: new Map((await readLists(db, programId, 'discipline')).map((r) => [listKey(r.value), r.value])),
     marginKeys: await liveAssumptionKeys(db, programId, 'Margin'),
   };
 }

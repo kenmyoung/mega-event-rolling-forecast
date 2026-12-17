@@ -3,7 +3,7 @@
 // columns with a reason (NFR-04). Every write is recorded in audit_events (NFR-03).
 
 import { sql } from 'drizzle-orm';
-import { ASSUMPTION_PURPOSES, ASSUMPTION_STATUSES, CLIENT_RATE_TIERS, COMMERCIAL_MODELS, DRAWDOWN_STATUSES, EMPLOYMENT_TYPES, PO_STATUSES, TEAM_END_REASONS, TEAM_ONE_TIME_BASES, TEAM_ONE_TIME_SCOPES, TEAM_PERSON_STATUSES, RISK_STATUSES, ITEM_SIDES, PRICING_MODELS, PLAN_STATUSES, PROGRAM_STAGES, PURPOSE_VALUE_TYPE, LINE_TIERS, QUANTITY_TIERS, RATE_LIFECYCLES, REFERENCE_LISTS, RETIRED_TIER_LISTS, REVISION_STATES, RIGHTS, SUPPLIER_RATE_STATUSES, SUPPLIER_RATE_TIERS, TIER_LISTS, VALUE_TYPES, VENUE_ACCESS } from '@rolling-forecast/domain';
+import { ASSUMPTION_PURPOSES, ASSUMPTION_STATUSES, CLIENT_RATE_TIERS, COMMERCIAL_MODELS, DRAWDOWN_STATUSES, EMPLOYMENT_TYPES, PO_STATUSES, TEAM_END_REASONS, TEAM_ONE_TIME_BASES, TEAM_ONE_TIME_SCOPES, TEAM_PERSON_STATUSES, RISK_STATUSES, ITEM_SIDES, PRICING_MODELS, PLAN_STATUSES, PROGRAM_STAGES, PURPOSE_VALUE_TYPE, LINE_TIERS, QUANTITY_TIERS, IMPORT_KINDS, IMPORT_STATUSES, RATE_LIFECYCLES, REFERENCE_LISTS, REVISION_STATES, SNAPSHOT_KINDS, RIGHTS, SUPPLIER_RATE_STATUSES, SUPPLIER_RATE_TIERS, TIER_LISTS, VALUE_TYPES, VENUE_ACCESS } from '@rolling-forecast/domain';
 import {
   type AnyPgColumn,
   bigserial,
@@ -98,8 +98,7 @@ export const tierBands = pgTable(
     check(
       'tier_bands_tier_listed',
       sql.join(
-        // A retired list's stored percentages stay valid: they are kept and read by nothing.
-        Object.entries({ ...TIER_LISTS, ...RETIRED_TIER_LISTS }).map(([list, tiers]) => sql`(${t.list} = ${sql.raw(`'${list}'`)} and ${t.tier} in (${oneOf(tiers)}))`),
+        Object.entries(TIER_LISTS).map(([list, tiers]) => sql`(${t.list} = ${sql.raw(`'${list}'`)} and ${t.tier} in (${oneOf(tiers)}))`),
         sql` or `,
       ),
     ),
@@ -440,8 +439,6 @@ export const supplierRates = pgTable(
     /** Quoted, Signed or Expired: a system list. */
     status: text('status').notNull(),
     rate: numeric('rate').notNull(),
-    /** No longer read: who does the work is a supplier assignment. Kept so earlier data is not dropped. */
-    share: numeric('share').notNull().default('1'),
     /** Rental items: hire periods and drop-off / pick-up charges (the rate is the one-day price). */
     rental: jsonb('rental').notNull().default({}),
     reference: text('reference').notNull().default(''),
@@ -640,10 +637,12 @@ export const imports = pgTable(
   {
     id: uuid('id').primaryKey().defaultRandom(),
     programId: uuid('program_id').notNull().references(() => programs.id),
-    kind: text('kind').notNull(), // rate_card
+    /** rate_card or a record kind: a system list (IMPORT_KINDS). */
+    kind: text('kind').notNull(),
     fileName: text('file_name').notNull(),
     sha256: text('sha256').notNull(),
-    status: text('status').notNull(), // uploaded | previewed | committed | discarded
+    /** uploaded, previewed, committed or discarded: a system list (IMPORT_STATUSES). */
+    status: text('status').notNull(),
     /** The workbook's values, as read at upload. */
     sheets: jsonb('sheets').notNull(),
     mapping: jsonb('mapping'),
@@ -656,7 +655,11 @@ export const imports = pgTable(
     updatedBy: uuid('updated_by').references(() => users.id),
     version: integer('version').notNull().default(1),
   },
-  (t) => [index('imports_program').on(t.programId, t.createdAt)],
+  (t) => [
+    index('imports_program').on(t.programId, t.createdAt),
+    check('imports_kind_listed', sql`${t.kind} in (${oneOf(IMPORT_KINDS)})`),
+    check('imports_status_listed', sql`${t.status} in (${oneOf(IMPORT_STATUSES)})`),
+  ],
 );
 
 // ---- Forecast lines and quantities (FCL-01 to FCL-05) ----
@@ -738,8 +741,6 @@ export const quantityRows = pgTable(
     mixId: uuid('mix_id').references(() => mixProfiles.id),
     /** Only on rows from before rows linked to the catalog, whose code matched nothing: that code, kept as text. */
     legacyCode: text('legacy_code'),
-    /** No longer read or written: a row is at its line's tier. Kept for rows from before lines had one. */
-    tier: text('tier').notNull().default('Allowance'),
     /**
      * A copy of a row as the client approved it, kept while its line is revised. The forecast counts a line's held
      * rows; the rows beside them are the revision, which replace them when the client approves it.
@@ -771,7 +772,6 @@ export const quantityRows = pgTable(
   (t) => [
     index('quantity_rows_line').on(t.lineId),
     index('quantity_rows_program').on(t.programId),
-    check('quantity_rows_tier_listed', sql`${t.tier} in (${oneOf(QUANTITY_TIERS)})`),
     check('quantity_rows_one_target', sql`(${t.itemId} is not null)::int + (${t.mixId} is not null)::int + (${t.legacyCode} is not null)::int = 1`),
     // Windows and phases belong to labor rows, which are the rows with a shift.
     check('quantity_rows_labor_window', sql`${t.shiftId} is not null or (${t.windowId} is null and ${t.phaseId} is null)`),
@@ -850,8 +850,6 @@ export const purchaseOrders = pgTable(
     programId: uuid('program_id').notNull().references(() => programs.id),
     /** The finance system's number, typed. It can be corrected. */
     poNumber: text('po_number').notNull(),
-    /** What was typed before orders linked to a supplier record. Read by nothing. */
-    supplier: text('supplier').notNull().default(''),
     /** The supplier record. Every order entered or edited has one; only an order from before the link that named no supplier has none. */
     supplierId: uuid('supplier_id').references(() => suppliers.id),
     /** What the order buys, in a few words. */
@@ -919,10 +917,18 @@ export const snapshots = pgTable(
     grossProfit: numeric('gross_profit', { precision: 18, scale: 2 }).notNull(),
     input: jsonb('input').notNull(),
     result: jsonb('result').notNull(),
+    /**
+     * Each line's workstream and venue as links when the snapshot was taken:
+     * { [line id]: { workstreamId, venueId } }. Comparisons match by these and show
+     * today's names. Null on snapshots taken before they were kept.
+     */
+    links: jsonb('links'),
   },
   (t) => [
     index('snapshots_program').on(t.programId, t.takenAt),
     uniqueIndex('snapshots_month_end').on(t.programId, t.period).where(sql`${t.kind} = 'month_end'`),
+    check('snapshots_kind_listed', sql`${t.kind} in (${oneOf(SNAPSHOT_KINDS)})`),
+    check('snapshots_period_month', sql`${t.kind} <> 'month_end' or (${t.period} is not null and ${t.period} ~ '^[0-9]{4}-(0[1-9]|1[0-2])$')`),
   ],
 );
 
@@ -941,8 +947,6 @@ export const risks = pgTable(
     minImpact: numeric('min_impact', { precision: 18, scale: 2 }).notNull(),
     likelyImpact: numeric('likely_impact', { precision: 18, scale: 2 }).notNull(),
     maxImpact: numeric('max_impact', { precision: 18, scale: 2 }).notNull(),
-    /** What was typed before the owner was a link. Read by nothing. */
-    owner: text('owner').notNull().default(''),
     /** A person on the program's team; null = nobody. */
     ownerId: uuid('owner_id').references(() => users.id),
     lineId: uuid('line_id').references(() => forecastLines.id),
@@ -1027,8 +1031,6 @@ export const teamPositions = pgTable(
     code: text('code').notNull(),
     /** The Workstreams list value the position reports under. Its team (team_workstreams) holds the tier. */
     workstreamId: uuid('workstream_id').notNull().references(() => referenceItems.id),
-    /** The workstream's name as typed before it was a link. No longer read. */
-    area: text('area').notNull().default(''),
     title: text('title').notNull(),
     /** Employee | Contractor */
     employment: text('employment').notNull().default('Employee'),
@@ -1036,18 +1038,11 @@ export const teamPositions = pgTable(
     roleItemId: uuid('role_item_id').references(() => catalogItems.id),
     /** A code from before the charge-out role was a link that names no item. Earns nothing; shown as not in the catalog. */
     legacyRoleCode: text('legacy_role_code'),
-    /** The item's code as typed before it was a link. No longer read. */
-    roleCode: text('role_code').notNull().default(''),
-    /** Before the tier belonged to the workstream's team. No longer read. */
-    tier: text('tier').notNull().default('Allowance'),
     annualSalary: numeric('annual_salary', { precision: 18, scale: 2 }).notNull().default('0'),
     dayCost: numeric('day_cost', { precision: 18, scale: 2 }).notNull().default('0'),
     /** Links to assumptions with the purpose Team cost rate. */
     benefitsAssumptionId: uuid('benefits_assumption_id').references(() => assumptionDefs.id),
     bonusAssumptionId: uuid('bonus_assumption_id').references(() => assumptionDefs.id),
-    /** The keys as typed before they were links. No longer read. */
-    benefitsAssumptionKey: text('benefits_assumption_key').notNull().default(''),
-    bonusAssumptionKey: text('bonus_assumption_key').notNull().default(''),
     /** 'YYYY-MM'; null = month of the last day worked. */
     bonusMonth: text('bonus_month'),
     chargedShare: numeric('charged_share', { precision: 9, scale: 6 }).notNull().default('1'),
@@ -1073,7 +1068,6 @@ export const teamPositions = pgTable(
     index('team_positions_program').on(t.programId),
     index('team_positions_workstream').on(t.workstreamId),
     index('team_positions_role_item').on(t.roleItemId),
-    check('team_positions_tier_listed', sql`${t.tier} in (${oneOf(QUANTITY_TIERS)})`),
     check('team_positions_employment_listed', sql`${t.employment} in (${oneOf(EMPLOYMENT_TYPES)})`),
   ],
 );
@@ -1139,14 +1133,10 @@ export const teamOneTimeRules = pgTable(
     basis: text('basis').notNull(),
     /** A Team cost rate assumption for Salary %, a Unit cost one for Per person. Null only on a cost carried from before whose key named nothing. */
     assumptionId: uuid('assumption_id').references(() => assumptionDefs.id),
-    /** The key as typed before it was a link. No longer read. */
-    assumptionKey: text('assumption_key').notNull().default(''),
     offsetMonths: integer('offset_months').notNull().default(0),
     spreadMonths: integer('spread_months').notNull().default(1),
     /** Employees | Contractors | All | Positions */
     appliesTo: text('applies_to').notNull().default('All'),
-    /** Position ids from before the picks were links (team_one_time_rule_positions). No longer read. */
-    positionIds: jsonb('position_ids').notNull().default([]),
     everyNewPerson: boolean('every_new_person').notNull().default(true),
     note: text('note').notNull().default(''),
     sortOrder: integer('sort_order').notNull().default(0),
